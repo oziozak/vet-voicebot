@@ -1,240 +1,324 @@
 import openai
-import config
 import os
 import database
-from calendar_integration import handle_appointment_request, confirm_suggested_event
-from utils import format_datetime_for_speech
-from zemberek import (
-    TurkishMorphology,
-    TurkishSentenceNormalizer,
-    TurkishSentenceExtractor,
-    TurkishTokenizer)
-
-# Zemberek'i başlatıyoruz. Bu işlem biraz zaman alabilir,
-# bu yüzden programın başında bir kere yapılması yeterlidir.
-print("⏳ Zemberek NLP motoru başlatılıyor...")
-morphology = TurkishMorphology.create_with_defaults()
-print("✅ Zemberek NLP motoru hazır.")
-
-try:
-    client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-except Exception as e:
-    print(f"HATA: OpenAI istemcisi başlatılamadı. API anahtarınızı kontrol edin. Hata: {e}")
-    client = None
+import config
+from calendar_integration import  (confirm_suggested_event, find_future_events, delete_calendar_event,
+                                    extract_data_from_text, handle_appointment_request)
+from utils import format_datetime_for_speech, is_valid_email
+from zemberek import TurkishMorphology
 
 
-# Maps each animal type to excel column
-animal_columns = {
-        "kedi": "price_for_cats",
-        "köpek": "price_for_dogs",
-        "kuş": "price_for_birds",
-        "sürüngen": "price_for_reptilians",
-        "kemirgen": "price_for_rodents",
-        "egzotik": "price_for_exotic_animals"
-}
 
+class Conversation:
+    def __init__(self, db_module, openai_client):
+        """
+        Konuşma yöneticisini başlatır.
+        Tüm bağımlılıkları (veritabanı, AI istemcisi) ve durumu (hafıza) içinde tutar.
+        """
+        print("⏳ Zemberek NLP motoru başlatılıyor...")
+        self.morphology = TurkishMorphology.create_with_defaults()
+        print("✅ Zemberek NLP motoru hazır.")
 
-def get_intent(transcript: str) -> str:
-    if not client:
-        return "general_chat"
+        self.db = db_module
+        self.openai_client = openai_client
 
-    system_prompt  = (
-        "Kullanıcının niyetini şu kategorilerden birine sınıflandır: "
-        "'price_query', 'appointment_request', 'confirmation', 'exit', 'general_chat'. "
-        "Sadece kategori adını döndür.\n"
-        "- 'price_query': Kullanıcı bir hizmetin maliyetini, fiyatını veya ücretini soruyor (örn: 'ücreti ne kadar', 'fiyatı nedir').\n"
-        "- 'appointment_request': Kullanıcı randevu almak, planlamak veya kontrol etmek istiyor (örn: 'randevu almak istiyorum', 'yarın müsait misiniz').\n"
-        "- 'confirmation': Kullanıcı bir soruya 'evet' veya 'hayır' gibi bir cevap veriyor (örn: 'evet', 'uygun', 'hayır').\n"
-        "- 'exit': Kullanıcı konuşmayı bitirmek istiyor (örn: 'görüşürüz', 'bay bay').\n"
-        "- 'general_chat': Diğer tüm konuşma türleri."
-    )
+        # Konuşma durumunu ve hafızasını sınıf içinde tutuyoruz
+        self.status = None
+        self.context = {}
 
-    try:
-        response = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": transcript},
-            ],
-            max_tokens=15,
-            temperature=0  # En tutarlı sonucu almak için
-        )
-        intent = response.choices[0].message.content.strip().lower().replace("'", "")
+        # Hayvan adını veritabanı sütununa çeviren harita
+        self.animal_columns = config.NLP["ANIMAL_COLUMN_MAP"]
 
-        valid_intents = ['price_query', 'appointment_request', 'confirmation', 'exit', 'general_chat']
-        if intent in valid_intents:
-            return intent
+    def handle(self, transcript: str) -> tuple[str, str | None]:
+        """
+        Ana yönlendirici. Gelen metni alır, durumu kontrol eder ve doğru işlemi yapar.
+        """
+        response, new_status, new_context = "", None, {}
+
+        # 1. Mevcut bir konuşma akışı var mı?
+        if self.status == 'waiting_for_confirmation':
+            response, new_status, new_context = self._process_confirmation(transcript, self.context.get('suggestion'))
+
+        elif self.status == 'waiting_for_cancellation_confirmation':
+            response, new_status, new_context = self._process_cancellation_confirmation(transcript, self.context)
+
+        elif self.status in ['waiting_for_email', 'waiting_for_pet_info', 'waiting_for_service']:
+            # Kullanıcı eksik bilgiyi (e-posta, hayvan adı veya hizmet) sağladı.
+            # Bu yeni bilgiyi eski context ile birleştirip işlemi yeniden dene.
+            print(f"DEBUG: '{self.status}' durumu için gelen cevap işleniyor: {transcript}")
+
+            # Sadece yeni söylenen bilgiyi analiz et
+            newly_provided_details = extract_data_from_text(transcript).get('details', {})
+
+            # Eğer kullanıcı sadece "kontrol" gibi tek kelime söylediyse, 'service' alanına ata
+            if self.status == 'waiting_for_service' and not newly_provided_details.get('service'):
+                newly_provided_details['service'] = transcript.strip()
+
+            combined_details = self.context.copy()
+            combined_details.update(newly_provided_details)
+
+            # İşlemi tam bilgilerle yeniden başlat
+            response, new_status, new_context = self._process_appointment(details=combined_details,
+                                                                          context=self.context)
+
+        elif self.status == 'waiting_for_email_for_cancellation':
+            # Kullanıcı e-postasını söylediğinde, eski context'i yeni bilgiyle birleştir
+            email_details = extract_data_from_text(transcript).get('details', {})
+            combined_details = self.context.copy()
+            combined_details.update(email_details)
+            response, new_status, new_context = self._process_cancellation(details=combined_details,
+                                                                           context=self.context)
+
+        # 2. Yeni bir konuşma başlıyorsa, niyeti anla
         else:
-            print(f"UYARI: Beklenmedik niyet '{intent}'. 'general_chat' olarak kabul ediliyor.")
-            return "general_chat"  # GPT beklenmedik bir şey döndürürse
-    except Exception as e:
-        print(f"Niyet anlama hatası: {e}")
-        return "general_chat"
+            data = extract_data_from_text(transcript)
+            if not data:
+                return self._fallback("Üzgünüm, isteğinizi işlerken bir sorun oluştu."), None
 
-def get_dynamic_response(transcript):
-    if not client:
-        return "Üzgünüm, asistan servisi şu anda çalışmıyor."
+            intent = data.get("intent", "general_chat")
+            details = data.get("details", {})
+            print(f"🔍 Algılanan Niyet: {intent}")
 
+            if intent == 'exit':
+                response, new_status, new_context = self._process_exit()
+            elif intent == 'price_query':
+                response, new_status, new_context = self._process_price(transcript)
+            elif intent == 'appointment_request':
+                response, new_status, new_context = self._process_appointment(details=details, context={'original_transcript': transcript})
+            elif intent == 'cancel_appointment':
+                response, new_status, new_context = self._process_cancellation(details=details, context={'original_transcript': transcript})
+            else:  # general_chat
+                response = self._get_dynamic_response(transcript)
 
-    system_prompt = (
-        "Sen bir veteriner kliniği asistanısın."
-        "Yanıtların kısa, öz, kibar ve ilgili olsun. Gereksiz detaylardan kaçın." 
-        "CSV'den gelen fiyat bilgisi doğru ve günceldir ve ASLA kendi fiyatını oluşturma ya da fiyatı tahmin etme."
-        "Fiyatın doğru ve güncel olduğunu sadece sana sorulursa söyle."
-        "Kullanıcıya bu fiyatı aynen söyle."
-        "Tahmin etme, fiyat aralıkları verme, kendi fiyatını üretme. "
-        "Fiyatları sansürleme. '*' veya '****' gibi karakterler kullanma. "
-        "Net ve konuşma diline uygun cevap ver. Tıbbi teşhis koyma."
-    )
-    try:
+        # Durumu ve hafızayı güncelle
+        self.status = new_status
+        self.context = new_context or {}
 
-        response = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": transcript},
-            ],
-            max_tokens=100
+        final_response = response or self._fallback("Üzgünüm, tam olarak anlayamadım.")
+        return final_response, self.status
+
+    def _get_dynamic_response(self, prompt: str) -> str:
+        system_prompt = (
+            "Sen bir veteriner kliniği asistanısın. Yanıtların kısa, öz, kibar ve profesyonel olsun."
         )
+        try:
+            response = self.openai_client.chat.completions.create(
+                model=config.OPENAI.get('MODEL'),
+                messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
+                max_tokens=100
+            )
+            reply = response.choices[0].message.content.strip()
+            print("🧠 GPT Yanıtı:", reply)
+            return reply
+        except Exception as e:
+            print(f"GPT yanıtı alınırken hata: {e}")
+            return "Üzgünüm, şu anda size yardımcı olamıyorum."
 
-        reply = response.choices[0].message.content.strip()
-        print("🧠 GPT Yanıtı:", reply)
-        return reply
-    except Exception as e:
-        print(f"GPT yanıtı alınırken hata: {e}")
-        return "Üzgünüm, şu anda size yardımcı olamıyorum."
+    def _fallback(self, message: str) -> str:
+        return self._get_dynamic_response(message)
 
+    def _process_exit(self):
+        response = self._get_dynamic_response("Kullanıcı veda ediyor. Kibarca karşılık ver.")
+        return response, 'exit', {}
 
-def process_exit(transcript: str):
-    if any(exit_word in transcript.lower() for exit_word in ["görüşürüz", "bay bay", "hoşçakal"]):
-        goodbye_message = get_dynamic_response(transcript)
-        print(goodbye_message)
-        return True, goodbye_message
-    return False, None
+    def _process_price(self, transcript: str):
+        text = transcript.lower()
+        animal_root_map = {
+            "kedi": ["kedi"], "köpek": ["köpek", "köpeğ"], "kuş": ["kuş"],
+            "sürüngen": ["sürüngen"], "kemirgen": ["kemirgen"], "egzotik": ["egzotik"]
+        }
+        analysis = self.morphology.analyze_sentence(text)
 
-def process_price(transcript: str):
-    text = transcript.lower() # direk price infonun içine transcript.lower yazsam ?
-
-    valid_animal_roots = {"kedi", "köpek", "kuş", "sürüngen", "kemirgen", "egzotik"}
-
-    # 1. Metindeki kelimelerin köklerini bul
-    analysis = morphology.analyze_sentence(text)
-    lemmas = [
-        wa.analysis_results[0].item.lemma
+        lemmas = [
+        wa.analysis_results[0].get_stem()
         for wa in analysis
         if wa.analysis_results
-              ] #kelimenin kökünü bulur
-    print(f"DEBUG: Zemberek'ten gelen kelime kökleri (lemmas): {lemmas}")
-    # 2. Hayvan ve Hizmet Köklerini Ara
-    detected_animal = None
-    for lemma in lemmas:
-        if lemma in valid_animal_roots:
-            detected_animal = lemma
-            break
+        ]
 
-    if not detected_animal:
-        return get_dynamic_response(f"Kullanıcı '{transcript}' dedi ama hangi hayvan için fiyat istediğini belirtmedi. Lütfen hangi hayvan için fiyat sorduğunu belirtmesini iste.")
+        detected_animal = next(
+            (canonical for lemma in lemmas for canonical, variations in animal_root_map.items() if lemma in variations),
+            None)
+        if not detected_animal:
+            return self._get_dynamic_response(
+                f"Kullanıcı '{transcript}' dedi ama hangi hayvan için fiyat istediğini belirtmedi. Lütfen hangi hayvan için fiyat sorduğunu belirtmesini iste."), None, self.context
 
-    # 2. Hizmet Adını Bul
-    print("ℹ️ Veritabanındaki tüm hizmetler dinamik olarak çekiliyor...")
-    all_services_from_db = database.get_all_service_names()
-    print(f"DEBUG: Veritabanından gelen hizmetler: {all_services_from_db}")  # Veritabanından ne geldiğini görelim
+        all_services_from_db = self.db.get_all_service_names()
+        detected_service = next((svc for svc in all_services_from_db if svc.lower() in text), None)
+        if not detected_service:
+            detected_service = next((svc for lemma in lemmas for svc in all_services_from_db if lemma == svc.lower()),
+                                    None)
 
-    detected_service = None
-    for service_name in all_services_from_db:
-        if service_name.lower() in text:
-            detected_service = service_name
-            break
+        if not detected_service:
+            return self._get_dynamic_response(
+                f"Kullanıcı '{transcript}' dedi ama bir hizmet adı bulamadım. Nazikçe hizmeti tekrar sormasını veya yardımcı olamayacağını belirt."), None, self.context
 
-    if not detected_service:
-        for lemma in lemmas:
-            # Yine her iki tarafı da küçük harfe çevirerek karşılaştır
-            for service_name in all_services_from_db:
-                if lemma == service_name.lower():
-                    detected_service = service_name
-                    break
-            if detected_service:
-                break
+        animal_column = self.animal_columns.get(detected_animal)
+        price = self.db.get_service_price(detected_service, animal_column)
 
-    if not detected_service:
-        return get_dynamic_response(
-            f"Kullanıcı '{transcript}' dedi ama bir hizmet adı bulamadım. Nazikçe hizmeti tekrar sormasını veya yardımcı olamayacağını belirt.")
+        if price:
+            prompt = f"'{detected_service}' hizmetinin {detected_animal} için ücreti {price}. Bu bilgiyi kullanıcıya kibarca söyle."
+        else:
+            prompt = f"'{detected_service}' hizmeti {detected_animal} için mevcut değil veya bir fiyat belirtilmemiş. Bu durumu kullanıcıya nazikçe açıkla."
+        return self._get_dynamic_response(prompt), None, self.context
 
-    # 3. Veritabanı için doğru sütun adını bul
-    animal_column = animal_columns.get(detected_animal)  # animal_columns sözlüğü hala lazım
-    if not animal_column:
-        return get_dynamic_response("Hayvan türü için veritabanı sütunu bulunamadı.")
+    def _process_appointment(self, details: dict, context: dict = None):
+        # Artık metni analiz etmeye gerek yok, bilgiler hazır.
+        service = details.get('service')
+        if not service or service.lower() in ['randevu', 'randevusu']:
+            updated_context = details
+            if context:  # original_transcript'i koru
+                updated_context['original_transcript'] = context.get('original_transcript')
+            response = "Elbette, randevunuzu planlayabilirim. Bu randevu ne içindi acaba? (Örneğin: muayene, aşı, kontrol)"
+            return response, 'waiting_for_service', updated_context
 
-    # 4. Veritabanından Fiyatı Sorgula
-    print(f"🔍 Veritabanında sorgulanıyor: Hizmet='{detected_service}', Hayvan Sütunu='{animal_column}'")
-    price = database.get_service_price(detected_service, animal_column)
-    print(f"💰 Fiyat Bilgisi: {price}")
-
-    # 5. Yanıtı Oluştur
-    if price:
-        prompt = f"'{detected_service}' hizmetinin {detected_animal} için ücreti {price}. Bu bilgiyi kullanıcıya kibarca söyle."
-        return get_dynamic_response(prompt)
-    else:
-        prompt = f"'{detected_service}' hizmeti {detected_animal} için mevcut değil veya bir fiyat belirtilmemiş. Bu durumu kullanıcıya nazikçe açıkla."
-        return get_dynamic_response(prompt)
-
-def process_appointment(transcript: str):
-    appointment_response = handle_appointment_request(transcript)
-    status = appointment_response.get("status")
-
-    if status == "missing_service":
-        #TODO: daha sonra gpt kullanarak farklı versiyon cevaplar alabiliriz
-        response = "Elbette yardımcı olurum. Randevunuz ne içindi acaba? Örneğin: genel muayene, aşı, kontrol veya başka bir işlem mi?"
-        return response, 'waiting_for_service', {'original_transcript': transcript}
-
-    if status == "missing_email":
-        response = get_dynamic_response("Kullanıcı randevu istedi ama e-posta adresini belirtmedi. Kibarca e-posta adresini sor.")
-        print("<UNK> Asistan Cevab<UNK>:", response)
-        return response, 'waiting_for_email', None
-
-    if status == "completed":
-        event_link = appointment_response.get("event_link")
-        print(f"📅 Event link:  {event_link}")
-        response = get_dynamic_response("Randevu başarıyla oluşturuldu. Kibarca onayla ve başka bir isteği olup olmadığını sor.")
-        return response, None, None #görev bitti hafıza sıfırlanabilir
-
-    if status == "suggestion":
-        current_suggestion = appointment_response.get("suggestion")
-        start_time = current_suggestion["suggested_slot"]["start"]
-        human_readable_time = format_datetime_for_speech(start_time)
-        prompt = f"Kullanıcının istediği saat dolu. Alternatif olarak '{human_readable_time}' zamanını öner. Bu saatin uygun olup olmadığını sor."
-        response = get_dynamic_response(prompt)
-        return response, 'waiting_for_confirmation', {'suggestion': current_suggestion}
-
-    if status == "unavailable":
-        # google_tts(get_dynamic_response("Randevu alınamadı, hiçbir uygun saat yok. Üzgünüm de."))
-        response = get_dynamic_response("Randevu alınamadı, hiçbir uygun saat yok. Üzgün olduğunu belirt.")
-        return response, None, None
+        # Adım 2: Tüm bilgiler tamsa, takvim akışını SADECE BİR KEZ çağır.
+        # handle_appointment_request'e user_text=None gönderiyoruz çünkü tüm bilgiler zaten details'in içinde.
+        result = handle_appointment_request(details=details)
+        status = result.get("status")
+        new_details = result.get("details", {})
+        updated_context = new_details.copy()
+        if context:
+            updated_context['original_transcript'] = context.get('original_transcript')
 
 
-    if appointment_response["status"] == "no intent":  # randevu oluşturulmak istenmiyorsa oluşturma
-        pass
+        if status == "missing_email" or status == "invalid_email":
+            # invalid_email da bu blokta ele alınabilir
+            return (
+                "E-posta adresinizi öğrenebilir miyim?",
+                "waiting_for_email",
+                updated_context
+            )
 
-    return None, None, None
+        if status == "missing_pet_info":
+            return (
+                "Tabii, yardımcı olurum. Bu randevu hangi hayvanınız içindi?",
+                "waiting_for_pet_info",
+                updated_context
+            )
 
-def process_confirmation(transcript: str, suggestion):
-    if "evet" in transcript.lower():
-        result = confirm_suggested_event(suggestion)
-        print(result.get("event_link"))
-        response = get_dynamic_response("Kullanıcı randevuyu kabul etti. Kibarca onayla.")
-        return response, None, None
+        # 6) Tamamlandıysa
+        if status == "success":
+            human_readable_time = format_datetime_for_speech(
+                new_details.get("appointment_date") + "T" + new_details.get("appointment_time"))
 
-    elif "hayır" in transcript.lower():
-        response = get_dynamic_response("Kullanıcı önerilen randevuyu reddetti. Kibarca vazgeç.")
-        return response, None, None
+            pet_name = new_details.get("pet_name", "evcil hayvanınız")
 
-    else:
-        # google_tts(get_dynamic_response("Kullanıcı evet ya da hayır demedi. Lütfen tekrar yanıt verin şeklinde rica et."))
-        response = get_dynamic_response("Kullanıcı evet ya da hayır demedi. Lütfen tekrar yanıt verin şeklinde rica et.")
-        return response, 'waiting_for_confirmation', {'suggestion': suggestion}
+            prompt = (
+                f"Kullanıcının {pet_name} için {human_readable_time} tarihli randevusunun başarıyla oluşturulduğunu onayla. "
+                f"Başka bir konuda yardımcı olup olamayacağını sor."
+            )
 
-def fallback(transcript: str):
-    return get_dynamic_response(transcript)
+            reply = self._get_dynamic_response(prompt)
+            return reply, None, {}
+
+        # 7) Saat dolu -> öneri
+        if status == "suggestion":
+            slot = result["suggested_slot"]
+            human_time = format_datetime_for_speech(slot["start"])
+            return (
+                f"Belirttiğiniz saat dolu. Size bunun yerine {human_time} için bir randevu önerebilirim, uygun mudur?",
+                "waiting_for_confirmation",
+                {"suggestion": result, "original_transcript": context.get('original_transcript')}
+            )
+
+        # 8) Bütünüyle doluysa veya hata
+        if status == "unavailable":
+            reply = self._get_dynamic_response(
+                "Kontrol ettim ancak belirttiğiniz zaman aralığında hiç uygun saat bulunmuyor."
+            )
+            return reply, None, {}
+        # error fallback
+        reply = self._get_dynamic_response(
+            "Üzgünüm, randevu oluşturulurken bir sorun oluştu. Lütfen tekrar deneyin."
+        )
+        return reply, None, updated_context
+
+    def _process_cancellation(self, details: dict, context: dict = None):
+        user_email = details.get('owner_email')
+
+        original_transcript = context.get('original_transcript', '') if context else ''
+
+        if not user_email or not is_valid_email(user_email):
+            new_context = details.copy()
+            new_context['original_transcript'] = original_transcript
+
+            response = self._get_dynamic_response(
+                "Elbette, randevunuzu iptal etmenize yardımcı olabilirim. Güvenlik için, sisteme kayıtlı olan e-posta adresinizi söyleyebilir misiniz?")
+            return response, 'waiting_for_email_for_cancellation', new_context
+
+        appointment_date = details.get('appointment_date') if details else None
+        appointment_time = details.get('appointment_time') if details else None
+
+        analysis = self.morphology.analyze_sentence(original_transcript.lower())
+        lemmas = [
+            wa.analysis_results[0].get_stem()
+            for wa in analysis
+            if wa.analysis_results
+        ]
 
 
+        stop_words = {"iptal", "etmek", "istemek", "randevu", "silmek", "yarın", "bugün", "saat"}
+        search_keywords = [lemma for lemma in lemmas if lemma not in stop_words]
 
+        found_events = find_future_events(
+            user_email=user_email,
+            keywords=search_keywords,
+            target_date=appointment_date,
+            target_time=appointment_time
+        )
+        if not found_events:
+            return self._get_dynamic_response(
+                "Belirttiğiniz kriterlere ve e-posta adresinize uygun bir gelecek randevusu bulamadım."), None, {}
+
+        if len(found_events) == 1:
+            event = found_events[0]
+            event_summary = event['summary']
+            event_start_iso = event['start'].get('dateTime', event['start'].get('date'))
+            human_readable_time = format_datetime_for_speech(event_start_iso)
+            response = (
+                f"Anladım. '{human_readable_time}' zamanındaki '{event_summary}' başlıklı randevunuzu iptal etmek istediğinize emin misiniz?")
+            return response, 'waiting_for_cancellation_confirmation', {'event_to_delete': event}
+        else:
+            return self._get_dynamic_response(
+                "İsteğinizle eşleşen birden fazla randevu buldum. Lütfen daha spesifik bilgi verin."), None, {}
+
+    def _process_confirmation(self, transcript: str, suggestion):
+        intent = self._get_confirmation_intent(transcript)
+        print(f"🔍 Onay Niyeti: {intent}")
+
+        if intent == "onay":
+            result = confirm_suggested_event(suggestion)
+            response = self._get_dynamic_response("Kullanıcı önerilen randevuyu kabul etti. Kibarca onayla.")
+            return response, None, {}
+        elif intent == "red":
+            response = self._get_dynamic_response(
+                "Kullanıcı önerilen randevuyu reddetti. Başka bir isteği olup olmadığını sor.")
+            return response, None, {}
+        else:  # belirsiz
+            response = self._get_dynamic_response(
+                "Kullanıcıdan net bir 'evet' veya 'hayır' cevabı alamadım. Lütfen önerilen saatin uygun olup olmadığını tekrar sor.")
+            return response, 'waiting_for_confirmation', {'suggestion': suggestion}
+
+    def _process_cancellation_confirmation(self, transcript: str, context: dict):
+        intent = self._get_confirmation_intent(transcript)
+        print(f"🔍 İptal Onay Niyeti: {intent}")
+        event_to_delete = context.get('event_to_delete')
+        if not event_to_delete:
+            return self._get_dynamic_response(
+                "Bir hata oluştu, hangi randevunun iptal edileceği bilgisini kaybettim."), None, {}
+
+        if intent == 'onay':
+            success = delete_calendar_event(event_to_delete.get('id'))
+            prompt = "Randevunuz başarıyla iptal edilmiştir." if success else "Randevuyu silerken bir hata oluştu."
+            response = self._get_dynamic_response(prompt)
+            return response, None, {}
+        elif intent == 'red':
+            response = self._get_dynamic_response("Anlaşıldı, iptal işlemi durduruldu.")
+            return response, None, {}
+        else:
+            response = self._get_dynamic_response(
+                "Lütfen randevuyu iptal etmek isteyip istemediğinizi net bir şekilde belirtin.")
+            return response, 'waiting_for_cancellation_confirmation', context
+
+# Single global conversation instance for app.py
+#conversation = Conversation(database, openai)

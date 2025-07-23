@@ -1,12 +1,12 @@
-import openai
-import os
-import database
+import logging
 import config
 from calendar_integration import  (confirm_suggested_event, find_future_events, delete_calendar_event,
                                     extract_data_from_text, handle_appointment_request)
 from utils import format_datetime_for_speech, is_valid_email
 from zemberek import TurkishMorphology
 
+#"nlp" adında bir logger oluşturur.
+logger = logging.getLogger(__name__)
 
 class Conversation:
     def __init__(self, db_module, openai_client):
@@ -14,9 +14,9 @@ class Conversation:
         Konuşma yöneticisini başlatır.
         Tüm bağımlılıkları (veritabanı, AI istemcisi) ve durumu (hafıza) içinde tutar.
         """
-        print("⏳ Zemberek NLP motoru başlatılıyor...")
+        logger.info("⏳ Zemberek NLP motoru başlatılıyor...")
         self.morphology = TurkishMorphology.create_with_defaults()
-        print("✅ Zemberek NLP motoru hazır.")
+        logger.info("✅ Zemberek NLP motoru hazır.")
 
         self.db = db_module
         self.openai_client = openai_client
@@ -44,7 +44,7 @@ class Conversation:
         elif self.status in ['waiting_for_email', 'waiting_for_pet_info', 'waiting_for_service']:
             # Kullanıcı eksik bilgiyi (e-posta, hayvan adı veya hizmet) sağladı.
             # Bu yeni bilgiyi eski context ile birleştirip işlemi yeniden dene.
-            print(f"DEBUG: '{self.status}' durumu için gelen cevap işleniyor: {transcript}")
+            logger.debug(f"DEBUG: '{self.status}' durumu için gelen cevap işleniyor: {transcript}")
 
             # Sadece yeni söylenen bilgiyi analiz et
             newly_provided_details = extract_data_from_text(transcript).get('details', {})
@@ -76,7 +76,7 @@ class Conversation:
 
             intent = data.get("intent", "general_chat")
             details = data.get("details", {})
-            print(f"🔍 Algılanan Niyet: {intent}")
+            logger.info(f"🔍 Algılanan Niyet: {intent}")
 
             if intent == 'exit':
                 response, new_status, new_context = self._process_exit()
@@ -107,10 +107,10 @@ class Conversation:
                 max_tokens=100
             )
             reply = response.choices[0].message.content.strip()
-            print("🧠 GPT Yanıtı:", reply)
+            logger.info(f"🧠 GPT Yanıtı: {reply}")
             return reply
         except Exception as e:
-            print(f"GPT yanıtı alınırken hata: {e}")
+            logger.info(f"GPT yanıtı alınırken hata: {e}")
             return "Üzgünüm, şu anda size yardımcı olamıyorum."
 
     def _fallback(self, message: str) -> str:
@@ -283,7 +283,7 @@ class Conversation:
 
     def _process_confirmation(self, transcript: str, suggestion):
         intent = self._get_confirmation_intent(transcript)
-        print(f"🔍 Onay Niyeti: {intent}")
+        logger.info(f"🔍 Onay Niyeti: {intent}")
 
         if intent == "onay":
             result = confirm_suggested_event(suggestion)
@@ -300,7 +300,7 @@ class Conversation:
 
     def _process_cancellation_confirmation(self, transcript: str, context: dict):
         intent = self._get_confirmation_intent(transcript)
-        print(f"🔍 İptal Onay Niyeti: {intent}")
+        logger.info(f"🔍 İptal Onay Niyeti: {intent}")
         event_to_delete = context.get('event_to_delete')
         if not event_to_delete:
             return self._get_dynamic_response(
@@ -318,6 +318,3 @@ class Conversation:
             response = self._get_dynamic_response(
                 "Lütfen randevuyu iptal etmek isteyip istemediğinizi net bir şekilde belirtin.")
             return response, 'waiting_for_cancellation_confirmation', context
-
-# Single global conversation instance for app.py
-#conversation = Conversation(database, openai)

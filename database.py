@@ -1,6 +1,9 @@
 import sqlite3
 import os
 import config
+import logging
+
+logger = logging.getLogger(__name__)
 
 def get_db_connection():
     """Veritabanına bir bağlantı oluşturur ve bu bağlantıyı döndürür."""
@@ -16,7 +19,7 @@ def create_tables():
 
 
 
-    print("Tablolar oluşturuluyor...")
+    logger.info("Tablolar oluşturuluyor...")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS services (
@@ -52,7 +55,7 @@ def create_tables():
 
     conn.commit()
     conn.close()
-    print("✅ Tablolar başarıyla oluşturuldu veya zaten mevcuttu.")
+    logger.info("✅ Tablolar başarıyla oluşturuldu veya zaten mevcuttu.")
 
 
 def get_service_price(service_name: str, animal_column: str):
@@ -103,16 +106,16 @@ def find_or_create_user(email: str, name: str = None) -> int:
         # Kullanıcı bulundu, ID'sini döndür
         user_id = user['id']
         conn.close()
-        print(f"ℹ️ Mevcut kullanıcı bulundu: ID {user_id}")
+        logger.info(f"ℹ️ Mevcut kullanıcı bulundu: ID {user_id}")
         return user_id
     else:
         # Kullanıcı bulunamadı, yenisini oluştur
-        print(f"ℹ️ Yeni kullanıcı oluşturuluyor: {email}")
+        logger.info(f"ℹ️ Yeni kullanıcı oluşturuluyor: {email}")
         cursor.execute("INSERT INTO users (email, full_name) VALUES (?, ?)", (email, name))
         user_id = cursor.lastrowid
         conn.commit()
         conn.close()
-        print(f"✅ Yeni kullanıcı oluşturuldu: ID {user_id}")
+        logger.info(f"✅ Yeni kullanıcı oluşturuldu: ID {user_id}")
         return user_id
 
 
@@ -132,17 +135,17 @@ def find_or_create_pet(user_id: int, pet_name: str, species: str) -> int:
         # Hayvan bulundu, ID'sini döndür
         pet_id = pet['id']
         conn.close()
-        print(f"ℹ️ Mevcut hayvan bulundu: ID {pet_id} ({pet_name})")
+        logger.info(f"ℹ️ Mevcut hayvan bulundu: ID {pet_id} ({pet_name})")
         return pet_id
     else:
         # Hayvan bulunamadı, yenisini oluştur
-        print(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species})")
+        logger.info(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species})")
         cursor.execute("INSERT INTO pets (user_id, pet_name, species) VALUES (?, ?, ?)",
                        (user_id, pet_name, species))
         pet_id = cursor.lastrowid
         conn.commit()
         conn.close()
-        print(f"✅ Yeni hayvan kaydedildi: ID {pet_id}")
+        logger.info(f"✅ Yeni hayvan kaydedildi: ID {pet_id}")
         return pet_id
 
 def get_user_pets(user_id: int) -> list:
@@ -203,4 +206,4 @@ if __name__ == "__main__":
     if not os.path.exists(config.DATABASE["DB_NAME"]):
         create_tables()
     else:
-        print("ℹ️ Veritabanı dosyası zaten mevcut.")
+        logger.info("ℹ️ Veritabanı dosyası zaten mevcut.")

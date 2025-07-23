@@ -5,6 +5,7 @@ import openai
 import json
 import database
 import config
+import logging
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from email_utils import send_confirmation_email
@@ -13,12 +14,13 @@ from dotenv import load_dotenv
 
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 #Google Calendar setup:
 SCOPES = ['https://www.googleapis.com/auth/calendar']
 SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
 CALENDAR_ID = os.getenv("GOOGLE_CALENDAR_ID")
-print("📄 Using service account file:", SERVICE_ACCOUNT_FILE)
+logger.info(f"📄 Using service account file: {SERVICE_ACCOUNT_FILE}")
 
 credentials = service_account.Credentials.from_service_account_file(
     SERVICE_ACCOUNT_FILE,
@@ -72,7 +74,7 @@ def create_calendar_event(summary: str, description: str, start_date: datetime.d
         body=event,
     ).execute()
 
-    print(f"✅ Event created: {created_event.get('htmlLink')}")
+    logger.info(f"✅ Event created: {created_event.get('htmlLink')}")
     return created_event
 
 def extract_data_from_text(user_text: str):
@@ -124,11 +126,11 @@ def extract_data_from_text(user_text: str):
 
     try:
         content = response.choices[0].message.content
-        print(f"DEBUG: GPT JSON Response: {content}")  # GPT'nin ne döndürdüğünü görelim
+        logger.debug(f"DEBUG: GPT JSON Response: {content}")  # GPT'nin ne döndürdüğünü görelim
         extracted = json.loads(content)
         return extracted
     except json.JSONDecodeError:
-        print("❌ JSON parsing failed:", response.choices[0].message.content)
+        logger.error("❌ JSON parsing failed:", response.choices[0].message.content)
         return None
 
 def schedule_event(details: dict) -> dict:
@@ -137,7 +139,7 @@ def schedule_event(details: dict) -> dict:
         and returns a confirmation message with the event link.
         """
 
-        print("ℹ️ Takvimde müsaitlik durumu kontrol ediliyor...")
+        logger.info("ℹ️ Takvimde müsaitlik durumu kontrol ediliyor...")
         if not details:
             return {"status": "error",
                     "message": "Randevu bilgileri anlaşılmadı lütfen tekrar edin"}
@@ -150,7 +152,7 @@ def schedule_event(details: dict) -> dict:
         species = details.get('species')
 
         if not service:
-            print("❌ Randevu amacı (hizmet) belirtilmedi.")
+            logger.info("❌ Randevu amacı (hizmet) belirtilmedi.")
             return {"status": "missing_service",
                     "details": details}
 
@@ -162,21 +164,21 @@ def schedule_event(details: dict) -> dict:
             user_record = None
 
             if full_name:
-                print(f"ℹ️ E-posta belirtilmedi, '{full_name}' adına göre veritabanında aranıyor...")
+                logger.info(f"ℹ️ E-posta belirtilmedi, '{full_name}' adına göre veritabanında aranıyor...")
                 user_record = database.find_user_by_name(full_name)
 
             if not user_record and pet_name:
-                print(f"ℹ️ Sahip adı belirtilmedi, '{pet_name}' hayvan adına göre veritabanında aranıyor...")
+                logger.info(f"ℹ️ Sahip adı belirtilmedi, '{pet_name}' hayvan adına göre veritabanında aranıyor...")
                 potential_owners = database.find_users_by_pet_name(pet_name)
 
                 # Eğer tam olarak BİR sahip bulunursa, onu kullan
                 if len(potential_owners) == 1:
                     user_record = potential_owners[0]
-                    print(f"✅ Hayvan adından tek bir sahip bulundu: {user_record['email']}")
+                    logger.info(f"✅ Hayvan adından tek bir sahip bulundu: {user_record['email']}")
                 #TODO: bunu daha sonra değiştiricem, kullanıcıya ismini tekrar soraca ya da sms ekleyince direk tel no dan çıkarırız
                 # Birden fazla sahip bulunursa, bu bir belirsizlik durumudur
                 elif len(potential_owners) > 1:
-                    print(f"⚠️ '{pet_name}' adına sahip birden fazla kullanıcı var. Belirsizlik nedeniyle devam edilemiyor.")
+                    logger.info(f"⚠️ '{pet_name}' adına sahip birden fazla kullanıcı var. Belirsizlik nedeniyle devam edilemiyor.")
                     return {"status": "ambiguous_owner", "details": details}
 
             # Sonuçları işleme
@@ -188,7 +190,7 @@ def schedule_event(details: dict) -> dict:
                     details['full_name'] = user_record['full_name']
             else:
                 # Hiçbir şekilde sahip bulunamazsa
-                print(f"⚠️ Kullanıcı bulunamadı.")
+                logger.info(f"⚠️ Kullanıcı bulunamadı.")
                 return {"status": "missing_email", "details": details}
 
 
@@ -196,11 +198,11 @@ def schedule_event(details: dict) -> dict:
 
         corrected = email.replace("etmen.com", "hotmail.com")
         if corrected != email:
-            print(f"⚠️ Otomatik e-posta düzeltmesi: {email} → {corrected}")
+            logger.info(f"⚠️ Otomatik e-posta düzeltmesi: {email} → {corrected}")
             details["owner_email"] = email = corrected
 
         if not is_valid_email(owner_email):
-            print(f"❌ Geçersiz e-posta formatı tespit edildi: {owner_email}")
+            logger.info(f"❌ Geçersiz e-posta formatı tespit edildi: {owner_email}")
             return {"status": "invalid_email",
                     "details": details}
 
@@ -208,12 +210,12 @@ def schedule_event(details: dict) -> dict:
         # Kullanıcıyı veritabanında bul ya da oluştur
         full_name = details.get('full_name')
         user_id = database.find_or_create_user(email=owner_email, name=full_name)
-        print(f"✅ İşlem yapılan kullanıcı ID: {user_id}")
+        logger.info(f"✅ İşlem yapılan kullanıcı ID: {user_id}")
 
         # Hayvanı veritabanında bul veya oluştur
         if pet_name and species:
             pet_id = database.find_or_create_pet(user_id=user_id, pet_name=pet_name, species=species)
-            print(f"✅ İşlem yapılan hayvan ID: {pet_id}")
+            logger.info(f"✅ İşlem yapılan hayvan ID: {pet_id}")
 
         try:
             appointment_date = details["appointment_date"]
@@ -246,7 +248,7 @@ def schedule_event(details: dict) -> dict:
                         event_link=event.get('htmlLink')
                     )
                 except Exception as e:
-                    print(f"E-posta gönderimi sırasında bir sorun yaşandı: {e}")
+                    logger.error(f"E-posta gönderimi sırasında bir sorun yaşandı: {e}")
 
                 return {
                     "status": "success",
@@ -268,10 +270,10 @@ def schedule_event(details: dict) -> dict:
             return {"status": "unavailable", "details": details}
 
         except KeyError as e:  # Eksik anahtar kelimeler için daha spesifik hata yakalama
-            print(f"❌ Gerekli bilgi eksik: {e}")
+            logger.error(f"❌ Gerekli bilgi eksik: {e}")
             return  {"status": "error", "message": f"Randevu oluşturmak için bazı bilgiler eksik: {e}"}
         except Exception as e:
-            print("❌ Error during event creation:", e)
+            logger.error("❌ Error during event creation:", e)
             return {"status": "error", "message": "Bir hata oluştu."}
 
 def check_availability(start: datetime.datetime, end: datetime.datetime, verbose=True) -> bool:
@@ -300,17 +302,17 @@ def check_availability(start: datetime.datetime, end: datetime.datetime, verbose
 
         if events:
             if verbose:
-                print(f"Conflict with {len(events)} event(s)")
+                logger.info(f"Conflict with {len(events)} event(s)")
             return False
         else:
             if verbose:
-                print("Slot is yours")
+                logger.info("Slot is yours")
             return True
 
 
 
     except Exception as e:
-        print(f"Failed to check availability: {e}")
+        logger.error(f"Failed to check availability: {e}")
         return False
 
 def find_next_available_slot(start: datetime.datetime, duration_minutes: int = config.CALENDAR["DEFAULT_APPOINTMENT_DURATION_MINUTES"], max_hours_ahead: int = config.CALENDAR.get('APPOINTMENT_SEARCH_HOURS_AHEAD')):
@@ -344,7 +346,7 @@ def confirm_suggested_event(suggestion: dict) -> dict:
 
         # Domain-Wide Delegation'a geçince attendees parametresi tekrar eklenecek.
         event = create_calendar_event(summary, description, suggested_start_time, suggested_end_time)
-        print("✅ Randevu oluşturuldu:", event.get("htmlLink"))
+        logger.info("✅ Randevu oluşturuldu:", event.get("htmlLink"))
 
         return {
             "status": "confirmed",
@@ -352,7 +354,7 @@ def confirm_suggested_event(suggestion: dict) -> dict:
         }
 
     except Exception as e:
-        print("❌ Error while confirming event:", e)
+        logger.error("❌ Error while confirming event:", e)
         return {
             "status": "error",
             "message": "Onaylı randevuyu oluştururken bir hata oluştu."
@@ -409,10 +411,10 @@ def delete_calendar_event(event_id: str) -> bool:
             calendarId=CALENDAR_ID,
             eventId=event_id
         ).execute()
-        print(f"✅ Event with ID: {event_id} successfully deleted.")
+        logger.info(f"✅ Event with ID: {event_id} successfully deleted.")
         return True
     except Exception as e:
-        print(f"❌ Error deleting event: {e}")
+        logger.info(f"❌ Error deleting event: {e}")
         return False
 
 def find_future_events(user_email: str, keywords: list, target_date: str = None, target_time: str = None) -> list:
@@ -434,10 +436,10 @@ def find_future_events(user_email: str, keywords: list, target_date: str = None,
         ).execute().get('items', [])
 
         if not all_future_events:
-            print("DEBUG: Takvimde geleceğe yönelik HİÇBİR etkinlik bulunamadı.")
+            logger.debug("DEBUG: Takvimde geleceğe yönelik HİÇBİR etkinlik bulunamadı.")
             return []
 
-        print( f"DEBUG: Geleceğe yönelik toplam {len(all_future_events)} etkinlik bulundu. Şimdi eşleşme kontrol ediliyor...")
+        logger.debug( f"DEBUG: Geleceğe yönelik toplam {len(all_future_events)} etkinlik bulundu. Şimdi eşleşme kontrol ediliyor...")
         matched_events = []
         owner_tag = f"{user_email}"  # Randecu iptal ederken karşılaştılırılacak
         for event in all_future_events:
@@ -464,9 +466,9 @@ def find_future_events(user_email: str, keywords: list, target_date: str = None,
             if (target_time and matches_time) or (not target_time and matches_keywords):
                 matched_events.append(event)
 
-        print(f"ℹ️ {len(matched_events)} adet eşleşen randevu bulundu.")
+        logger.info(f"ℹ️ {len(matched_events)} adet eşleşen randevu bulundu.")
         return matched_events
 
     except Exception as e:
-        print(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")
+        logger.error(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")
         return []

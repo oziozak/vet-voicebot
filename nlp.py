@@ -8,7 +8,6 @@ from utils import format_datetime_for_speech, is_valid_email
 from zemberek import TurkishMorphology
 
 
-
 class Conversation:
     def __init__(self, db_module, openai_client):
         """

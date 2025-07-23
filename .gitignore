@@ -1,0 +1,16 @@
+# Python'a özgü genel dosyalar
+__pycache__/
+*.pyc
+.env
+.venv/
+
+# Projemizin ürettiği geçici dosyalar
+*.wav
+*.mp3
+
+# Hassas kimlik bilgileri ve anahtarlar
+gcloud-credentials.json
+*.json
+
+# İşletim sistemine özgü dosyalar
+.DS_Store

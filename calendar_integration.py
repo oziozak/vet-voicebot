@@ -3,6 +3,8 @@ import os
 import pytz
 import openai
 import json
+import database
+import config
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from email_utils import send_confirmation_email
@@ -17,7 +19,6 @@ SCOPES = ['https://www.googleapis.com/auth/calendar']
 SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
 CALENDAR_ID = os.getenv("GOOGLE_CALENDAR_ID")
 print("📄 Using service account file:", SERVICE_ACCOUNT_FILE)
-
 
 credentials = service_account.Credentials.from_service_account_file(
     SERVICE_ACCOUNT_FILE,
@@ -44,11 +45,11 @@ def create_calendar_event(summary: str, description: str, start_date: datetime.d
         'description': description,
         'start': {
             'dateTime': start_date.isoformat(),
-            'timeZone': 'Europe/Istanbul',
+            'timeZone': config.CALENDAR["TIMEZONE"],
         },
         'end': {
             'dateTime': end_date.isoformat(),
-            'timeZone': 'Europe/Istanbul',
+            'timeZone': config.CALENDAR["TIMEZONE"],
         },
 
         'reminders': {
@@ -74,7 +75,7 @@ def create_calendar_event(summary: str, description: str, start_date: datetime.d
     print(f"✅ Event created: {created_event.get('htmlLink')}")
     return created_event
 
-def extract_appointment_date(user_text: str):
+def extract_data_from_text(user_text: str):
     """
     Uses GPT to parse free-form user text into structured appointment details:
     'appointment_date' (YYYY-MM-DD), 'appointment_time' (HH:MM),
@@ -83,111 +84,176 @@ def extract_appointment_date(user_text: str):
     """
 
     today_str = datetime.date.today().isoformat()
+    client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-    client = openai.OpenAI(api_key=os.getenv("openai_api_key"))
+    system_prompt = f"""
+    Sen, veteriner kliniği asistanı konuşmalarını analiz eden bir yapay zekasın.
+    Kullanıcının Türkçe metnini analiz ederek, isteğinin 'niyetini' ve ilgili 'detayları' içeren bir JSON objesi döndür.
+    Bugünün tarihi: {today_str}.
 
-    system_prompt = (
-        f"Bugünün tarihi: {today_str}. "
-        "Kullanıcının mesajından randevu tarihi (YYYY-MM-DD), saati (HH:MM), hizmet adı (örnek: aşı, muayene), "
-        "ve e-posta adresini JSON formatında çıkarmanı istiyorum. Tarih belirten ifadeleri bugüne göre yorumla. "
-        "Eğer bir bilgi yoksa, değerini null olarak ata. Cevap sadece geçerli JSON olsun.\n"
-        "Örnek:\n"
-        "{\n"
-        "  \"appointment_date\": \"2025-07-05\",\n"
-        "  \"appointment_time\": \"15:00\",\n"
-        "  \"service\": \"aşı\",\n"
-        "  \"owner_email\": null\n"  
-        "E-POSTA İÇİN ÖNEMLİ KURALLAR:\n"
-        "- Kullanıcı 'et', 'at', 'et işareti' gibi ifadeleri derse bunu '@' sembolüne çevir.\n"
-        "- Kullanıcı 'nokta' derse bunu '.' sembolüne çevir.\n"
-        "- E-posta içindeki tüm boşlukları kaldır.\n"
-        "- Sonuçta ortaya çıkan e-postanın standart formatta (`kullanici@alanadi.com`) olduğundan emin ol.\n"
-        "- Eğer format tamamen geçersizse veya e-posta yoksa, değerini null olarak ata.\n"
-        "Cevap sadece geçerli JSON olsun."
-        "}"
-    )
+    JSON Şeması:
+    {{
+      "intent": "Kullanıcının niyeti (yukarıdaki listeden biri)",
+      "details": {{
+        "full_name": "Kullanıcının adı (varsa)",
+        "pet_name": "Hayvanın adı (varsa)",
+        "species": "Hayvanın türü (kedi, köpek vb. varsa)",
+        "service": "İstenen hizmet (muayene, kontrol, aşı vb.)",
+        "appointment_date": "YYYY-AA-GG formatında randevu tarihi (göreceli ifadeleri çevir)",
+        "appointment_time": "HH:MM formatında 24 saatlik randevu saati (göreceli ifadeleri çevir)",
+        "owner_email": "Sahibin e-posta adresi (varsa, 'et' ve 'nokta' gibi kelimeleri çevir)"
+        }}
+    }}
+
+    Kurallar:
+     - Eğer metinde bir niyet veya detay yoksa, ilgili alanı boş string "" olarak ata.
+    - Fiyat sorma niyetini ('price_query') doğru tespit et. Örn: "kedi muayenesi ne kadar?" -> "intent": "price_query".
+    - Veda etme niyetini ('exit') doğru tespit et. Örn: "görüşürüz" -> "intent": "exit".
+    - Diğer tüm kurallar (tarih, saat, e-posta çevirimi) geçerlidir.
+    """
+
 
     response = client.chat.completions.create(
-        model="gpt-3.5-turbo",
+        model=config.OPENAI["MODEL"],
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_text}
-        ]
+        ],
+        response_format={"type": "json_object"}
     )
 
     try:
-        extracted = json.loads(response.choices[0].message.content)
+        content = response.choices[0].message.content
+        print(f"DEBUG: GPT JSON Response: {content}")  # GPT'nin ne döndürdüğünü görelim
+        extracted = json.loads(content)
         return extracted
     except json.JSONDecodeError:
         print("❌ JSON parsing failed:", response.choices[0].message.content)
         return None
 
-
-
-def schedule_event(user_text: str) -> dict:
-    """
+def schedule_event(details: dict) -> dict:
+        """
         Detects appointment intent, extracts details via GPT, creates a calendar event,
         and returns a confirmation message with the event link.
         """
 
-    details = extract_appointment_date(user_text)
-    if not details:
-        return {"status": "error",
-                "message": "Randevu bilgileri anlaşılmadı lütfen tekrar edin"}
+        print("ℹ️ Takvimde müsaitlik durumu kontrol ediliyor...")
+        if not details:
+            return {"status": "error",
+                    "message": "Randevu bilgileri anlaşılmadı lütfen tekrar edin"}
 
-    #TODO: extract values using NLP libraries
-    owner_email = details.get('owner_email')
-    service = details.get('service')
+        #TODO: extract values using NLP libraries
+        owner_email = details.get('owner_email')
+        full_name = details.get('full_name')
+        service = details.get('service')
+        pet_name = details.get('pet_name')
+        species = details.get('species')
 
-    if not is_valid_email(owner_email):
-        print(f"❌ Geçersiz e-posta formatı tespit edildi: {owner_email}")
-        return {"status": "invalid_email",
-                "message": f"Belirttiğiniz '{owner_email}' adresi geçerli bir e-posta formatında değil. Lütfen tekrar belirtir misiniz?"}
+        if not service:
+            print("❌ Randevu amacı (hizmet) belirtilmedi.")
+            return {"status": "missing_service",
+                    "details": details}
 
-    if not owner_email:
-        return {"status": "missing_email"}
+        if not pet_name and not species:
+            return {"status": "missing_pet_info",
+                    "details": details}
 
-    if not service:
-        print("❌ Randevu amacı (hizmet) belirtilmedi.")
-        return {"status": "missing_service", "message": "Randevu için bir hizmet belirtilmedi."}
+        if not owner_email:
+            user_record = None
 
-    try:
-        appointment_date = details["appointment_date"]
-        appointment_time = details["appointment_time"]
-        service = details["service"]
-        owner_email = details["owner_email"]
-        duration_minutes = details.get("duration_minutes", 30)  # fallback to 30 minutes
+            if full_name:
+                print(f"ℹ️ E-posta belirtilmedi, '{full_name}' adına göre veritabanında aranıyor...")
+                user_record = database.find_user_by_name(full_name)
+
+            if not user_record and pet_name:
+                print(f"ℹ️ Sahip adı belirtilmedi, '{pet_name}' hayvan adına göre veritabanında aranıyor...")
+                potential_owners = database.find_users_by_pet_name(pet_name)
+
+                # Eğer tam olarak BİR sahip bulunursa, onu kullan
+                if len(potential_owners) == 1:
+                    user_record = potential_owners[0]
+                    print(f"✅ Hayvan adından tek bir sahip bulundu: {user_record['email']}")
+                #TODO: bunu daha sonra değiştiricem, kullanıcıya ismini tekrar soraca ya da sms ekleyince direk tel no dan çıkarırız
+                # Birden fazla sahip bulunursa, bu bir belirsizlik durumudur
+                elif len(potential_owners) > 1:
+                    print(f"⚠️ '{pet_name}' adına sahip birden fazla kullanıcı var. Belirsizlik nedeniyle devam edilemiyor.")
+                    return {"status": "ambiguous_owner", "details": details}
+
+            # Sonuçları işleme
+            if user_record:
+                owner_email = user_record['email']
+                details['owner_email'] = owner_email
+                # Eğer full_name başta yoksa, bulunan kayıttan ekle
+                if not details.get('full_name') and user_record.get('full_name'):
+                    details['full_name'] = user_record['full_name']
+            else:
+                # Hiçbir şekilde sahip bulunamazsa
+                print(f"⚠️ Kullanıcı bulunamadı.")
+                return {"status": "missing_email", "details": details}
 
 
-        start = datetime.datetime.fromisoformat(f"{appointment_date}T{appointment_time}")
-        end = start + datetime.timedelta(minutes=duration_minutes)
+        email = details.get("owner_email", "")
 
-        summary = f"Veteriner Randevusu - {service}"
-        description = f"{service} randevusu, sahibinin e-posta: {owner_email}"
+        corrected = email.replace("etmen.com", "hotmail.com")
+        if corrected != email:
+            print(f"⚠️ Otomatik e-posta düzeltmesi: {email} → {corrected}")
+            details["owner_email"] = email = corrected
 
-        if check_availability(start, end):
-            # Domain-Wide Delegation'a geçince attendees parametresi tekrar eklenecek.
-            event = create_calendar_event(summary, description, start, end)
+        if not is_valid_email(owner_email):
+            print(f"❌ Geçersiz e-posta formatı tespit edildi: {owner_email}")
+            return {"status": "invalid_email",
+                    "details": details}
 
-            try:
-                human_readable_time = format_datetime_for_speech(start.isoformat())
 
-                send_confirmation_email(
-                    recipient_email=owner_email,
-                    summary=summary,
-                    start_time_str=human_readable_time,
-                    event_link=event.get('htmlLink')
-                )
-            except Exception as e:
-                print(f"E-posta gönderimi sırasında bir sorun yaşandı: {e}")
+        # Kullanıcıyı veritabanında bul ya da oluştur
+        full_name = details.get('full_name')
+        user_id = database.find_or_create_user(email=owner_email, name=full_name)
+        print(f"✅ İşlem yapılan kullanıcı ID: {user_id}")
 
-            return {
-                "status": "success",
-                 "event_link": event.get("htmlLink"),
-                "message": f"Randevu oluşturuldu: {event.get('htmlLink')}"
-                }
+        # Hayvanı veritabanında bul veya oluştur
+        if pet_name and species:
+            pet_id = database.find_or_create_pet(user_id=user_id, pet_name=pet_name, species=species)
+            print(f"✅ İşlem yapılan hayvan ID: {pet_id}")
 
-        else:
+        try:
+            appointment_date = details["appointment_date"]
+            appointment_time = details["appointment_time"]
+            duration_minutes = details.get("duration_minutes", 30)  # fallback to 30 minutes
+
+            # Kişiselleştirilmiş randevu başlığı oluştur
+            pet_name = details.get('pet_name')
+            if pet_name:
+                summary = f"{pet_name or species.capitalize()} - {service} Randevusu"
+            else:
+                summary = f"Veteriner Randevusu - {service}"
+
+            description = f"Sahip: {full_name or 'Belirtilmedi'} ({owner_email})\nHayvan: {pet_name or 'Belirtilmedi'}"
+
+            # Randevu saatini ve müsaitliğini kontrol et
+            start = datetime.datetime.fromisoformat(f"{appointment_date}T{appointment_time}")
+            end = start + datetime.timedelta(minutes=duration_minutes)
+
+            if check_availability(start, end):
+                # Domain-Wide Delegation'a geçince attendees parametresi tekrar eklenecek.
+                event = create_calendar_event(summary, description, start, end)
+
+                try:
+                    human_readable_time = format_datetime_for_speech(start.isoformat())
+                    send_confirmation_email(
+                        recipient_email=owner_email,
+                        summary=summary,
+                        start_time_str=human_readable_time,
+                        event_link=event.get('htmlLink')
+                    )
+                except Exception as e:
+                    print(f"E-posta gönderimi sırasında bir sorun yaşandı: {e}")
+
+                return {
+                    "status": "success",
+                     "event_link": event.get("htmlLink"),
+                    "details": details
+                    }
+
             suggestion = find_next_available_slot(start=start, duration_minutes=duration_minutes)
             if suggestion:
                 suggested_start_time, suggested_end_time= suggestion
@@ -198,19 +264,15 @@ def schedule_event(user_text: str) -> dict:
                         "end": suggested_end_time.isoformat()
                     },
                     "details": details,
-
                 }
-            else:
-                return {
-                    "status": "unavailable",
+            return {"status": "unavailable", "details": details}
 
-                }
-    except KeyError as e:  # Eksik anahtar kelimeler için daha spesifik hata yakalama
-        print(f"❌ Gerekli bilgi eksik: {e}")
-        return  {"status": "error", "message": f"Randevu oluşturmak için bazı bilgiler eksik: {e}"}
-    except Exception as e:
-        print("❌ Error during event creation:", e)
-        return {"status": "error", "message": "Bir hata oluştu."}
+        except KeyError as e:  # Eksik anahtar kelimeler için daha spesifik hata yakalama
+            print(f"❌ Gerekli bilgi eksik: {e}")
+            return  {"status": "error", "message": f"Randevu oluşturmak için bazı bilgiler eksik: {e}"}
+        except Exception as e:
+            print("❌ Error during event creation:", e)
+            return {"status": "error", "message": "Bir hata oluştu."}
 
 def check_availability(start: datetime.datetime, end: datetime.datetime, verbose=True) -> bool:
 
@@ -219,7 +281,7 @@ def check_availability(start: datetime.datetime, end: datetime.datetime, verbose
     """
 
     try:
-        tz = pytz.timezone("Europe/Istanbul") # RFC3339 format (required by google calendar api)
+        tz = pytz.timezone(config.CALENDAR["TIMEZONE"]) # RFC3339 format (required by google calendar api)
         if start.tzinfo is None:
             start = tz.localize(start)
         if end.tzinfo is None:
@@ -251,13 +313,13 @@ def check_availability(start: datetime.datetime, end: datetime.datetime, verbose
         print(f"Failed to check availability: {e}")
         return False
 
-def find_next_available_slot(start: datetime.datetime, duration_minutes: int = 30, max_hours_ahead: int = 4):
+def find_next_available_slot(start: datetime.datetime, duration_minutes: int = config.CALENDAR["DEFAULT_APPOINTMENT_DURATION_MINUTES"], max_hours_ahead: int = config.CALENDAR.get('APPOINTMENT_SEARCH_HOURS_AHEAD')):
 
     """
     finds the next available slot, tries 30 minute intervals (intervals can be changed)
     """
 
-    tz = pytz.timezone("Europe/Istanbul")
+    tz = pytz.timezone(config.CALENDAR["TIMEZONE"])
     start = tz.localize(start) if start.tzinfo is None else start
     step = datetime.timedelta(minutes=duration_minutes)
 
@@ -297,7 +359,7 @@ def confirm_suggested_event(suggestion: dict) -> dict:
         }
 
 
-def handle_appointment_request(user_txt: str) -> dict:
+def handle_appointment_request(details: dict) -> dict:
     """
        Handles the full appointment flow from natural user input:
        - Parses date/time/service/email
@@ -307,28 +369,104 @@ def handle_appointment_request(user_txt: str) -> dict:
        Returns a dict with 'status' and 'message'
        """
 
-    result = schedule_event(user_txt)
+    result = schedule_event(details)
+    status = result.get("status")
+    details = result.get("details", {})
 
-    if result["status"] == "success":
+    if status in ("completed", "success"):
         return{
-            "status": "completed",
-            "event_link": result.get("event_link") #güvenli erişim için .get() kullanılır
+            "status": "success",
+            "event_link": result.get("event_link"), #güvenli erişim için .get() kullanılır
+            "details": details
+
         }
 
-    elif result["status"] == "suggestion":
-        return {
-            "status": "suggestion",
-            "suggestion": result
-        }
+    if status == "suggestion":
+        return result
 
-    elif result["status"] == "missing_email":
-        return {"status": "missing_email"}
+    if status == "missing_service":
+        return {"status": "missing_service", "details": details}
 
-    elif result["status"] == "unavailable":
-        return {"status": "unavailable"}
+    if status == "missing_pet_info":
+        return {"status": "missing_pet_info", "details": details}
 
-    else:
-        return {
-            "status": "error",
-            "message": result["message"]
-        }
+    if status == "missing_email":
+        return {"status": "missing_email", "details": details}
+
+    if status == "invalid_email":
+        return {"status": "invalid_email", "message": result.get("message"), "details": details}
+
+    if status == "unavailable":
+        return {"status": "unavailable", "details": details}
+
+    # fallback
+    return {"status": "error", "message": result.get("message"), "details": details}
+
+def delete_calendar_event(event_id: str) -> bool:
+    """Verilen event_id'ye sahip takvim etkinliğini siler."""
+    try:
+        calendar_service.events().delete(
+            calendarId=CALENDAR_ID,
+            eventId=event_id
+        ).execute()
+        print(f"✅ Event with ID: {event_id} successfully deleted.")
+        return True
+    except Exception as e:
+        print(f"❌ Error deleting event: {e}")
+        return False
+
+def find_future_events(user_email: str, keywords: list, target_date: str = None, target_time: str = None) -> list:
+    """
+    SADECE belirtilen kullanıcıya ait olan ve verilen anahtar kelimeleri
+    içeren gelecekteki takvim etkinliklerini arar.
+    """
+
+    tz = pytz.timezone(config.CALENDAR["TIMEZONE"])
+    now = datetime.datetime.now(tz)
+
+    try:
+        # Takvimdeki tüm gelecekteki etkinlikleri listele
+        all_future_events = calendar_service.events().list(
+            calendarId=CALENDAR_ID,
+            timeMin=now.isoformat(),
+            singleEvents=True,
+            orderBy='startTime'
+        ).execute().get('items', [])
+
+        if not all_future_events:
+            print("DEBUG: Takvimde geleceğe yönelik HİÇBİR etkinlik bulunamadı.")
+            return []
+
+        print( f"DEBUG: Geleceğe yönelik toplam {len(all_future_events)} etkinlik bulundu. Şimdi eşleşme kontrol ediliyor...")
+        matched_events = []
+        owner_tag = f"{user_email}"  # Randecu iptal ederken karşılaştılırılacak
+        for event in all_future_events:
+            description = event.get('description', ' ')
+            summary = event.get('summary', '').lower()
+
+            # 1. KONTROL: Bu randevu doğru kişiye mi ait?
+            if owner_tag not in description:
+                continue
+            # 2. KONTROL: Eğer doğru kişiye aitse, anahtar kelimeler uyuyor mu?
+            matches_keywords = any(keyword.lower() in summary for keyword in keywords)
+
+            matches_time = False
+            if target_date and target_time:
+                event_start_dt = datetime.datetime.fromisoformat(event['start'].get('dateTime'))
+                # Kullanıcının belirttiği tarih ve saati birleştirip datetime objesine çevir
+                target_dt = tz.localize(datetime.datetime.fromisoformat(f"{target_date}T{target_time}"))
+                # Sadece saat ve dakika değil, tüm tarih eşleşmeli
+                if event_start_dt == target_dt:
+                    matches_time = True
+                # Eğer saat bilgisi belirtilmişse ve eşleşiyorsa, bu yeterlidir.
+                # Veya saat belirtilmemişse, anahtar kelime eşleşmesi yeterlidir.
+
+            if (target_time and matches_time) or (not target_time and matches_keywords):
+                matched_events.append(event)
+
+        print(f"ℹ️ {len(matched_events)} adet eşleşen randevu bulundu.")
+        return matched_events
+
+    except Exception as e:
+        print(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")
+        return []

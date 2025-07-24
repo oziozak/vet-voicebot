@@ -1,4 +1,6 @@
-# config.py
+import os
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Audio recording settings
 AUDIO = {
@@ -35,7 +37,7 @@ CALENDAR = {
 
 # Veritabanı Ayarları
 DATABASE = {
-    "DB_NAME": "vet_clinic.db"
+    "DB_NAME": os.path.join(BASE_DIR, "vet_clinic.db")
 }
 
 # NLP Ayarları

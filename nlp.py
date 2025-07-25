@@ -1,7 +1,7 @@
 import logging
 import config
-from calendar_integration import  (confirm_suggested_event, find_future_events, delete_calendar_event,
-                                    extract_data_from_text, handle_appointment_request)
+from appointment_service import  (confirm_suggested_event, find_future_events, delete_calendar_event,
+                                  extract_data_from_text, handle_appointment_request)
 from utils import format_datetime_for_speech, is_valid_email
 from zemberek import TurkishMorphology
 

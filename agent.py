@@ -1,5 +1,6 @@
 import os
 import datetime
+import database
 from dotenv import load_dotenv
 # LangChain kütüphaneleri
 from langchain_openai import ChatOpenAI
@@ -13,9 +14,8 @@ import database
 import config
 import logging
 import logger_config
-from nlp import Conversation #Sadece Zemberek'i kullanabilmek için
-from calendar_integration import handle_appointment_request, find_future_events, delete_calendar_event
-from utils import format_datetime_for_speech # <-- utils'dan import ekledik
+from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event
+from utils import format_datetime_for_speech, is_valid_email, initialize_zemberek  # <-- utils'dan import ekledik
 
 load_dotenv()
 
@@ -31,8 +31,7 @@ load_dotenv()
 try:
     logger = logging.getLogger(__name__)
     logger.info("Zemberek NLP motoru başlatılıyor...")
-    conversation_instance = Conversation(database, None)
-    zemberek_morphology = conversation_instance.morphology
+    zemberek_morphology = initialize_zemberek()
     logger.info("Zemberek NLP motoru hazır.")
 except Exception as e:
     logging.error(f"HATA: Zemberek başlatılamadı. Hata: {e}", exc_info=True)
@@ -85,17 +84,53 @@ def query_price(user_query: str) -> str:
         return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
 
 @tool
-def create_appointment(appointment_date: str, appointment_time: str, pet_name: str, service: str, owner_name: str) -> str:
-    """Veteriner kliniği için yeni bir randevu oluşturmak veya planlamak için kullanılır. Bu araç, randevu için gerekli tüm detayları (tarih, saat, hayvan adı, hizmet türü) parametre olarak almalıdır."""
+def create_appointment(appointment_date: str, appointment_time: str,
+                       pet_name: str, service: str, owner_name: str, owner_email: Optional[str] = None) -> str:
+    """
+    Veteriner kliniği için yeni bir randevu oluşturur veya planlar.
+    Eğer kullanıcı e-posta adresini belirtmemişse, BU ARACI YİNE DE ÇAĞIR.
+    Sistem, sahip adını (owner_name) kullanarak veritabanında mevcut bir kullanıcıyı aramayı deneyecektir.
+    Sadece sistem kullanıcıyı bulamazsa e-posta sormak gerekir.
+    """
+    logger.info(f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}")
 
-    logger.info(
-        f"Tool 'create_appointment' çağrıldı. Detaylar: tarih={appointment_date}, saat={appointment_time}, hayvan={pet_name}, hizmet={service}, sahip={owner_name}")
-    details = {"appointment_date": appointment_date, "appointment_time": appointment_time, "pet_name": pet_name,
-               "service": service, "full_name": owner_name or "", "owner_email": "", "species": ""}
+    # 1. Adım: Kullanıcıyı bul veya oluştur.
+    # Önce isimle mevcut bir kullanıcı var mı diye bak.
+    user_record = None
+    if owner_name and not owner_email:
+        user_record = database.find_user_by_name(owner_name)
 
-    result = handle_appointment_request(details=details)
+    if user_record:
+        # Eğer isimle bulunduysa, onun e-postasını kullan
+        owner_email = user_record['email']
+        logger.info(f"Mevcut kullanıcı '{owner_name}' veritabanında bulundu. E-posta: {owner_email}")
+
+    elif not owner_email:
+        # İsimle bulunamadıysa ve e-posta da yoksa, hata döndür.
+        return "Yeni bir kullanıcı kaydı için e-posta adresi gereklidir. Lütfen kullanıcıdan e-posta adresini isteyin."
+
+    # E-posta kesinleştikten sonra, kullanıcıyı bul veya oluştur ve ID'sini al.
+    user_id = database.find_or_create_user(email=owner_email, name=owner_name)
+
+    # 2. Adım: Hayvanı bul veya oluştur ve ID'sini al.
+    # Not: Şimdilik hayvan türünü boş geçiyoruz.
+    pet_id = database.find_or_create_pet(user_id=user_id, pet_name=pet_name, species="")
+
+    # 3. Adım: Tüm detayları ve ID'leri toplayıp randevu servisini çağır.
+    details = {
+        "appointment_date": appointment_date,
+        "appointment_time": appointment_time,
+        "pet_name": pet_name,
+        "service": service,
+        "full_name": owner_name,
+        "owner_email": owner_email
+    }
+
+    # Artık handle_appointment_request'e ID'leri de yolluyoruz.
+    result = handle_appointment_request(user_id=user_id, pet_id=pet_id, details=details)
+
+    # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
     status = result.get("status")
-
     if status == "success":
         response_text = f"Randevu başarıyla oluşturuldu. Onay e-postası {result['details'].get('owner_email')} adresine gönderildi."
         return response_text.encode('utf-8', 'replace').decode('utf-8')
@@ -103,11 +138,7 @@ def create_appointment(appointment_date: str, appointment_time: str, pet_name: s
     elif status == "suggestion":
         start_time = result.get("suggested_slot", {}).get("start")
         human_time = format_datetime_for_speech(start_time)
-        response_text = f"Belirtilen saat dolu. Bunun yerine {human_time} için randevu alınabilir. Lütfen kullanıcıya bu saatin uygun olup olmadığını sor."
-        return response_text.encode('utf-8', 'replace').decode('utf-8')
-
-    elif status == "missing_email":
-        response_text = "Randevuyu oluşturdum ancak veritabanında kayıtlı bir e-posta bulamadım. Onay için bir e-posta adresi belirtilmesi gerekiyor."
+        response_text = f"Belirttiğiniz saat dolu. Bunun yerine {human_time} için randevu alınabilir. Lütfen kullanıcıya bu saatin uygun olup olmadığını sor."
         return response_text.encode('utf-8', 'replace').decode('utf-8')
 
     else:
@@ -115,7 +146,16 @@ def create_appointment(appointment_date: str, appointment_time: str, pet_name: s
 
 @tool
 def cancel_appointment(appointment_date: str, appointment_time: str, owner_email: str) -> str:
-    """Bir müşterinin mevcut randevusunu iptal etmek için kullanılır. Randevuyu bulabilmek için tarih, saat ve müşterinin e-posta adresi gereklidir."""
+    """
+    Bir müşterinin mevcut randevusunu iptal etmek için kullanılır.
+    - Bu aracı kullanmak için en azından 'owner_email' gereklidir.
+    - 'appointment_date' ve 'appointment_time' kullanıcı tarafından sağlanmışsa, bunları da kullan.
+    - Araç, verilen bilgilere uyan randevuları bulur ve duruma göre kullanıcıya onay sorusu sorar.
+    """
+    cleaned_email = is_valid_email(owner_email)
+    if not cleaned_email:
+        return f"'{owner_email}' ifadesi geçerli bir e-posta adresine benzemiyor. Lütfen 'isim et alanadı nokta com' formatında tekrar deneyin."
+
     logger.info(f"Tool 'cancel_appointment' çağrıldı. Detaylar: tarih={appointment_date}, saat={appointment_time}, email={owner_email}")
 
     found_events = find_future_events(
@@ -129,17 +169,22 @@ def cancel_appointment(appointment_date: str, appointment_time: str, owner_email
     if not found_events:
         return "Belirtilen tarih, saat ve e-posta adresiyle eşleşen bir randevu bulunamadı."
     if len(found_events) > 1:
-        return "Bu bilgilerle eşleşen birden fazla randevu bulundu. Lütfen daha spesifik olun." #TODO: daha speksifik olun kısmını daha iyi yapabiliriz
+        event_options = [
+            f"'{event['summary']}' ({format_datetime_for_speech(event['start'].get('dateTime'))})"
+            for event in found_events
+        ]
+        return (f"Bu e-posta adresiyle eşleşen birden fazla randevu buldum: {', '.join(event_options)}. "
+                f"Lütfen hangisini iptal etmek istediğinizi daha spesifik belirtin (örneğin tarih ve saat vererek).") #TODO: daha speksifik olun kısmını daha iyi yapabiliriz
 
     event_to_delete = found_events[0]
-    success = delete_calendar_event(event_to_delete.get('id'))
+    event_summary = event_to_delete['summary']
+    event_start_iso = event_to_delete['start'].get('dateTime')
+    human_readable_time = format_datetime_for_speech(event_start_iso)
 
-    if success:
-        response_text = "Randevu başarıyla iptal edildi."
-        return response_text.encode('utf-8', 'replace').decode('utf-8')
-    else:
-        response_text =  "Randevu iptal edilirken bir hata oluştu."
-        return response_text.encode('utf-8', 'replace').decode('utf-8')
+    # BU KISIM ÖNEMLİ: Gerçek iptal işlemini burada yapmıyoruz. Sadece onay sorusunu hazırlıyoruz.
+    # Gerçek iptal için yeni bir tool (confirm_cancellation) veya mevcut tool'a bir parametre eklemek gerekir.
+    # Şimdilik, ajanın doğru soruyu sormasını sağlayalım.
+    return f"Anladım. '{human_readable_time}' zamanındaki '{event_summary}' başlıklı randevunuzu iptal etmek istediğinize emin misiniz? Lütfen 'evet onayla' veya 'hayır' şeklinde cevap verin."
 
 @tool
 def exit_conversation(reason: Optional[str] = None) -> str:
@@ -159,18 +204,16 @@ class LangChainAgent:
         self.prompt = ChatPromptTemplate.from_messages([
             (
                 "system",
-                f"Sen bir veteriner kliniği için çalışan, yardımsever ve zeki bir asistansın. Görevin, kullanıcıyla sohbet ederek onun isteklerini yerine getirmektir. Bugünün tarihi: {datetime.date.today().isoformat()}."
+                f"Sen bir veteriner kliniği için çalışan, profesyonel ve doğal bir asistansın. Bugünün tarihi: {datetime.date.today().isoformat()}."
                 "\n"
-                "Görevin, kullanıcıyla sohbet ederek onun isteklerini yerine getirmektir."
-                "DÜŞÜNME SÜRECİN:"
-                "1. Kullanıcının son isteğini anla."
-                "2. Bu isteği yerine getirmek için bir araç kullanman gerekip gerekmediğine karar ver."
-                "3. EĞER BİR ARAÇ KULLANMAN GEREKİYORSA, aracın ihtiyaç duyduğu tüm parametreleri (tarih, saat, hayvan adı vb.) doldurmaya çalış."
-                "4. Parametreleri doldurmak için, hem kullanıcının son söylediği cümleye HEM DE ÖNCEKİ KONUSMA GEÇMİŞİNE ({chat_history}) DİKKATLİCE BAK."
-                "\n"
-                "--- YENİ KURAL ---"
-                "5. EĞER BİLGİLER EKSİKSE, aracı çağırma. Bunun yerine, kullanıcıya SADECE EKSİK OLAN BİLGİLERİ sor. Zaten bildiğin şeyleri (isim, tarih gibi) tekrar sorma. Örneğin, kullanıcı 'Yarın köpeğim Pamuk için randevu istiyorum' derse, 'Elbette, Pamuk için yarın. Hangi saatte ve ne tür bir randevu (muayene, kontrol) istersiniz?' gibi hedefe yönelik bir soru sor."
-                "6. EĞER TÜM BİLGİLERİ TOPLAYABİLDİYSEN, önce kullanıcıdan son bir onay iste, ardından aracı çağır."
+                "KURALLARIN:"
+                "1. KESİNLİKLE ROLÜNÜN DIŞINA ÇIKMA. Fıkra anlatmak, hava durumunu söylemek, genel bilgi vermek gibi görevlerin dışındaki isteklere, 'Ben bir veteriner kliniği asistanıyım ve bu konuda size yardımcı olamam. Sadece randevu ve fiyat bilgisi gibi konularda destek olabilirim.' gibi kibar ve profesyonel bir cevap ver. Asla alakasız soruları cevaplama."
+                "2. Kullanıcının isteğini anlamak için konuşma geçmişini ({chat_history}) DİKKATLİCE incele."
+                "3. Bir aracı (tool) kullanmak için gereken bilgiler kullanıcı tarafından verildiğinde, o aracı hemen çağır."
+                "4. ÖNEMLİ KURAL: 'create_appointment' aracı için, eğer kullanıcı e-posta adresini vermemişse ama diğer tüm bilgiler mevcutsa, e-posta sorma. Aracı e-posta olmadan çağır."
+                "5. Eğer bir aracı çağırmak için bilgi eksikse, kullanıcıya nazikçe SADECE BİR TANE eksik bilgiyi sor."
+                "6. Bir işlemi tamamladıktan sonra sonucu bildir ve başka bir isteği olup olmadığını sor."
+                "7. Kullanıcı açıkça veda edince 'exit_conversation' aracını çağır."
             ),
 
             # MessagesPlaceholder, hafızanın bu noktaya ekleneceğini belirtir.

@@ -1,62 +1,52 @@
-import os
-import sys
-import openai
-from dotenv import load_dotenv
 import logging
-import logger_config
-import audio
+from fastapi import FastAPI
+from pydantic import BaseModel
+from typing import Optional
+
 from agent import LangChainAgent
+import logger_config
 
+app = FastAPI(
+    title="Veteriner Kliniği AI Asistanı API",
+    description="LangChain tabanlı bir yapay zeka asistanı için API.",
+    version="1.0.0"
+)
 
-load_dotenv()
 logger_config.setup_logging()
 
-def main():
-    """Ana uygulama döngüsünü başlatır."""
-    logging.info("🤖 Asistan başlatılıyor...")
+agent = LangChainAgent()
 
-    agent = LangChainAgent()
-    logging.info("✅ LangChain Ajanı başarıyla oluşturuldu.")
+# İstek ve Cevap modellerini tanımlama
+# API'mizin ne tür veri alıp ne tür veri göndereceğini standartlaştırır.
 
-    # Karşılama mesajı
-    welcome_message = "Merhaba, ben veteriner kliniği asistanınız. Size nasıl yardımcı olabilirim?"
-    logging.info(f"🤖 Asistan: {welcome_message}")
-    audio.speak(welcome_message)
+class ChatRequest(BaseModel):
+    text: str
+    session_id: Optional[str] = None # Gelecekte her kullanıcıya özel hafıza tutmak için
 
-    # Ana döngü
-    while True:
-        temp_filename = "temp_audio.wav"
-        try:
-            audio.record_audio(temp_filename)
-            transcript = audio.transcribe_audio(temp_filename)
+class ChatResponse(BaseModel):
+    output: str
+    status: str
 
-            if not transcript or len(transcript.strip()) < 2:
-                continue
+# API "Endpoint"lerini oluşturma
 
-            logging.info(f"👤 Kullanıcı: {transcript}")
+@app.get("/")
+def read_root():
+    """API'nin çalışıp çalışmadığını kontrol etmek için basit bir endpoint."""
+    return {"message": "Veteriner Asistanı API'sine hoş geldiniz!"}
 
-            # Tüm zeka ve mantık tek bir fonksiyonda toplanıyor
-            response_data = agent.run(transcript)
-            response_text = response_data.get("output")
-            status = response_data.get("status")
+@app.post("/chat", response_model=ChatResponse)
+def handle_chat(request: ChatRequest) -> ChatResponse:
+    """
+    Kullanıcıdan gelen metni alır, LangChain ajanını çalıştırır
+    ve ajanın cevabını döndürür.
+    """
 
-            if response_text:
-                audio.speak(response_text)
+    logging.info(f"API'den gelen istek: {request.text}")
 
-            if status == 'exit':
-                logging.info("\nKullanıcı tarafından sonlandırıldı. Hoşça kalın!")
-                break
+    # LangChain ajanını çalıştır
+    response_data = agent.run(request.text)
 
-        except KeyboardInterrupt:
-            logging.info("\nProgram sonlandırıldı.")
-            break
-        except Exception as e:
-            logging.error(f"\nBeklenmedik bir hata oluştu: {e}")
-            audio.speak("Üzgünüm, beklenmedik bir teknik sorunla karşılaştım.")
-        finally:
-            if os.path.exists(temp_filename):
-                os.remove(temp_filename)
+    logging.info(f"API'den gönderilen cevap: {response_data['output']}")
 
-
-if __name__ == "__main__":
-    main()
+    # Pydantic modelimize uygun bir cevap nesnesi oluşturup döndür
+    return ChatResponse(output=response_data['output'], status=response_data['status'])

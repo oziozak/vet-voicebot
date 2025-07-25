@@ -262,9 +262,22 @@ def handle_appointment_request(user_id: int, pet_id: int, details: dict) -> dict
     """
     Ana yönlendirici. Gerekli ID'leri ve detayları alıp schedule_event'i çağırır.
     """
-
     # E-POSTA KONTROLÜ MANTIĞI ARTIK AGENT'TA OLDUĞU İÇİN BURADAN SİLİNDİ
     return schedule_event(user_id, pet_id, details)
+
+
+def delete_calendar_event(event_id: str) -> bool:
+    """Verilen event_id'ye sahip takvim etkinliğini siler."""
+    try:
+        calendar_service.events().delete(
+            calendarId=CALENDAR_ID,
+            eventId=event_id
+        ).execute()
+        logger.info(f"✅ Event with ID: {event_id} successfully deleted.")
+        return True
+    except Exception as e:
+        logger.info(f"❌ Error deleting event: {e}")
+        return False
 
 def find_future_events(user_email: str, keywords: list, target_date: str = None, target_time: str = None) -> list:
     """

@@ -1,0 +1,319 @@
+import datetime
+import os
+import pytz
+import openai
+import json
+import config
+import logging
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
+from email_utils import send_confirmation_email
+from utils import format_datetime_for_speech, is_valid_email
+from dotenv import load_dotenv
+
+
+load_dotenv()
+logger = logging.getLogger(__name__)
+
+#Google Calendar setup:
+SCOPES = ['https://www.googleapis.com/auth/calendar']
+SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+CALENDAR_ID = os.getenv("GOOGLE_CALENDAR_ID")
+logger.info(f"📄 Using service account file: {SERVICE_ACCOUNT_FILE}")
+
+credentials = service_account.Credentials.from_service_account_file(
+    SERVICE_ACCOUNT_FILE,
+    scopes=SCOPES
+)
+
+calendar_service = build("calendar", "v3", credentials=credentials)
+
+def create_calendar_event(summary: str, description: str, start_date: datetime.datetime,
+                          end_date: datetime.datetime, attendees: list = None):
+    """
+       Creates a Google Calendar event.
+
+       :param summary: Title of the event
+       :param description: Event description
+       :param start_dt: Event start as datetime
+       :param end_dt: Event end as datetime
+       :param attendees: List of dicts, e.g. [{'email': 'owner@example.com'}]
+       :return: Created event object
+       """
+
+    event = {
+        'summary': summary,
+        'description': description,
+        'start': {
+            'dateTime': start_date.isoformat(),
+            'timeZone': config.CALENDAR["TIMEZONE"],
+        },
+        'end': {
+            'dateTime': end_date.isoformat(),
+            'timeZone': config.CALENDAR["TIMEZONE"],
+        },
+
+        'reminders': {
+            'useDefault': False,
+            'overrides': [
+                {'method': 'email', 'minutes': 24 * 60},
+                {'method': 'popup', 'minutes': 30},
+            ],
+        },
+    }
+
+    # --- GELECEKTE AKTİF EDİLECEK BÖLÜM ---
+    # Domain-Wide Delegation yetkisi alındığında bu blok aktif edilecek.
+    # Bu sayede kullanıcılar etkinliğe resmi olarak davet edilir.
+    #if attendees:
+        #event['attendees'] = attendees
+
+    created_event = calendar_service.events().insert(
+        calendarId=CALENDAR_ID,
+        body=event,
+    ).execute()
+
+    logger.info(f"✅ Event created: {created_event.get('htmlLink')}")
+    return created_event
+
+def extract_data_from_text(user_text: str):
+    """
+    Uses GPT to parse free-form user text into structured appointment details:
+    'appointment_date' (YYYY-MM-DD), 'appointment_time' (HH:MM),
+    optional 'duration_minutes', 'service', and 'owner_email'.
+    Returns a dict (or empty if parsing fails).
+    """
+
+    today_str = datetime.date.today().isoformat()
+    client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+    system_prompt = f"""
+    Sen, veteriner kliniği asistanı konuşmalarını analiz eden bir yapay zekasın.
+    Kullanıcının Türkçe metnini analiz ederek, isteğinin 'niyetini' ve ilgili 'detayları' içeren bir JSON objesi döndür.
+    Bugünün tarihi: {today_str}.
+
+    JSON Şeması:
+    {{
+      "intent": "Kullanıcının niyeti (yukarıdaki listeden biri)",
+      "details": {{
+        "full_name": "Kullanıcının adı (varsa)",
+        "pet_name": "Hayvanın adı (varsa)",
+        "species": "Hayvanın türü (kedi, köpek vb. varsa)",
+        "service": "İstenen hizmet (muayene, kontrol, aşı vb.)",
+        "appointment_date": "YYYY-AA-GG formatında randevu tarihi (göreceli ifadeleri çevir)",
+        "appointment_time": "HH:MM formatında 24 saatlik randevu saati (göreceli ifadeleri çevir)",
+        "owner_email": "Sahibin e-posta adresi (varsa, 'et' ve 'nokta' gibi kelimeleri çevir)"
+        }}
+    }}
+
+    Kurallar:
+     - Eğer metinde bir niyet veya detay yoksa, ilgili alanı boş string "" olarak ata.
+    - Fiyat sorma niyetini ('price_query') doğru tespit et. Örn: "kedi muayenesi ne kadar?" -> "intent": "price_query".
+    - Veda etme niyetini ('exit') doğru tespit et. Örn: "görüşürüz" -> "intent": "exit".
+    - Diğer tüm kurallar (tarih, saat, e-posta çevirimi) geçerlidir.
+    """
+
+
+    response = client.chat.completions.create(
+        model=config.OPENAI["MODEL"],
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_text}
+        ],
+        response_format={"type": "json_object"}
+    )
+
+    try:
+        content = response.choices[0].message.content
+        logger.debug(f"DEBUG: GPT JSON Response: {content}")  # GPT'nin ne döndürdüğünü görelim
+        extracted = json.loads(content)
+        return extracted
+    except json.JSONDecodeError:
+        logger.error("❌ JSON parsing failed:", response.choices[0].message.content)
+        return None
+
+def schedule_event(user_id: int, pet_id: int, details: dict) -> dict:
+    """
+    SADECE takvimle ilgili işlemleri yapar. Kullanıcı ve hayvan bilgilerinin
+    önceden oluşturulduğunu varsayar.
+    """
+
+    logger.info("ℹ️ Takvimde müsaitlik durumu kontrol ediliyor...")
+    try:
+        owner_email = details.get('owner_email')
+        full_name = details.get('full_name')
+        service = details.get('service')
+        pet_name = details.get('pet_name')
+
+        appointment_date = details["appointment_date"]
+        appointment_time = details["appointment_time"]
+        duration_minutes = details.get("duration_minutes", config.CALENDAR["DEFAULT_APPOINTMENT_DURATION_MINUTES"])
+
+        summary_service_part = f"{service.capitalize()} Randevusu" if service.lower() not in ['randevu',
+                                                                                              'randevusu'] else "Veteriner Randevusu"
+        summary = f"{pet_name.capitalize()} - {summary_service_part}"
+        description = f"Sahip: {full_name or 'Belirtilmedi'} ({owner_email})\nHayvan: {pet_name or 'Belirtilmedi'}"
+
+        start = datetime.datetime.fromisoformat(f"{appointment_date}T{appointment_time}")
+        end = start + datetime.timedelta(minutes=duration_minutes)
+
+        if check_availability(start, end):
+            event = create_calendar_event(summary, description, start, end, attendees=[{'email': owner_email}])
+            return {"status": "success", "event_link": event.get("htmlLink"), "details": details}
+        else:
+            suggestion = find_next_available_slot(start=start, duration_minutes=duration_minutes)
+            if suggestion:
+                suggested_start_time, suggested_end_time = suggestion
+                return {"status": "suggestion", "suggested_slot": {"start": suggested_start_time.isoformat(),
+                                                                   "end": suggested_end_time.isoformat()},
+                        "details": details}
+            return {"status": "unavailable", "details": details}
+
+    except Exception as e:
+        logger.error(f"❌ Randevu oluşturma sırasında kritik hata: {e}", exc_info=True)
+        return {"status": "error", "message": "Bir hata oluştu."}
+
+def check_availability(start: datetime.datetime, end: datetime.datetime, verbose=True) -> bool:
+
+    """
+    returns True if the slot wanted by the user is available false otherwise
+    """
+
+    try:
+        tz = pytz.timezone(config.CALENDAR["TIMEZONE"]) # RFC3339 format (required by google calendar api)
+        if start.tzinfo is None:
+            start = tz.localize(start)
+        if end.tzinfo is None:
+            end = tz.localize(end)
+
+        all_events = calendar_service.events().list( # Give me all the events between start and end
+
+            calendarId=CALENDAR_ID,
+            timeMin=start.isoformat(),
+            timeMax=end.isoformat(),
+            singleEvents=True, # makes sure recurring events are expanded properly
+            orderBy='startTime' # orders them according to starting time
+        ).execute()
+
+        events = all_events.get('items', [])
+
+        if events:
+            if verbose:
+                logger.info(f"Conflict with {len(events)} event(s)")
+            return False
+        else:
+            if verbose:
+                logger.info("Slot is yours")
+            return True
+
+
+
+    except Exception as e:
+        logger.error(f"Failed to check availability: {e}")
+        return False
+
+def find_next_available_slot(start: datetime.datetime, duration_minutes: int = config.CALENDAR["DEFAULT_APPOINTMENT_DURATION_MINUTES"], max_hours_ahead: int = config.CALENDAR.get('APPOINTMENT_SEARCH_HOURS_AHEAD')):
+
+    """
+    finds the next available slot, tries 30 minute intervals (intervals can be changed)
+    """
+
+    tz = pytz.timezone(config.CALENDAR["TIMEZONE"])
+    start = tz.localize(start) if start.tzinfo is None else start
+    step = datetime.timedelta(minutes=duration_minutes)
+
+    for i in range(int((60 * max_hours_ahead) / duration_minutes)):
+        end = start + step
+        if check_availability(start, end, verbose=False):
+            return(start, end)
+        start += step
+
+    return None
+
+def confirm_suggested_event(suggestion: dict) -> dict:
+
+    try:
+
+        details = suggestion["details"]
+        suggested_start_time = datetime.datetime.fromisoformat(suggestion["suggested_slot"]["start"])
+        suggested_end_time = datetime.datetime.fromisoformat(suggestion["suggested_slot"]["end"])
+
+        summary = f"Veteriner Randevusu - {details["service"]}"
+        description = f"{details["service"]} randevusu, sahibinin e-postası {details["owner_email"]}"
+
+        # Domain-Wide Delegation'a geçince attendees parametresi tekrar eklenecek.
+        event = create_calendar_event(summary, description, suggested_start_time, suggested_end_time)
+        logger.info("✅ Randevu oluşturuldu:", event.get("htmlLink"))
+
+        return {
+            "status": "confirmed",
+            "event_link": event.get("htmlLink"),
+        }
+
+    except Exception as e:
+        logger.error("❌ Error while confirming event:", e)
+        return {
+            "status": "error",
+            "message": "Onaylı randevuyu oluştururken bir hata oluştu."
+        }
+
+
+def handle_appointment_request(user_id: int, pet_id: int, details: dict) -> dict:
+    """
+    Ana yönlendirici. Gerekli ID'leri ve detayları alıp schedule_event'i çağırır.
+    """
+
+    # E-POSTA KONTROLÜ MANTIĞI ARTIK AGENT'TA OLDUĞU İÇİN BURADAN SİLİNDİ
+    return schedule_event(user_id, pet_id, details)
+
+def find_future_events(user_email: str, keywords: list, target_date: str = None, target_time: str = None) -> list:
+    """
+    Belirtilen kullanıcıya ait gelecekteki takvim etkinliklerini arar.
+    Tarih veya saat verilirse, sonuçları bunlara göre daha da filtreler.
+    """
+
+    tz = pytz.timezone(config.CALENDAR["TIMEZONE"])
+    now = datetime.datetime.now(tz)
+
+    try:
+        # Takvimdeki tüm gelecekteki etkinlikleri listele
+        events_result = calendar_service.events().list(
+            calendarId=CALENDAR_ID,
+            timeMin=now.isoformat(),
+            singleEvents=True,
+            orderBy='startTime'
+        ).execute()
+
+        all_future_events = events_result.get('items', [])
+
+        # 1. Sadece bu kullanıcıya ait olanları al
+        owner_tag = f"({user_email})"
+        user_events = [
+            event for event in all_future_events
+            if owner_tag in event.get('description', '')
+        ]
+
+        if not user_events:
+            return []
+
+        # 2. Tarih verilmişse, tarihe göre filtrele
+        if target_date:
+            user_events = [
+                event for event in user_events
+                if event['start'].get('dateTime', '').startswith(target_date)
+            ]
+
+        # 3. Saat verilmişse, saate göre filtrele
+        if target_date and target_time:
+            target_dt_str = f"{target_date}T{target_time}"
+            user_events = [
+                event for event in user_events
+                if event['start'].get('dateTime', '').startswith(target_dt_str)
+            ]
+
+        logger.info(f"ℹ️ Kriterlere uyan {len(user_events)} adet randevu bulundu.")
+        return user_events
+
+    except Exception as e:
+        logger.error(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")
+        return []

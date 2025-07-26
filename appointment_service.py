@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 #Google Calendar setup:
 SCOPES = ['https://www.googleapis.com/auth/calendar']
-SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "gcloud-credentials.json")
 CALENDAR_ID = os.getenv("GOOGLE_CALENDAR_ID")
 logger.info(f"📄 Using service account file: {SERVICE_ACCOUNT_FILE}")
 

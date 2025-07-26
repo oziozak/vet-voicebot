@@ -1,6 +1,5 @@
 import os
 import datetime
-import database
 from dotenv import load_dotenv
 # LangChain kütüphaneleri
 from langchain_openai import ChatOpenAI
@@ -90,8 +89,10 @@ def create_appointment(appointment_date: str, appointment_time: str,
     Veteriner kliniği için yeni bir randevu oluşturur veya planlar.
     Eğer kullanıcı e-posta adresini belirtmemişse, BU ARACI YİNE DE ÇAĞIR.
     Sistem, sahip adını (owner_name) kullanarak veritabanında mevcut bir kullanıcıyı aramayı deneyecektir.
+    Eğer e-posta verilmezse, sistem önce isme göre veritabanını kontrol eder.
     Sadece sistem kullanıcıyı bulamazsa e-posta sormak gerekir.
     """
+
     logger.info(f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}")
 
     # 1. Adım: Kullanıcıyı bul veya oluştur.

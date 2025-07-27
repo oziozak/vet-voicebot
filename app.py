@@ -72,7 +72,11 @@ async def voice_webhook():
     start.stream(url=f"wss://vet-voicebot.onrender.com/stream")
     response.append(start)
 
-    response.say("Merhaba, ben Sesli Asistan. Size nasıl yardımcı olabilirim?")
+    response.say(
+        "Merhaba, ben Sesli Asistan. Size nasıl yardımcı olabilirim?",
+                 language="tr-TR")
+
+    response.pause(length=30)
 
     return Response(content=str(response), media_type="application/xml")
 

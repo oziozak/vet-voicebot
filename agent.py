@@ -14,6 +14,7 @@ import config
 import logging
 import logger_config
 from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event
+from database import SessionLocal
 from utils import format_datetime_for_speech, is_valid_email, initialize_zemberek  # <-- utils'dan import ekledik
 
 load_dotenv()
@@ -44,43 +45,47 @@ def query_price(user_query: str) -> str:
         return "Zemberek NLP motoru başlatılamadığı için bu işlem yapılamıyor."
 
     # nlp.py'deki _process_price fonksiyonunun mantığını buraya taşıyoruz
-    text = user_query.lower()
+    db = SessionLocal
+    try:
+        text = user_query.lower()
 
-    analysis = zemberek_morphology.analyze_sentence(text)
-    lemmas = [
-        wa.analysis_results[0].get_stem()
-        for wa in analysis if wa.analysis_results
-    ]
+        analysis = zemberek_morphology.analyze_sentence(text)
+        lemmas = [
+            wa.analysis_results[0].get_stem()
+            for wa in analysis if wa.analysis_results
+        ]
 
-    detected_animal = None
-    for lemma in lemmas:
-        for animal, column in config.NLP["ANIMAL_COLUMN_MAP"].items():
-            if lemma == animal:
-                detected_animal = animal
+        detected_animal = None
+        for lemma in lemmas:
+            for animal, column in config.NLP["ANIMAL_COLUMN_MAP"].items():
+                if lemma == animal:
+                    detected_animal = animal
+                    break
+            if detected_animal:
                 break
-        if detected_animal:
-            break
 
-    if not detected_animal:
-        return "Fiyat bilgisi için hangi hayvan türü (kedi, köpek vb.) olduğunu anlayamadım."
+        if not detected_animal:
+            return "Fiyat bilgisi için hangi hayvan türü (kedi, köpek vb.) olduğunu anlayamadım."
 
-    all_services_from_db = database.get_all_service_names()
-    detected_service = next((svc for svc in all_services_from_db if svc.lower() in text), None)
-    if not detected_service:
-        detected_service = next((svc for lemma in lemmas for svc in all_services_from_db if lemma == svc.lower()), None)
+        all_services_from_db = database.get_all_service_names(db)
+        detected_service = next((svc for svc in all_services_from_db if svc.lower() in text), None)
+        if not detected_service:
+            detected_service = next((svc for lemma in lemmas for svc in all_services_from_db if lemma == svc.lower()), None)
 
-    if not detected_service:
-        return "Fiyatını sorduğunuz hizmeti (muayene, aşı vb.) anlayamadım."
+        if not detected_service:
+            return "Fiyatını sorduğunuz hizmeti (muayene, aşı vb.) anlayamadım."
 
-    animal_column = config.NLP["ANIMAL_COLUMN_MAP"].get(detected_animal)
-    price = database.get_service_price(detected_service, animal_column)
+        animal_column = config.NLP["ANIMAL_COLUMN_MAP"].get(detected_animal)
+        price = database.get_service_price(detected_service, animal_column)
 
-    if price:
-        response_text = f"'{detected_service}' hizmetinin {detected_animal} için ücreti: {price}."
-        # Metni göndermeden önce bozuk karakterlerden arındır
-        return response_text.encode('utf-8', 'replace').decode('utf-8') #error veriyor bazen onu düzeltiyor
-    else:
-        return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
+        if price:
+            response_text = f"'{detected_service}' hizmetinin {detected_animal} için ücreti: {price}."
+            # Metni göndermeden önce bozuk karakterlerden arındır
+            return response_text.encode('utf-8', 'replace').decode('utf-8') #error veriyor bazen onu düzeltiyor
+        else:
+            return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
+    finally:
+        db.close()
 
 @tool
 def create_appointment(appointment_date: str, appointment_time: str,
@@ -94,56 +99,60 @@ def create_appointment(appointment_date: str, appointment_time: str,
     """
 
     logger.info(f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}")
+    db = SessionLocal()
 
-    # 1. Adım: Kullanıcıyı bul veya oluştur.
-    # Önce isimle mevcut bir kullanıcı var mı diye bak.
-    user_record = None
-    if owner_name and not owner_email:
-        user_record = database.find_user_by_name(owner_name)
+    try:
+        # 1. Adım: Kullanıcıyı bul veya oluştur.
+        # Önce isimle mevcut bir kullanıcı var mı diye bak.
+        user_record = None
+        if owner_name and not owner_email:
+            user_record = database.find_user_by_name(db, owner_name)
 
-    if user_record:
-        # Eğer isimle bulunduysa, onun e-postasını kullan
-        owner_email = user_record['email']
-        logger.info(f"Mevcut kullanıcı '{owner_name}' veritabanında bulundu. E-posta: {owner_email}")
+        if user_record:
+            # Eğer isimle bulunduysa, onun e-postasını kullan
+            owner_email = user_record['email']
+            logger.info(f"Mevcut kullanıcı '{owner_name}' veritabanında bulundu. E-posta: {owner_email}")
 
-    elif not owner_email:
-        # İsimle bulunamadıysa ve e-posta da yoksa, hata döndür.
-        return "Yeni bir kullanıcı kaydı için e-posta adresi gereklidir. Lütfen kullanıcıdan e-posta adresini isteyin."
+        elif not owner_email:
+            # İsimle bulunamadıysa ve e-posta da yoksa, hata döndür.
+            return "Yeni bir kullanıcı kaydı için e-posta adresi gereklidir. Lütfen kullanıcıdan e-posta adresini isteyin."
 
-    # E-posta kesinleştikten sonra, kullanıcıyı bul veya oluştur ve ID'sini al.
-    user_id = database.find_or_create_user(email=owner_email, name=owner_name)
+        # E-posta kesinleştikten sonra, kullanıcıyı bul veya oluştur ve ID'sini al.
+        user = database.find_or_create_user(db, email=owner_email, name=owner_name)
 
-    # 2. Adım: Hayvanı bul veya oluştur ve ID'sini al.
-    # Not: Şimdilik hayvan türünü boş geçiyoruz.
-    pet_id = database.find_or_create_pet(user_id=user_id, pet_name=pet_name, species="")
+        # 2. Adım: Hayvanı bul veya oluştur ve ID'sini al.
+        # Not: Şimdilik hayvan türünü boş geçiyoruz.
+        pet = database.find_or_create_pet(db, user_id=user.id, pet_name=pet_name, species="")
 
-    # 3. Adım: Tüm detayları ve ID'leri toplayıp randevu servisini çağır.
-    details = {
-        "appointment_date": appointment_date,
-        "appointment_time": appointment_time,
-        "pet_name": pet_name,
-        "service": service,
-        "full_name": owner_name,
-        "owner_email": owner_email
-    }
+        # 3. Adım: Tüm detayları ve ID'leri toplayıp randevu servisini çağır.
+        details = {
+            "appointment_date": appointment_date,
+            "appointment_time": appointment_time,
+            "pet_name": pet_name,
+            "service": service,
+            "full_name": owner_name,
+            "owner_email": owner_email
+        }
 
-    # Artık handle_appointment_request'e ID'leri de yolluyoruz.
-    result = handle_appointment_request(user_id=user_id, pet_id=pet_id, details=details)
+        # Artık handle_appointment_request'e ID'leri de yolluyoruz.
+        result = handle_appointment_request(user_id=user.id, pet_id=pet.id, details=details)
 
-    # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
-    status = result.get("status")
-    if status == "success":
-        response_text = f"Randevu başarıyla oluşturuldu. Onay e-postası {result['details'].get('owner_email')} adresine gönderildi."
-        return response_text.encode('utf-8', 'replace').decode('utf-8')
+        # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
+        status = result.get("status")
+        if status == "success":
+            response_text = f"Randevu başarıyla oluşturuldu. Onay e-postası {result['details'].get('owner_email')} adresine gönderildi."
+            return response_text.encode('utf-8', 'replace').decode('utf-8')
 
-    elif status == "suggestion":
-        start_time = result.get("suggested_slot", {}).get("start")
-        human_time = format_datetime_for_speech(start_time)
-        response_text = f"Belirttiğiniz saat dolu. Bunun yerine {human_time} için randevu alınabilir. Lütfen kullanıcıya bu saatin uygun olup olmadığını sor."
-        return response_text.encode('utf-8', 'replace').decode('utf-8')
+        elif status == "suggestion":
+            start_time = result.get("suggested_slot", {}).get("start")
+            human_time = format_datetime_for_speech(start_time)
+            response_text = f"Belirttiğiniz saat dolu. Bunun yerine {human_time} için randevu alınabilir. Lütfen kullanıcıya bu saatin uygun olup olmadığını sor."
+            return response_text.encode('utf-8', 'replace').decode('utf-8')
 
-    else:
-        return "Randevu oluşturulurken bir hata oluştu veya uygun zaman bulunamadı."
+        else:
+            return "Randevu oluşturulurken bir hata oluştu veya uygun zaman bulunamadı."
+    finally:
+        db.close()
 
 @tool
 def cancel_appointment(appointment_date: str, appointment_time: str, owner_email: str) -> str:

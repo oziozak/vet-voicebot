@@ -120,7 +120,7 @@ def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
         new_pet = Pet(user_id=user_id, pet_name=pet_name, species=species)
         db.add(new_pet)
         db.commit()
-        db.refresh(pet)
+        db.refresh(new_pet)
         logger.info(f"✅ Yeni hayvan kaydedildi: ID {pet.id}")
         return pet
 

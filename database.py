@@ -117,7 +117,8 @@ def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
     else:
         # Hayvan bulunamadı, yenisini oluştur
         logger.info(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species})")
-        db.add(Pet(id=user_id, pet_name=pet_name, species=species))
+        new_pet = Pet(user_id=user_id, pet_name=pet_name, species=species)
+        db.add(new_pet)
         db.commit()
         db.refresh(pet)
         logger.info(f"✅ Yeni hayvan kaydedildi: ID {pet.id}")

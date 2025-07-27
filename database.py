@@ -1,209 +1,148 @@
-import sqlite3
 import os
-import config
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey
+from sqlalchemy.orm import sessionmaker, relationship, declarative_base
+from typing import List
 import logging
+import config
 
 logger = logging.getLogger(__name__)
+load_dotenv()
 
-def get_db_connection():
-    """Veritabanına bir bağlantı oluşturur ve bu bağlantıyı döndürür."""
-    conn = sqlite3.connect(config.DATABASE["DB_NAME"])
-    # Sonuçları sözlük gibi (sütun adıyla) erişilebilir yapmak için
-    conn.row_factory = sqlite3.Row
-    return conn
+# --- 1. SQLAlchemy Kurulumu ---
+DATABASE_URL = os.getenv("DATABASE_URL")
+if not DATABASE_URL:
+    # Yerel geliştirme için SQLite fallback (isteğe bağlı)
+    logger.warning("DATABASE_URL bulunamadı, yerel SQLite veritabanı kullanılacak.")
+    DATABASE_URL = "sqlite:///./vet_clinic.db"
+
+engine = create_engine(DATABASE_URL) # Veritabanı motorunu oluştur
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine) # Veritabanı oturumlarını yönetmek için bir SessionLocal sınıfı oluştur
+Base = declarative_base() # Modellerimizin miras alacağı temel sınıf
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    full_name = Column(String)
+    phone_number = Column(String, unique=True, index=True, nullable=True)
+    email = Column(String, unique=True, index=True, nullable=False)
+    pets = relationship("Pet", back_populates="owner")
+
+class Pet(Base):
+    __tablename__ = "pets"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    pet_name = Column(String, nullable=False)
+    species = Column(String)
+    owner = relationship("User", back_populates="pets")
+
+class Service(Base):
+    __tablename__ = "services"
+    id = Column(Integer, primary_key=True, index=True)
+    service_name = Column(String, unique=True, index=True, nullable=False)
+    price_for_cats = Column(String)
+    price_for_dogs = Column(String)
+    price_for_birds = Column(String)
+    price_for_reptilians = Column(String)
+    price_for_rodents = Column(String)
+    price_for_exotic_animals = Column(String)
+
+
+def get_db():
+    """Dependency Injection için veritabanı oturumu sağlar."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
 
 def create_tables():
     """Veritabanı tablolarını (şemayı) oluşturur."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-
-
-    logger.info("Tablolar oluşturuluyor...")
-
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS services (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        service TEXT NOT NULL UNIQUE,
-        price_for_cats TEXT,
-        price_for_dogs TEXT,
-        price_for_birds TEXT,
-        price_for_reptilians TEXT,
-        price_for_rodents TEXT,
-        price_for_exotic_animals TEXT)
-    """)
-
-    # YENİ: Kullanıcılar (hayvan sahipleri) tablosu
-    cursor.execute("""
-                   CREATE TABLE IF NOT EXISTS users
-                   (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                       full_name TEXT,
-                       phone_number TEXT UNIQUE,
-                       email TEXT UNIQUE NOT NULL
-                   )
-                   """)
-
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS pets (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        pet_name TEXT NOT NULL,
-         species TEXT,
-         FOREIGN KEY (user_id) REFERENCES users (id)
-    )
-    """)
-
-    conn.commit()
-    conn.close()
+    logger.info("SQLAlchemy modellerine göre tablolar oluşturuluyor...")
+    Base.metadata.create_all(bind=engine)
     logger.info("✅ Tablolar başarıyla oluşturuldu veya zaten mevcuttu.")
 
-
-def get_service_price(service_name: str, animal_column: str):
+def get_service_price(db, service_name: str, animal_column: str) -> str | None:
     """
-    Verilen hizmet adı ve hayvan türü için veritabanından fiyatı sorgular.
-    Örnek: get_service_price("muayene", "price_for_cats")
+    Verilen hizmet adı ve hayvan türü sütunu için veritabanından fiyatı sorgular.
     """
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    service = db.query(Service).filter(Service.service_name == service_name).one_or_none()
+    if service:
+        return getattr(service, animal_column, None)
+    return None
 
-    query = f"SELECT {animal_column} FROM services WHERE service LIKE ?"
-
-    cursor.execute(query, (f'%{service_name}%',))
-    result = cursor.fetchone()
-    conn.close()
-
-    if result and result[0]:
-        return result[0]
-    else:
-        return None
-
-def get_all_service_names():
+def get_all_service_names(db) -> List[str]:
     """Veritabanındaki tüm hizmet adlarını bir liste olarak döndürür."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("SELECT service FROM services")
-    services = [row['service'] for row in cursor.fetchall()] #gelen tuple'ı listeye çeviriyoruz
-    conn.close()
-    return services
+    results = db.query(Service.service_name).all()
+    #gelen sonuç tuple bunu list'e çeviriyoruz
+    return  [item[0] for item in results]
 
 
-def find_or_create_user(email: str, name: str = None) -> int:
-    """
-    Verilen e-postaya sahip bir kullanıcı arar. Bulamazsa yenisini oluşturur.
-    Her durumda kullanıcının ID'sini döndürür.
-    """
-
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    # Önce e-postaya göre kullanıcıyı ara
-    cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
-    user = cursor.fetchone()
+def find_or_create_user(db, email: str, name: str = None) -> User:
+    """Verilen e-postaya sahip bir kullanıcı arar, bulamazsa yenisini oluşturur."""
+    user = db.query(User).filter(User.email == email).first()
 
     if user:
-        # Kullanıcı bulundu, ID'sini döndür
-        user_id = user['id']
-        conn.close()
-        logger.info(f"ℹ️ Mevcut kullanıcı bulundu: ID {user_id}")
-        return user_id
+        logger.info(f"ℹ️ Mevcut kullanıcı bulundu: ID {user.id}")
+        # Eğer kullanıcı varsa ama ismi boşsa ve yeni isim verildiyse güncelle
+        if not user.full_name and name:
+            user.full_name = name
+            db.commit()
+        return user
+
     else:
         # Kullanıcı bulunamadı, yenisini oluştur
         logger.info(f"ℹ️ Yeni kullanıcı oluşturuluyor: {email}")
-        cursor.execute("INSERT INTO users (email, full_name) VALUES (?, ?)", (email, name))
-        user_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
-        logger.info(f"✅ Yeni kullanıcı oluşturuldu: ID {user_id}")
-        return user_id
+        new_user = User(email=email, full_name=name)
+        db.add(new_user)
+        db.commit()
+        db.refresh(new_user)
+        logger.info(f"✅ Yeni kullanıcı oluşturuldu: ID {new_user.id}")
+        return new_user
 
 
-def find_or_create_pet(user_id: int, pet_name: str, species: str) -> int:
+
+def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
     """
     Belirli bir kullanıcı için verilen isimde bir hayvan arar.
     Bulamazsa, yeni bir hayvan oluşturur. Her durumda hayvanın ID'sini döndürür.
     """
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    # Kullanıcının bu isimde bir hayvanı var mı diye kontrol et
-    cursor.execute("SELECT id FROM pets WHERE user_id = ? AND pet_name = ?", (user_id, pet_name))
-    pet = cursor.fetchone()
+    pet = db.query(Pet).filter(Pet.id == user_id, Pet.pet_name == pet_name).first()
 
     if pet:
-        # Hayvan bulundu, ID'sini döndür
-        pet_id = pet['id']
-        conn.close()
-        logger.info(f"ℹ️ Mevcut hayvan bulundu: ID {pet_id} ({pet_name})")
-        return pet_id
+        logger.info(f"ℹ️ Mevcut hayvan bulundu: ID {pet.id} ({pet_name})")
+        return pet
     else:
         # Hayvan bulunamadı, yenisini oluştur
         logger.info(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species})")
-        cursor.execute("INSERT INTO pets (user_id, pet_name, species) VALUES (?, ?, ?)",
-                       (user_id, pet_name, species))
-        pet_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
-        logger.info(f"✅ Yeni hayvan kaydedildi: ID {pet_id}")
-        return pet_id
+        db.add(Pet(id=user_id, pet_name=pet_name, species=species))
+        db.commit()
+        db.refresh(pet)
+        logger.info(f"✅ Yeni hayvan kaydedildi: ID {new_pet.id}")
+        return pet
 
-def get_user_pets(user_id: int) -> list:
+def get_user_pets(db, user_id: int) -> List[Pet]:
     """Verilen kullanıcı ID'sine ait tüm hayvanları listeler."""
+    return db.query(Pet).filter(Pet.user_id == user_id).all()
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT pet_name, species FROM pets WHERE user_id = ?", (user_id,))
-    pets = cursor.fetchall()
-    conn.close()
-    return [dict(pet) for pet in pets]
-
-def find_user_by_name (full_name: str) -> dict:
+def find_user_by_name (db, full_name: str) -> User | None:
     """
-    Verilen isme sahip bir kullanıcıyı arar.
-    Kullanıcının tüm bilgilerini (e-posta dahil) bir sözlük olarak döndürür.
+    Verilen isme sahip bir kullanıcıyı arar (büyük/küçük harf duyarsız).
     """
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    # İsim eşleşmelerinde büyük/küçük harf duyarlılığını kaldırmak için LIKE ve lower() kullanabiliriz
-    cursor.execute("SELECT * FROM users WHERE lower(full_name) LIKE ?", (f'%{full_name.lower()}%',))
-    user = cursor.fetchone()
-    conn.close()
 
-    if user:
-        return dict(user)  # sqlite3.Row objesini sözlüğe çevir
-    else:
-        return None
+    # .ilike() metodu, büyük/küçük harf duyarsız bir LIKE sorgusu yapar.
+    return db.query(User).filter(User.full_name.ilike(f'%{full_name}%')).first()
 
-
-
-def find_users_by_pet_name (pet_name: str) -> list:
+def find_users_by_pet_name (db, pet_name: str) -> List[User]:
     """
-       Verilen hayvan adına sahip olan tüm kullanıcıları (sahipleri) bulur.
-       Aynı isimde birden fazla hayvan olabileceği için bir liste döndürür.
-       """
-
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    query = """
-            SELECT u.*
-            FROM users u
-            JOIN pets p ON u.id = p.user_id
-            WHERE lower(p.pet_name) = ? \
-            """
-
-    cursor.execute(query, (pet_name.lower(),))
-    users = cursor.fetchall()
-    conn.close()
-    return [dict(user) for user in users]
+    Verilen hayvan adına sahip olan tüm kullanıcıları (sahipleri) bulur.
+    """
+    return db.query(Pet).filter(Pet.pet_name.ilike(f'%{pet_name}%')).all()
 
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.
 if __name__ == "__main__":
-    # Eğer veritabanı dosyası zaten varsa, yanlışlıkla silinmesini önlemek için
-    # ve tekrar tekrar tablo oluşturma komutunu çalıştırmamak için basit bir kontrol
-    if not os.path.exists(config.DATABASE["DB_NAME"]):
-        create_tables()
-    else:
-        logger.info("ℹ️ Veritabanı dosyası zaten mevcut.")
+    create_tables()

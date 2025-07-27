@@ -4,7 +4,6 @@ from sqlalchemy import create_engine, Column, Integer, String, ForeignKey
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base
 from typing import List
 import logging
-import config
 
 logger = logging.getLogger(__name__)
 load_dotenv()
@@ -117,11 +116,11 @@ def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
         return pet
     else:
         # Hayvan bulunamadı, yenisini oluştur
-        logger.info(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species})")
+        logger.info(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({speocies})")
         db.add(Pet(id=user_id, pet_name=pet_name, species=species))
         db.commit()
         db.refresh(pet)
-        logger.info(f"✅ Yeni hayvan kaydedildi: ID {new_pet.id}")
+        logger.info(f"✅ Yeni hayvan kaydedildi: ID {pet.id}")
         return pet
 
 def get_user_pets(db, user_id: int) -> List[Pet]:

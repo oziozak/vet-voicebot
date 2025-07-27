@@ -3,6 +3,7 @@ import base64
 import json
 import wave
 import io
+import os
 import audioop
 import openai
 from fastapi import FastAPI
@@ -11,7 +12,7 @@ from typing import Optional
 from fastapi import Request, WebSocket
 from fastapi.responses import Response
 from twilio.twiml.voice_response import VoiceResponse, Start, Stream
-
+from twilio.rest import Client
 from agent import LangChainAgent
 import logger_config
 
@@ -22,9 +23,11 @@ app = FastAPI(
 )
 
 logger_config.setup_logging()
-
 agent = LangChainAgent()
 openai_client = openai.OpenAI()
+twilio_account_sid = os.getenv("TWILIO_ACCOUNT_SID")
+twilio_auth_token = os.getenv("TWILIO_AUTH_TOKEN")
+twilio_client = Client(twilio_account_sid, twilio_auth_token)
 
 # İstek ve Cevap modellerini tanımlama
 # API'mizin ne tür veri alıp ne tür veri göndereceğini standartlaştırır.
@@ -94,14 +97,21 @@ async def stream_ws(websocket: WebSocket):
     logging.info(f"API'den gelen websocket: {websocket.url}")
 
     audio_buffer  = bytearray()
+    call_sid = None #Aramanın benzersiz kimliğini (ID) saklamak için
 
     while True:
         try:
             text = await websocket.receive_text()
             message = json.loads(text)
-            logging.info(f"API'den gelen websocket: {message}")
+            #logging.info(f"API'den gelen websocket: {message}")
 
             event = message.get('event')
+
+            if event == 'start':
+                # Arama başladığında Twilio bu olayı gönderir.
+                # Aramayı daha sonra güncellemek için CallSid'i kaydediyoruz
+                call_sid = message.get('start', {}).get('callSid')
+                print(f"Arama SID'si alındı: {call_sid}")
 
             if event == 'media':
                 # ŞİMDİLİK: Gelen ses verisinin boyutunu ekrana basalım
@@ -109,7 +119,7 @@ async def stream_ws(websocket: WebSocket):
                 # Bir sonraki adımda bu veriyi Whisper'a göndereceğiz.
                 audio_chunk = base64.b64decode(message['media']['payload'])
                 audio_buffer.extend(audio_chunk)
-                logging.info(f"Gelen ses paketi: {len(audio_chunk)} bytes")
+                #logging.info(f"Gelen ses paketi: {len(audio_chunk)} bytes")
 
             elif event == 'stop':
                 logging.info("Konuşma durdu, transkripsiyon başlıyor...")
@@ -139,10 +149,23 @@ async def stream_ws(websocket: WebSocket):
                 user_text = transcript.text
                 logging.info(f"-> Whisper Transkripti: '{user_text}'")
 
+                agent_response = ""
                 if user_text:
                     response_data = agent.run(user_text)
                     agent_response = response_data.get("output")
                     print(f"<- Ajanın Cevabı: '{agent_response}'")
+
+                if agent_response and call_sid:
+                    new_response = VoiceResponse()
+                    new_response.say(agent_response, language="tr-TR")
+
+                    # 3. ÖNEMLİ: Cevabı okuduktan sonra tekrar dinlemeye başlaması için
+                    #    Stream'i yeniden başlatmasını söyle. Bu, konuşma döngüsünü oluşturur.
+                    new_response.start().stream(url=f"wss://vet-voicebot.onrender.com/stream")
+
+                    # 4. Twilio API'sini kullanarak canlı aramayı bu yeni TwiML ile güncelle
+                    twilio_client.calls(call_sid).update(twiml=str(new_response))
+                    print("Arama, ajanın cevabıyla güncellendi.")
 
                 audio_buffer = bytearray()
 
@@ -151,3 +174,39 @@ async def stream_ws(websocket: WebSocket):
             break
 
     print("WebSocket bağlantısı kapandı.")
+
+
+@app.post("/handle-speech")
+async def handle_speech(request: Request):
+    """Twilio'nun <Gather> ile yakaladığı metni işler."""
+
+    # Twilio'dan gelen form verisini al
+    form_data = await request.form()
+    user_text = form_data.get('SpeechResult', '')
+
+    print(f"-> Twilio Transkripti: '{user_text}'")
+
+    response = VoiceResponse()
+
+    if user_text:
+        # Metni LangChain ajanına gönder
+        agent_response_data = agent.run(user_text)
+        agent_text_response = agent_response_data.get('output', 'Üzgünüm, bir sorun oluştu.')
+
+        print(f"<- Ajanın Cevabı: '{agent_text_response}'")
+
+        # Ajanın cevabını kullanıcıya sesli olarak oku
+        response.say(agent_text_response, language="tr-TR")
+    else:
+        response.say("Üzgünüm, sizi anlayamadım. Lütfen tekrar dener misiniz?", language="tr-TR")
+
+    # Konuşma döngüsünü devam ettirmek için tekrar dinlemeye başla
+    response.gather(
+        input='speech',
+        action='/handle-speech',
+        method='POST',
+        speech_timeout='auto',
+        language='tr-TR'
+    )
+
+    return Response(content=str(response), media_type="application/xml")

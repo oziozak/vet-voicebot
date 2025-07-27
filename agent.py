@@ -110,7 +110,7 @@ def create_appointment(appointment_date: str, appointment_time: str,
 
         if user_record:
             # Eğer isimle bulunduysa, onun e-postasını kullan
-            owner_email = user_record['email']
+            owner_email = user_record.email
             logger.info(f"Mevcut kullanıcı '{owner_name}' veritabanında bulundu. E-posta: {owner_email}")
 
         elif not owner_email:

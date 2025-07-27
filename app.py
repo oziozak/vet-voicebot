@@ -76,7 +76,14 @@ async def voice_webhook():
         "Merhaba, ben Sesli Asistan. Size nasıl yardımcı olabilirim?",
                  language="tr-TR")
 
-    response.pause(length=30)
+    response.gather(
+        input='speech',  # Ses girişi bekle
+        action='/handle-speech',  # Metni bu adrese yolla
+        method='POST',
+        speech_timeout='auto',  # Konuşma bitince ne kadar bekleyeceğini otomatik ayarla
+        language='tr-TR'  # Türkçe konuşma bekle
+    )
+
 
     return Response(content=str(response), media_type="application/xml")
 

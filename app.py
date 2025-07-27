@@ -1,6 +1,10 @@
 import logging
 import base64
 import json
+import wave
+import io
+import audioop
+import openai
 from fastapi import FastAPI
 from pydantic import BaseModel
 from typing import Optional
@@ -20,6 +24,7 @@ app = FastAPI(
 logger_config.setup_logging()
 
 agent = LangChainAgent()
+openai_client = openai.OpenAI()
 
 # İstek ve Cevap modellerini tanımlama
 # API'mizin ne tür veri alıp ne tür veri göndereceğini standartlaştırır.
@@ -57,7 +62,7 @@ def handle_chat(request: ChatRequest) -> ChatResponse:
     return ChatResponse(output=response_data['output'], status=response_data['status'])
 
 @app.post("/voice")
-async def voice_webbook():
+async def voice_webhook():
     """Twilio'dan bir arama geldiğinde bu endpoint çağrılır."""
     response = VoiceResponse()
 
@@ -77,6 +82,8 @@ async def stream_ws(websocket: WebSocket):
     await websocket.accept()
     logging.info(f"API'den gelen websocket: {websocket.url}")
 
+    audio_buffer  = bytearray()
+
     while True:
         try:
             text = await websocket.receive_text()
@@ -90,7 +97,43 @@ async def stream_ws(websocket: WebSocket):
                 # Bu, bağlantının çalıştığını ve sesin geldiğini teyit etmemizi sağlar.
                 # Bir sonraki adımda bu veriyi Whisper'a göndereceğiz.
                 audio_chunk = base64.b64decode(message['media']['payload'])
+                audio_buffer.extend(audio_chunk)
                 logging.info(f"Gelen ses paketi: {len(audio_chunk)} bytes")
+
+            elif event == 'stop':
+                logging.info("Konuşma durdu, transkripsiyon başlıyor...")
+
+                if not audio_buffer:
+                    logging.info("İşlenecek ses verisi bulunamadı")
+                    continue
+
+                pcm_data = audioop.ulaw2lin(audio_buffer, 2)
+                # Bu PCM verisini hafızada geçici bir WAV dosyasına yazıyoruz.
+                wav_buffer = io.BytesIO()
+                with wave.open(wav_buffer, 'wb') as wf:
+                    wf.setnchannels(1)  # Mono
+                    wf.setsampwidth(2)  # 16-bit PCM
+                    wf.setframerate(8000)  # 8kHz örnekleme oranı
+                    wf.writeframes(pcm_data)
+
+                wav_buffer.seek(0)
+                wav_buffer.name = "stream.wav"
+
+                transcript = openai_client.audio.transcriptions.create(
+                    model="whisper-1",
+                    file=wav_buffer,
+                    language="tr"
+                )
+
+                user_text = transcript.text
+                logging.info(f"-> Whisper Transkripti: '{user_text}'")
+
+                if user_text:
+                    response_data = agent.run(user_text)
+                    agent_response = response_data.get("output")
+                    print(f"<- Ajanın Cevabı: '{agent_response}'")
+
+                audio_buffer = bytearray()
 
         except Exception as e:
             print(f"WebSocket hatası: {e}")

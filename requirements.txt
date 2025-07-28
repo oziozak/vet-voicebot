@@ -5,11 +5,16 @@ aiosignal==1.4.0
 annotated-types==0.7.0
 antlr4-python3-runtime==4.8
 anyio==4.9.0
+argon2-cffi==23.1.0
+argon2-cffi-bindings==21.2.0
 attrs==25.3.0
+bcrypt==4.3.0
 cachetools==5.5.2
 certifi==2025.4.26
+cffi==1.17.1
 charset-normalizer==3.4.2
 click==8.2.1
+cryptography==45.0.5
 distro==1.9.0
 dnspython==2.7.0
 dotenv==0.9.9
@@ -17,6 +22,8 @@ email_validator==2.2.0
 fastapi==0.116.1
 fastapi-cli==0.0.8
 fastapi-cloud-cli==0.1.4
+fastapi-users==14.0.1
+fastapi-users-db-sqlalchemy==7.0.0
 frozenlist==1.7.0
 google-api-core==2.24.2
 google-api-python-client==2.169.0
@@ -24,6 +31,7 @@ google-auth==2.40.1
 google-auth-httplib2==0.2.0
 google-cloud-texttospeech==2.27.0
 googleapis-common-protos==1.70.0
+greenlet==3.2.3
 grpcio==1.71.0
 grpcio-status==1.71.0
 h11==0.16.0
@@ -31,6 +39,7 @@ httpcore==1.0.9
 httplib2==0.22.0
 httptools==0.6.4
 httpx==0.28.1
+httpx-oauth==0.16.1
 idna==3.10
 itsdangerous==2.2.0
 Jinja2==3.1.6
@@ -42,6 +51,7 @@ langchain-core==0.3.72
 langchain-openai==0.3.28
 langchain-text-splitters==0.3.9
 langsmith==0.4.8
+makefun==1.16.0
 markdown-it-py==3.0.0
 MarkupSafe==3.0.2
 mdurl==0.1.2
@@ -55,9 +65,11 @@ propcache==0.3.2
 proto-plus==1.26.1
 protobuf==5.29.4
 psycopg2-binary==2.9.10
+pwdlib==0.2.1
 pyasn1==0.6.1
 pyasn1_modules==0.4.2
 PyAudio==0.2.14
+pycparser==2.22
 pydantic==2.11.4
 pydantic-extra-types==2.10.5
 pydantic-settings==2.10.1

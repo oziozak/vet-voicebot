@@ -1,6 +1,6 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base
 from typing import List
 import logging
@@ -109,7 +109,8 @@ def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
     Bulamazsa, yeni bir hayvan oluşturur. Her durumda hayvanın ID'sini döndürür.
     """
 
-    pet = db.query(Pet).filter(Pet.user_id == user_id, Pet.pet_name == pet_name).first()
+    pet = db.query(Pet).filter(Pet.user_id == user_id,
+                               func.lower(Pet.pet_name) == pet_name.lower()).first()
 
     if pet:
         logger.info(f"ℹ️ Mevcut hayvan bulundu: ID {pet.id} ({pet_name})")

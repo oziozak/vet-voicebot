@@ -61,9 +61,9 @@ class Service(Base):
     price_for_exotic_animals = Column(String)
 
 
- async def create_tables():
-     async with engine.begin() as conn:
-       await conn.run_sync(Base.metadata.create_all)
+async def create_tables():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
 
 async def get_async_session() -> AsyncSession:
     async with SessionLocal() as session:

@@ -1,37 +1,28 @@
-# ----- 1. Dependencies Katmanı (Cache için) -----
-FROM python:3.12-slim AS deps
+# Basitleştirilmiş Single-Stage Dockerfile
 
-# Çalışma dizini
+# 1. Adım: Temel imajı belirle
+FROM python:3.12-slim
+
+# 2. Adım: Çalışma dizinini ayarla
 WORKDIR /app
 
-# Sadece requirements dosyasını kopyalayıp, sistem ve pip bağımlılıklarını kur
-# Böylece requirements.txt değişmedikçe bu katman cache’den gelir
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      build-essential \
-      portaudio19-dev \
- && rm -rf /var/lib/apt/lists/* \
- && python -m pip install --upgrade pip
+# 3. Adım: Sistem bağımlılıklarını kur
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    portaudio19-dev \
+    --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+# 4. Adım: ÖNCE tüm proje dosyalarını kopyala
+# Bu, olası tüm "dosya bulunamadı" hatalarını engeller.
+COPY . .
+
+# 5. Adım: SONRA Python bağımlılıklarını kur
+# requirements.txt dosyasının da artık konteynerin içinde olduğundan eminiz.
 RUN pip install --no-cache-dir -r requirements.txt
 
-
-# ----- 2. Uygulama Katmanı -----
-FROM python:3.12-slim AS runtime
-
-WORKDIR /app
-
-# Önceden kurulmuş tüm pip paketlerini buraya kopyala
-COPY --from=deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-# Eğer virtualenv kullanıyorsanız, onun yolunu da kopyalayın
-
-# Sadece ihtiyaç duyduğunuz dosyaları kopyalayın
-# (örn. .env, app klasörü, agent.py vs)
-COPY app.py agent.py logger_config.py database.py config.py utils.py appointment_service.py email_utils.py ./
-COPY email_template.html ./
-# Uygulamanın dinleyeceği port
+# 6. Adım: Portu dış dünyaya aç
 EXPOSE 8000
 
-# Production modu için
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# 7. Adım: Konteyneri başlatma komutu
+CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

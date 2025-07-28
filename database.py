@@ -1,9 +1,17 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func
+from fastapi import Depends
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base
-from typing import List
+from typing import List, Optional
 import logging
+import asyncio
+
+from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyBaseOAuthAccountTableUUID
+from fastapi_users.db import SQLAlchemyUserDatabase
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+import uuid
+
 
 logger = logging.getLogger(__name__)
 load_dotenv()
@@ -13,26 +21,32 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     # Yerel geliştirme için SQLite fallback (isteğe bağlı)
     logger.warning("DATABASE_URL bulunamadı, yerel SQLite veritabanı kullanılacak.")
-    DATABASE_URL = "sqlite:///./vet_clinic.db"
+    DATABASE_URL = "sqlite+aiosqlite:///./vet_clinic.db"
 
-engine = create_engine(DATABASE_URL) # Veritabanı motorunu oluştur
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine) # Veritabanı oturumlarını yönetmek için bir SessionLocal sınıfı oluştur
+engine = create_async_engine(DATABASE_URL) # Veritabanı motorunu oluştur
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=AsyncSession) # Veritabanı oturumlarını yönetmek için bir SessionLocal sınıfı oluştur
 Base = declarative_base() # Modellerimizin miras alacağı temel sınıf
 
-class User(Base):
-    __tablename__ = "users"
-    id = Column(Integer, primary_key=True, index=True)
-    full_name = Column(String)
-    phone_number = Column(String, unique=True, index=True, nullable=True)
-    email = Column(String, unique=True, index=True, nullable=False)
+class OAuthAccount(SQLAlchemyBaseOAuthAccountTableUUID, Base):
+    pass # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
+
+class User(SQLAlchemyBaseUserTableUUID, Base):
+    # fastapi-users'ın getirdiği standart alanlar:
+    # id, email, hashed_password, is_active, is_superuser, is_verified
+
+    # Bizim eklemek istediğimiz ek alanlar
+    full_name = Column(String, nullable=True)
+
+    # İlişkiler
     pets = relationship("Pet", back_populates="owner")
+    oauth_accounts = relationship("OAuthAccount", back_populates="user") # fastapi-users için zorunlu ilişki
 
 class Pet(Base):
     __tablename__ = "pets"
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"))
     pet_name = Column(String, nullable=False)
     species = Column(String)
+    user_id = Column(uuid.UUID, ForeignKey("user.id"))
     owner = relationship("User", back_populates="pets")
 
 class Service(Base):
@@ -47,103 +61,110 @@ class Service(Base):
     price_for_exotic_animals = Column(String)
 
 
-def get_db():
-    """Dependency Injection için veritabanı oturumu sağlar."""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+ async def create_tables():
+     async with engine.begin() as conn:
+       await conn.run_sync(Base.metadata.create_all)
+
+async def get_async_session() -> AsyncSession:
+    async with SessionLocal() as session:
+        yield session
+
+async def get_user_db(session: AsyncSession = Depends(get_async_session)):
+    yield SQLAlchemyUserDatabase(session, User, OAuthAccount)
 
 
-def create_tables():
-    """Veritabanı tablolarını (şemayı) oluşturur."""
-    logger.info("SQLAlchemy modellerine göre tablolar oluşturuluyor...")
-    Base.metadata.create_all(bind=engine)
-    logger.info("✅ Tablolar başarıyla oluşturuldu veya zaten mevcuttu.")
-
-def get_service_price(db, service_name: str, animal_column: str) -> str | None:
+async def get_service_price(db: AsyncSession, service_name: str, animal_column: str) -> Optional[str]:
     """
     Verilen hizmet adı ve hayvan türü sütunu için veritabanından fiyatı sorgular.
     """
-
-    service = db.query(Service).filter(Service.service_name == service_name).one_or_none()
+    result = await db.execute(select(Service).filter(Service.service_name.ilike(f'%{service_name}%')))
+    service = result.scalar_one_or_none()
     if service:
         return getattr(service, animal_column, None)
     return None
 
-def get_all_service_names(db) -> List[str]:
+
+async def get_all_service_names(db: AsyncSession) -> List[str]:
     """Veritabanındaki tüm hizmet adlarını bir liste olarak döndürür."""
-    results = db.query(Service.service_name).all()
-    #gelen sonuç tuple bunu list'e çeviriyoruz
-    return  [item[0] for item in results]
+    result = await db.execute(select(Service.service_name))
+    return result.scalars().all()
 
 
-def find_or_create_user(db, email: str, name: str = None) -> User:
+async def find_or_create_user(db: AsyncSession, email: str, name: str = None) -> User:
     """Verilen e-postaya sahip bir kullanıcı arar, bulamazsa yenisini oluşturur."""
-    user = db.query(User).filter(User.email == email).first()
-
+    result = await db.execute(select(User).filter(User.email == email))
+    user = result.scalar_one_or_none()
     if user:
         logger.info(f"ℹ️ Mevcut kullanıcı bulundu: ID {user.id}")
-        # Eğer kullanıcı varsa ama ismi boşsa ve yeni isim verildiyse güncelle
         if not user.full_name and name:
             user.full_name = name
-            db.commit()
+            await db.commit()
         return user
-
     else:
-        # Kullanıcı bulunamadı, yenisini oluştur
         logger.info(f"ℹ️ Yeni kullanıcı oluşturuluyor: {email}")
+        # Not: fastapi-users şifrelemeyi kendi yönetir, biz sadece temel bilgileri ekliyoruz.
         new_user = User(email=email, full_name=name)
         db.add(new_user)
-        db.commit()
-        db.refresh(new_user)
+        await db.commit()
+        await db.refresh(new_user)
         logger.info(f"✅ Yeni kullanıcı oluşturuldu: ID {new_user.id}")
         return new_user
 
 
-
-def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
+async def find_or_create_pet(db: AsyncSession, user_id: uuid.UUID, pet_name: str, species: str) -> Pet:
     """
     Belirli bir kullanıcı için verilen isimde bir hayvan arar.
     Bulamazsa, yeni bir hayvan oluşturur. Her durumda hayvanın ID'sini döndürür.
     """
+    result = await db.execute(
+        select(Pet).filter_by(user_id=user_id, pet_name=pet_name)
+    )
 
-    pet = db.query(Pet).filter(Pet.user_id == user_id,
-                               func.lower(Pet.pet_name) == pet_name.lower()).first()
+    pet = result.scalar_one_or_none()
 
     if pet:
         logger.info(f"ℹ️ Mevcut hayvan bulundu: ID {pet.id} ({pet_name})")
         return pet
+
     else:
-        # Hayvan bulunamadı, yenisini oluştur
         logger.info(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species})")
         new_pet = Pet(user_id=user_id, pet_name=pet_name, species=species)
         db.add(new_pet)
-        db.commit()
-        db.refresh(new_pet)
+        await db.commit()
+        await db.refresh(new_pet)
         logger.info(f"✅ Yeni hayvan kaydedildi: ID {new_pet.id}")
         return new_pet
 
-def get_user_pets(db, user_id: int) -> List[Pet]:
+async def get_user_pets(db: AsyncSession, user_id: uuid.UUID) -> List[Pet]:
     """Verilen kullanıcı ID'sine ait tüm hayvanları listeler."""
-    return db.query(Pet).filter(Pet.user_id == user_id).all()
+    result = await db.execute(select(Pet).filter(Pet.user_id == user_id))
+    return result.scalars().all()
 
-def find_user_by_name (db, full_name: str) -> User | None:
+async def find_user_by_name(db: AsyncSession, full_name: str) -> Optional[User]:
     """
     Verilen isme sahip bir kullanıcıyı arar (büyük/küçük harf duyarsız).
     """
+    result = await db.execute(select(User).filter(User.full_name.ilike(f'%{full_name}%')))
+    return result.scalar_one_or_none()
 
-    # .ilike() metodu, büyük/küçük harf duyarsız bir LIKE sorgusu yapar.
-    return db.query(User).filter(User.full_name.ilike(f'%{full_name}%')).first()
-
-def find_users_by_pet_name (db, pet_name: str) -> List[User]:
+async def find_users_by_pet_name (db:AsyncSession, pet_name: str) -> Optional[User]:
     """
     Verilen hayvan adına sahip olan tüm kullanıcıları (sahipleri) bulur.
     """
-    return db.query(Pet).filter(Pet.pet_name.ilike(f'%{pet_name}%')).all()
+
+    async def find_users_by_pet_name(db: AsyncSession, pet_name: str) -> List[User]:
+        """
+        Verilen hayvan adına sahip olan tüm kullanıcıları (sahipleri) bulur.
+        """
+        result = await db.execute(
+            select(User)
+            .join(Pet)
+            .filter(Pet.pet_name.ilike(f'%{pet_name}%'))
+        )
+        return result.scalars().all()
 
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.
 if __name__ == "__main__":
-    create_tables()
+    asyncio.run(create_tables())
+    print("Veritabanı tabloları başarıyla oluşturuldu veya zaten mevcut.")

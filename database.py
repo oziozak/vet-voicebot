@@ -109,7 +109,7 @@ def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
     Bulamazsa, yeni bir hayvan oluşturur. Her durumda hayvanın ID'sini döndürür.
     """
 
-    pet = db.query(Pet).filter(Pet.id == user_id, Pet.pet_name == pet_name).first()
+    pet = db.query(Pet).filter(Pet.user_id == user_id, Pet.pet_name == pet_name).first()
 
     if pet:
         logger.info(f"ℹ️ Mevcut hayvan bulundu: ID {pet.id} ({pet_name})")

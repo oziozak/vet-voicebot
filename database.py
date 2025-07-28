@@ -10,7 +10,9 @@ import asyncio
 from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyBaseOAuthAccountTableUUID
 from fastapi_users.db import SQLAlchemyUserDatabase
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.types import UUID
 import uuid
+
 
 
 logger = logging.getLogger(__name__)
@@ -46,7 +48,7 @@ class Pet(Base):
     id = Column(Integer, primary_key=True, index=True)
     pet_name = Column(String, nullable=False)
     species = Column(String)
-    user_id = Column(uuid.UUID, ForeignKey("user.id"))
+    user_id = Column(UUID(as_uuid=True), ForeignKey("user.id"))
     owner = relationship("User", back_populates="pets")
 
 class Service(Base):

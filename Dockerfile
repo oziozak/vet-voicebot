@@ -28,8 +28,7 @@ COPY --from=deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.
 
 # Sadece ihtiyaç duyduğunuz dosyaları kopyalayın
 # (örn. .env, app klasörü, agent.py vs)
-COPY pp.py agent.py logger_config.py database.py config.py utils.py appointment_service.py ./
-
+COPY app.py agent.py logger_config.py database.py config.py utils.py appointment_service.py email_utils.py email_template.html ./
 # Uygulamanın dinleyeceği port
 EXPOSE 8000
 

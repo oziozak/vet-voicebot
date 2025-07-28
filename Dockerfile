@@ -1,14 +1,11 @@
-# 1. Adım: Temel imajı belirle
-# Uygulamamızın çalışacağı temel ortamı seçiyoruz. Python 3.12'nin hafif bir versiyonu.
-FROM python:3.12-slim
+# ----- 1. Dependencies Katmanı (Cache için) -----
+FROM python:3.12-slim AS deps
 
-# 2. Adım: Çalışma dizinini ayarla
-# Konteynerin içindeki ana klasörümüz burası olacak.
+# Çalışma dizini
 WORKDIR /app
 
-# 3. Adım: Bağımlılıkları kur
-# Önce sadece gereksinimler dosyasını kopyalayıp kuruyoruz.
-# Bu katmanlama, kodumuzu her değiştirdiğimizde kütüphanelerin tekrar tekrar kurulmasını engeller.
+# Sadece requirements dosyasını kopyalayıp, sistem ve pip bağımlılıklarını kur
+# Böylece requirements.txt değişmedikçe bu katman cache’den gelir
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential \
@@ -17,17 +14,26 @@ RUN apt-get update \
  && python -m pip install --upgrade pip
 
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 
-# 4. Adım: Proje kodunu konteynere kopyala
-# Geriye kalan tüm proje dosyalarını /app klasörünün içine kopyala.
-COPY . .
 
-# 5. Adım: Sunucunun çalışacağı portu dış dünyaya aç
-# FastAPI sunucumuz 8000 portunda çalışacak.
+# ----- 2. Uygulama Katmanı -----
+FROM python:3.12-slim AS runtime
+
+WORKDIR /app
+
+# Önceden kurulmuş tüm pip paketlerini buraya kopyala
+COPY --from=deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
+# Eğer virtualenv kullanıyorsanız, onun yolunu da kopyalayın
+
+# Sadece ihtiyaç duyduğunuz dosyaları kopyalayın
+# (örn. .env, app klasörü, agent.py vs)
+COPY app.py agent.py logger_config.py database.py models.py ./
+COPY templates/ templates/     # varsa
+COPY static/ static/           # varsa
+
+# Uygulamanın dinleyeceği port
 EXPOSE 8000
 
-# 6. Adım: Konteyner çalıştığında hangi komutun çalışacağını belirt
-# Bu, 'uvicorn app:app --host 0.0.0.0 --port 8000' komutunu çalıştırır.
-# --host 0.0.0.0, konteynerin dışından gelen isteklere cevap vermesini sağlar.
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+# Production modu için
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

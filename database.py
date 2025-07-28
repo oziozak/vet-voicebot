@@ -121,8 +121,8 @@ def find_or_create_pet(db, user_id: int, pet_name: str, species: str) -> Pet:
         db.add(new_pet)
         db.commit()
         db.refresh(new_pet)
-        logger.info(f"✅ Yeni hayvan kaydedildi: ID {pet.id}")
-        return pet
+        logger.info(f"✅ Yeni hayvan kaydedildi: ID {new_pet.id}")
+        return new_pet
 
 def get_user_pets(db, user_id: int) -> List[Pet]:
     """Verilen kullanıcı ID'sine ait tüm hayvanları listeler."""

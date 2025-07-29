@@ -2,12 +2,13 @@ aiohappyeyeballs==2.6.1
 aiohttp==3.12.14
 aiohttp-retry==2.9.1
 aiosignal==1.4.0
+aiosqlite==0.21.0
 annotated-types==0.7.0
 antlr4-python3-runtime==4.8
 anyio==4.9.0
 argon2-cffi==23.1.0
 argon2-cffi-bindings==21.2.0
-asyncpg
+asyncpg==0.30.0
 attrs==25.3.0
 bcrypt==4.3.0
 cachetools==5.5.2
@@ -17,6 +18,7 @@ charset-normalizer==3.4.2
 click==8.2.1
 cryptography==45.0.5
 distro==1.9.0
+django-oauth==1.1
 dnspython==2.7.0
 dotenv==0.9.9
 email_validator==2.2.0
@@ -65,6 +67,7 @@ pandas==2.2.3
 propcache==0.3.2
 proto-plus==1.26.1
 protobuf==5.29.4
+psycopg2-binary==2.9.10
 pwdlib==0.2.1
 pyasn1==0.6.1
 pyasn1_modules==0.4.2

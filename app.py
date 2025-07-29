@@ -1,29 +1,59 @@
 # app.py (Son ve Temiz Hali)
 
 import logging
-import os
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Depends
 from fastapi.responses import Response
 from twilio.twiml.voice_response import VoiceResponse, Gather
-from pydantic import BaseModel
-from typing import Optional
+from contextlib import asynccontextmanager
 
-# Kendi modüllerimizi import edelim
+# Kendi modüllerimiz
 from agent import LangChainAgent
 import logger_config
+from database import create_tables, User
+from auth import auth_backend, fastapi_users, google_oauth_client
+
+
+# Uygulama başlangıcında veritabanı tablolarını oluşturan fonksiyon
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Uygulama başlıyor...")
+    await create_tables()
+    print("Veritabanı tabloları kontrol edildi/oluşturuldu.")
+    yield
+    print("Uygulama kapanıyor...")
 
 # --- FastAPI ve Agent Kurulumu ---
 app = FastAPI(
     title="Veteriner Kliniği AI Asistanı API",
-    description="LangChain tabanlı bir yapay zeka asistanı için API.",
-    version="1.0.0"
+    lifespan=lifespan
 )
 logger_config.setup_logging()
 agent = LangChainAgent()
 
 
-# --- API Endpoint'leri ---
+# Bu üç satır, /login, /logout, /auth/google/authorize, /users/me gibi
+# onlarca hazır adresi (endpoint) uygulamamıza ekler.
 
+app.include_router(
+    fastapi_users.get_auth_router(auth_backend), prefix="/auth/jwt", tags=["auth"]
+)
+
+app.include_router(
+    fastapi_users.get_oauth_router(google_oauth_client, auth_backend, SECRET),
+    prefix="/auth",
+    tags=["auth"],
+)
+
+app.include_router(
+    fastapi_users.get_users_router(User, None), prefix="/users", tags=["users"]
+)
+
+# Örnek korumalı endpoint (sadece giriş yapanlar erişebilir)
+@app.get("/dashboard")
+async def authenticated_route(user: User = Depends(fastapi_users.current_user(active=True))):
+    return {"message": f"Hoş geldin {user.email}!", "user_id": user.id}
+
+# --- MEVCUT SESLİ ASİSTAN ROTALARI ---
 @app.get("/")
 def read_root():
     """API'nin çalışıp çalışmadığını kontrol etmek için basit bir endpoint."""

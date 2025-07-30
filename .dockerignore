@@ -1,0 +1,28 @@
+# Sanal ortam klasörünü yok say
+.venv/
+
+# IDE ve işletim sistemi ayar dosyalarını yok say
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Python'un geçici dosyalarını yok say
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# SQLite veritabanı dosyasını yok say (Eğer hala duruyorsa)
+*.db
+*.db-journal
+
+# Hassas bilgileri içeren .env dosyasını yok say
+.env
+
+# Git klasörünü yok say
+.git/
+.gitignore
+
+# Test ve log dosyalarını yok say (İsteğe bağlı)
+*.log

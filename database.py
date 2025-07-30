@@ -30,18 +30,18 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, clas
 Base = declarative_base() # Modellerimizin miras alacağı temel sınıf
 
 class OAuthAccount(SQLAlchemyBaseOAuthAccountTableUUID, Base):
-    pass # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
+    user = relationship("User", back_populates="oauth_accounts") # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
 
 class User(SQLAlchemyBaseUserTableUUID, Base):
     # fastapi-users'ın getirdiği standart alanlar:
     # id, email, hashed_password, is_active, is_superuser, is_verified
-
     # Bizim eklemek istediğimiz ek alanlar
     full_name = Column(String, nullable=True)
-
+    phone_number = Column(String, nullable=True, unique=True, index=True)
+    role = Column(String, nullable=False, default="personel")
     # İlişkiler
-    pets = relationship("Pet", back_populates="owner")
-    oauth_accounts = relationship("OAuthAccount", back_populates="user") # fastapi-users için zorunlu ilişki
+    pets = relationship("Pet", back_populates="owner", cascade="all, delete-orphan")
+    oauth_accounts = relationship("OAuthAccount", back_populates="user", cascade="all, delete-orphan")
 
 class Pet(Base):
     __tablename__ = "pets"

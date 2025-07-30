@@ -1,63 +1,129 @@
-# app.py (Son ve Temiz Hali)
-
 import logging
-from fastapi import FastAPI, Request, Depends
-from fastapi.responses import Response
-from twilio.twiml.voice_response import VoiceResponse, Gather
+from fastapi import FastAPI, Request, Depends, HTTPException, status
+from fastapi.responses import Response, HTMLResponse, RedirectResponse
+from fastapi_users.authentication import AuthenticationBackend
+from fastapi.templating import Jinja2Templates
 from contextlib import asynccontextmanager
+from twilio.twiml.voice_response import VoiceResponse, Gather
 
 # Kendi modüllerimiz
 from agent import LangChainAgent
+from schemas import UserRead, UserUpdate
 import logger_config
 from database import create_tables, User
-from auth import auth_backend, fastapi_users, google_oauth_client
+from auth import auth_backend, fastapi_users, google_oauth_client, SECRET
+
+logger_config.setup_logging()
+logger = logging.getLogger(__name__)
+agent = LangChainAgent()
+templates = Jinja2Templates(directory="templates")
+
+class CustomAuthBackend(AuthenticationBackend):
+    async def login(self, strategy, user: User) -> Response:
+        # Bu, fastapi-users'ın oturum çerezini oluşturan standart login metodudur.
+        # Bize çerezi içeren bir Response nesnesi döndürür.
+        response = await super().login(strategy, user)
+
+        # Biz bu standart yanıtı alıp, üzerine yönlendirme bilgisi ekliyoruz.
+        # Bu sayede hem çerez ayarlanır hem de kullanıcı yönlendirilir.
+        response.status_code = status.HTTP_302_FOUND
+        response.headers["Location"] = "/dashboard"
+        return response
+
+    async def logout(self, strategy, user: User, request: Request) -> Response:
+        await super().logout(strategy, user, request)
+        # Çıkış yapıldıktan sonra ana sayfaya yönlendir.
+        return RedirectResponse(url="/", status_code=status.HTTP_302_FOUND)
+
+custom_auth_backend = CustomAuthBackend(
+    name="jwt",
+    transport=auth_backend.transport,
+    get_strategy=auth_backend.get_strategy,
+)
 
 
 # Uygulama başlangıcında veritabanı tablolarını oluşturan fonksiyon
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    print("Uygulama başlıyor...")
+    logger.info("Uygulama başlangıç süreci (lifespan) başlıyor...")
     await create_tables()
-    print("Veritabanı tabloları kontrol edildi/oluşturuldu.")
+    logger.info("Veritabanı tabloları kontrol edildi/oluşturuldu.")
+    # --- YENİ EKLENEN DEBUG KODU ---
+    print("--- KAYITLI API ROTALARI ---")
+    for route in app.routes:
+        if hasattr(route, "path"):
+            print(f"Path: {route.path}, Name: {route.name}")
+    print("--------------------------")
+    # --- DEBUG KODUNUN SONU ---
+
     yield
-    print("Uygulama kapanıyor...")
+    logger.info("Uygulama kapanış süreci (lifespan) tamamlandı.")
 
 # --- FastAPI ve Agent Kurulumu ---
 app = FastAPI(
     title="Veteriner Kliniği AI Asistanı API",
     lifespan=lifespan
 )
-logger_config.setup_logging()
-agent = LangChainAgent()
 
 
 # Bu üç satır, /login, /logout, /auth/google/authorize, /users/me gibi
 # onlarca hazır adresi (endpoint) uygulamamıza ekler.
-
+# Auth Router'lar artık bizim özel backend'imizi kullanıyor ---
 app.include_router(
-    fastapi_users.get_auth_router(auth_backend), prefix="/auth/jwt", tags=["auth"]
+    fastapi_users.get_auth_router(custom_auth_backend), prefix="/auth/jwt", tags=["auth"]
 )
 
 app.include_router(
-    fastapi_users.get_oauth_router(google_oauth_client, auth_backend, SECRET),
-    prefix="/auth",
+    fastapi_users.get_oauth_router(google_oauth_client, custom_auth_backend, SECRET),
+    prefix="/auth/google",
     tags=["auth"],
 )
 
 app.include_router(
-    fastapi_users.get_users_router(User, None), prefix="/users", tags=["users"]
+    fastapi_users.get_users_router(UserRead, UserUpdate),
+    prefix="/users",
+    tags=["users"],
 )
 
+# Bu fonksiyon, sadece 'admin' veya 'personel' rolündeki kullanıcıların
+# devam etmesine izin veren bir güvenlik katmanı görevi görür.
+async def get_current_personel_user(user: User = Depends(fastapi_users.current_user(active=True))):
+    allowed_roles = ["admin", "personel"]
+    if user.role not in allowed_roles:
+        raise HTTPException(
+            status_code= status.HTTP_403_FORBIDDEN,
+            detail="Bu sayfaya erişim yetkiniz bulunmamaktadır."
+        )
+    return user
+
 # Örnek korumalı endpoint (sadece giriş yapanlar erişebilir)
-@app.get("/dashboard")
-async def authenticated_route(user: User = Depends(fastapi_users.current_user(active=True))):
-    return {"message": f"Hoş geldin {user.email}!", "user_id": user.id}
+@app.get("/dashboard", response_class=HTMLResponse)
+async def get_dashboard(request: Request, user: User = Depends(get_current_personel_user)):
+    """
+   Sadece 'admin' veya 'personel' rolüne sahip, giriş yapmış aktif
+   kullanıcıların erişebileceği bir sayfa.
+   """
+    return templates.TemplateResponse("dashboard.html", {"request": request, "user": user})
 
 # --- MEVCUT SESLİ ASİSTAN ROTALARI ---
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 def read_root():
     """API'nin çalışıp çalışmadığını kontrol etmek için basit bir endpoint."""
-    return {"message": "Veteriner Asistanı API'sine hoş geldiniz!"}
+    html_content = """
+        <html>
+            <head><title>Veti Asistan</title><script src="https://cdn.tailwindcss.com"></script></head>
+            <body class="bg-gray-100 flex items-center justify-center h-screen">
+                <div class="text-center">
+                    <h1 class="text-4xl font-bold text-gray-800 mb-4">Veteriner Asistanı API</h1>
+                    <p class="text-gray-600 mb-8">Devam etmek için lütfen giriş yapın.</p>
+                    <a href="/auth/google/authorize" class="bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition duration-300">
+                        Google ile Giriş Yap
+                    </a>
+                </div>
+            </body>
+        </html>
+        """
+    return HTMLResponse(content=html_content)
 
 
 @app.post("/voice")
@@ -92,7 +158,7 @@ async def handle_speech(request: Request):
 
     if user_text:
         # Metni LangChain ajanına gönder
-        agent_response_data = agent.run(user_text)
+        agent_response_data = await agent.run(user_text)
         agent_text_response = agent_response_data.get('output', 'Üzgünüm, bir sorun oluştu.')
 
         logging.info(f"<- Ajanın Cevabı: '{agent_text_response}'")

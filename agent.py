@@ -1,0 +1,343 @@
+import os
+import datetime
+from dotenv import load_dotenv
+# LangChain kütüphaneleri
+from langchain_openai import ChatOpenAI
+from langchain.agents import AgentExecutor, create_openai_tools_agent
+from langchain.tools import tool
+from langchain.memory import ConversationBufferMemory
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from typing import Optional
+
+import database
+import config
+import logging
+import logger_config
+from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event
+from database import SessionLocal
+from utils import format_datetime_for_speech, is_valid_email, initialize_zemberek  # <-- utils'dan import ekledik
+
+load_dotenv()
+
+# --- ADIM 1: "ARAÇ" (TOOL) OLUŞTURMA ---
+# Fiyat sorgulama mantığımızı bir LangChain "Aracı" haline getiriyoruz.
+# @tool dekoratörü, aşağıdaki fonksiyonu Ajan'ın kullanabileceği bir araca dönüştürür.
+# Fonksiyonun hemen altındaki """açıklama""", Ajan'ın bu aracın ne işe yaradığını
+# anlaması için en kritik yerdir.
+
+# Zemberek gibi bağımlılıkları hazırlayalım
+# Not: Conversation sınıfını sadece Zemberek motorunu kolayca başlatmak için
+# yeniden kullanıyoruz. Bu yapı daha sonra iyileştirilecek.
+try:
+    logger = logging.getLogger(__name__)
+    logger.info("Zemberek NLP motoru başlatılıyor...")
+    zemberek_morphology = initialize_zemberek()
+    logger.info("Zemberek NLP motoru hazır.")
+except Exception as e:
+    logging.error(f"HATA: Zemberek başlatılamadı. Hata: {e}", exc_info=True)
+    zemberek_morphology = None
+
+
+@tool
+def query_price(user_query: str) -> str:
+    """Bir veterinerlik hizmetinin (muayene, aşı, kısırlaştırma gibi) fiyatını öğrenmek için kullanılır. Kullanıcının orijinal ve tam sorusunu girdi olarak alır. Örnek: 'Kedi muayenesi ne kadar?'"""
+    if not zemberek_morphology:
+        return "Zemberek NLP motoru başlatılamadığı için bu işlem yapılamıyor."
+
+    # nlp.py'deki _process_price fonksiyonunun mantığını buraya taşıyoruz
+    db = SessionLocal()
+    try:
+        text = user_query.lower()
+
+        analysis = zemberek_morphology.analyze_sentence(text)
+        lemmas = [
+            wa.analysis_results[0].get_stem()
+            for wa in analysis if wa.analysis_results
+        ]
+
+        detected_animal = None
+        for lemma in lemmas:
+            for animal, column in config.NLP["ANIMAL_COLUMN_MAP"].items():
+                if lemma == animal:
+                    detected_animal = animal
+                    break
+            if detected_animal:
+                break
+
+        if not detected_animal:
+            return "Fiyat bilgisi için hangi hayvan türü (kedi, köpek vb.) olduğunu anlayamadım."
+
+        all_services_from_db = database.get_all_service_names(db)
+        detected_service = next((svc for svc in all_services_from_db if svc.lower() in text), None)
+        if not detected_service:
+            detected_service = next((svc for lemma in lemmas for svc in all_services_from_db if lemma == svc.lower()), None)
+
+        if not detected_service:
+            return "Fiyatını sorduğunuz hizmeti (muayene, aşı vb.) anlayamadım."
+
+        animal_column = config.NLP["ANIMAL_COLUMN_MAP"].get(detected_animal)
+        price = database.get_service_price(detected_service, animal_column)
+
+        if price:
+            response_text = f"'{detected_service}' hizmetinin {detected_animal} için ücreti: {price}."
+            # Metni göndermeden önce bozuk karakterlerden arındır
+            return response_text.encode('utf-8', 'replace').decode('utf-8') #error veriyor bazen onu düzeltiyor
+        else:
+            return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
+    finally:
+        db.close()
+
+@tool
+def create_appointment(appointment_date: str, appointment_time: str,
+                       pet_name: str, service: str, owner_name: str, owner_email: Optional[str] = None) -> str:
+    """
+    Veteriner kliniği için yeni bir randevu oluşturur veya planlar.
+    Eğer kullanıcı e-posta adresini belirtmemişse, BU ARACI YİNE DE ÇAĞIR.
+    Sistem, sahip adını (owner_name) kullanarak veritabanında mevcut bir kullanıcıyı aramayı deneyecektir.
+    Eğer e-posta verilmezse, sistem önce isme göre veritabanını kontrol eder.
+    Sadece sistem kullanıcıyı bulamazsa e-posta sormak gerekir.
+    """
+
+    logger.info(f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}")
+    db = SessionLocal()
+
+    try:
+        # 1. Adım: Kullanıcıyı bul veya oluştur.
+        # Önce isimle mevcut bir kullanıcı var mı diye bak.
+        user_record = None
+        if owner_name and not owner_email:
+            user_record = database.find_user_by_name(db, owner_name)
+
+        if user_record:
+            # Eğer isimle bulunduysa, onun e-postasını kullan
+            owner_email = user_record.email
+            logger.info(f"Mevcut kullanıcı '{owner_name}' veritabanında bulundu. E-posta: {owner_email}")
+
+        elif not owner_email:
+            # İsimle bulunamadıysa ve e-posta da yoksa, hata döndür.
+            return "Yeni bir kullanıcı kaydı için e-posta adresi gereklidir. Lütfen kullanıcıdan e-posta adresini isteyin."
+
+        # E-posta kesinleştikten sonra, kullanıcıyı bul veya oluştur ve ID'sini al.
+        user = database.find_or_create_user(db, email=owner_email, name=owner_name)
+
+        # 2. Adım: Hayvanı bul veya oluştur ve ID'sini al.
+        # Not: Şimdilik hayvan türünü boş geçiyoruz.
+        pet = database.find_or_create_pet(db, user_id=user.id, pet_name=pet_name, species="")
+
+        # 3. Adım: Tüm detayları ve ID'leri toplayıp randevu servisini çağır.
+        details = {
+            "appointment_date": appointment_date,
+            "appointment_time": appointment_time,
+            "pet_name": pet_name,
+            "service": service,
+            "full_name": owner_name,
+            "owner_email": owner_email
+        }
+
+        # Artık handle_appointment_request'e ID'leri de yolluyoruz.
+        result = handle_appointment_request(user_id=user.id, pet_id=pet.id, details=details)
+
+        # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
+        status = result.get("status")
+        if status == "success":
+            response_text = f"Randevu başarıyla oluşturuldu. Onay e-postası {result['details'].get('owner_email')} adresine gönderildi."
+            return response_text.encode('utf-8', 'replace').decode('utf-8')
+
+        elif status == "suggestion":
+            start_time = result.get("suggested_slot", {}).get("start")
+            human_time = format_datetime_for_speech(start_time)
+            response_text = f"Belirttiğiniz saat dolu. Bunun yerine {human_time} için randevu alınabilir. Lütfen kullanıcıya bu saatin uygun olup olmadığını sor."
+            return response_text.encode('utf-8', 'replace').decode('utf-8')
+
+        else:
+            return "Randevu oluşturulurken bir hata oluştu veya uygun zaman bulunamadı."
+    finally:
+        db.close()
+
+@tool
+def find_and_confirm_cancellation( owner_email: str, appointment_date: Optional[str] = None, appointment_time: Optional[str] = None)-> str:
+    """
+    Bir müşterinin e-posta adresi, randevu tarihi ve/veya saatine göre mevcut randevusunu bulur.
+    Randevu bulunursa, kullanıcıya iptal işlemi için bir onay sorusu yöneltir.
+    Bu araç SİLMEZ, sadece bulur ve onay ister.
+    """
+
+    cleaned_email = is_valid_email(owner_email)
+    if not cleaned_email:
+        return f"'{owner_email}' ifadesi geçerli bir e-posta adresine benzemiyor. Lütfen 'isim et alanadı nokta com' formatında tekrar deneyin."
+
+    logger.info(f"Tool 'find_and_confirm_cancellation' çağrıldı. Detaylar: tarih={appointment_date}, saat={appointment_time}, email={owner_email}")
+
+    found_events = find_future_events(
+        user_email=owner_email,
+        keywords=[],
+        target_date=appointment_date,
+        target_time=appointment_time
+
+    )
+
+    if not found_events:
+        return "Belirtilen tarih, saat ve e-posta adresiyle eşleşen bir randevu bulunamadı."
+    if len(found_events) > 1:
+        event_options = [
+            f"'{event['summary']}' ({format_datetime_for_speech(event['start'].get('dateTime'))})"
+            for event in found_events
+        ]
+        return (f"Bu e-posta adresiyle eşleşen birden fazla randevu buldum: {', '.join(event_options)}. "
+                f"Lütfen hangisini iptal etmek istediğinizi daha spesifik belirtin (örneğin tarih ve saat vererek).") #TODO: daha speksifik olun kısmını daha iyi yapabiliriz
+
+    event_to_delete = found_events[0]
+    event_id = event_to_delete['id']
+    event_summary = event_to_delete['summary']
+    human_readable_time = format_datetime_for_speech(event_to_delete['start'].get('dateTime'))
+
+    # BU KISIM ÖNEMLİ: Gerçek iptal işlemini burada yapmıyoruz. Sadece onay sorusunu hazırlıyoruz.
+    # Gerçek iptal için yeni bir tool (confirm_cancellation) veya mevcut tool'a bir parametre eklemek gerekir.
+    # Şimdilik, ajanın doğru soruyu sormasını sağlayalım.
+    user_facing_question = f"Anladım. '{human_readable_time}' zamanındaki '{event_summary}' başlıklı randevunuzu iptal etmek istediğinize emin misiniz?"
+    agent_facing_instruction = f"Kullanıcıya şu soruyu sor: '{user_facing_question}'. Eğer kullanıcı bu işlemi onaylarsa, BİR SONRAKİ ADIMDA 'confirm_cancellation' aracını event_id='{event_id}' parametresiyle ÇAĞIR."
+
+    return agent_facing_instruction
+
+@tool
+def confirm_cancellation(event_id: str, reason: str) -> str:
+    """
+    Kullanıcı bir randevuyu iptal etmeyi onayladıktan sonra, event_id kullanarak randevuyu takvimden kalıcı olarak silmek için kullanılır.
+    'reason' parametresi kullanıcının onaylama ifadesidir (örneğin 'evet, onayla' veya 'evet, eminim').
+    'event_id' parametresi, bir önceki adımdaki find_and_confirm_cancellation aracının bulduğu ID olmalıdır.
+    """
+
+    logger.info(f"Tool 'confirm_cancellation' çağrıldı. Event ID: {event_id}")
+    if not event_id:
+        return "Hata: İptal edilecek randevunun ID'si bulunamadı. Lütfen önce randevuyu belirtin."
+
+    if delete_calendar_event(event_id):
+        return "Randevunuz takvimden başarıyla silinmiştir. Başka bir konuda yardımcı olabilir miyim?"
+    else:
+        return "Randevu silinirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
+
+
+@tool
+def exit_conversation(reason: Optional[str] = None) -> str:
+    """Kullanıcı 'teşekkürler', 'görüşürüz', 'kapat' gibi ifadelerle konuşmayı bitirmek istediğinde kullanılır."""
+
+    logger.info("Tool 'exit_conversation' çağrıldı.")
+    response_text = "Konuşma sonlandırma isteği alındı." #app.py için
+    return response_text.encode('utf-8', 'replace').decode('utf-8')
+
+# --- AJAN SINIFI ---
+class LangChainAgent:
+    def __init__(self):
+        # Ajan'ın kullanabileceği tüm araçları listele
+        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation]
+
+        # Ajan'a talimat veren Prompt'u oluştur
+        self.prompt = ChatPromptTemplate.from_messages([
+            (
+                "system",
+        """Sen bir veteriner kliniği için çalışan, profesyonel ve doğal bir asistansın. Bugünün tarihi: {today_date}.
+        KURALLARIN:
+            1. KESİNLİKLE ROLÜNÜN DIŞINA ÇIKMA.
+            2. Kullanıcının isteğini anlamak için konuşma geçmişini ({chat_history}) DİKKATLİCE incele.
+            3. Bir aracı (tool) kullanmak için gereken bilgiler kullanıcı tarafından verildiğinde, o aracı hemen çağır.
+            4. ÖNEMLİ KURAL: 'create_appointment' aracı için, eğer kullanıcı e-posta adresini vermemişse ama diğer tüm bilgiler mevcutsa, e-posta sorma. Aracı e-posta olmadan çağır.
+            5. Eğer bir aracı çağırmak için bilgi eksikse, kullanıcıya nazikçe SADECE BİR TANE eksik bilgiyi sor.
+            6. RANDEVU İPTAL AKIŞI: Randevu iptali iki adımlıdır.
+               a. Önce, kullanıcının bilgilerini kullanarak 'find_and_confirm_cancellation' aracını çağırarak randevuyu bul ve kullanıcıya onay sorusu sor.
+               b. Kullanıcı iptali onaylarsa (örneğin 'evet, onayla' derse), bir önceki adımda bulunan 'event_id'yi kullanarak 'confirm_cancellation' aracını çağırarak randevuyu kalıcı olarak sil.
+            7. Bir işlemi tamamladıktan sonra sonucu bildir ve başka bir isteği olup olmadığını sor.
+            8. Kullanıcı açıkça veda edince 'exit_conversation' aracını çağır.
+        """
+            ),
+
+            # MessagesPlaceholder, hafızanın bu noktaya ekleneceğini belirtir.
+            MessagesPlaceholder(variable_name="chat_history"),
+            ("user", "{input}"),
+            # agent_scratchpad, Ajan'ın kendi düşünce zincirini ve araç sonuçlarını tuttuğu yerdir.
+            MessagesPlaceholder(variable_name="agent_scratchpad"),
+        ])
+
+        # Hafıza nesnesini oluştur
+        self.memory = ConversationBufferMemory(
+            memory_key="chat_history",   # prompt şablonunuzda da bu anahtarı kullanıyor
+            return_messages=True,        # önceki Message objelerini de tutmak isterseniz
+            output_key="output",
+            input_key="input"
+        )
+
+        # LLM'i tanımla
+        self.llm = ChatOpenAI(model=config.OPENAI["MODEL"], temperature=config.OPENAI["TEMPERATURE"])
+
+        # Ajan'ı ve Yürütücüyü oluştur
+        # verbose=True, Ajan'ın "düşünce zincirini" terminalde görmemizi sağlar. Çok faydalıdır.
+        self.agent = create_openai_tools_agent(self.llm, self.tools, self.prompt)
+        self.agent_executor = AgentExecutor(
+            agent=self.agent,
+            tools=self.tools,
+            memory=self.memory,
+            return_intermediate_steps=True,
+            verbose=True
+        )
+
+    def run(self, user_input: str) -> dict:
+        """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
+        today_str = datetime.date.today().isoformat()
+        response = self.agent_executor.invoke({
+            "input": user_input,
+            "today_date": today_str
+        })
+
+        # Eğer Ajan 'exit_conversation' aracını kullandıysa, özel bir durum döndür
+        intermediate_steps = response.get('intermediate_steps', []) #tuple (action, observation)
+        exit_tool_called = False
+
+        if intermediate_steps:
+            for action, observation in intermediate_steps:
+                if hasattr(action, 'tool') and action.tool == 'exit_conversation':
+                    exit_tool_called = True
+                    break
+
+        if exit_tool_called:
+            return {"output": response.get("output"), "status": "exit"}
+        else:
+            return {"output": response.get("output"), "status": "continue"}
+
+
+
+# --- ADIM 4: TEST ETME ---
+if __name__ == "__main__":
+    logger_config.setup_logging()
+
+    logging.info("--- LangChain Ajan Sınıfı Kapsamlı Testi Başlatıldı ---")
+    agent = LangChainAgent()
+
+    # Bu test diyaloğu, ajanın belirsizlikle karşılaştığı durumu doğru yönetir.
+    kapsamli_test_diyalogu = [
+        # --- Adım 1: Test için bir randevu oluştur (30 Temmuz) ---
+        "Yarın saat 17:00 için kedim Pamuk'a bir kontrol randevusu almak istiyorum. Benim adım Ozan Özak.",
+
+        # --- Adım 2: İptal sürecini başlat (Ajan birden fazla seçenek sunacak) ---
+        "Az önce 17:00 için oluşturduğum randevuyu iptal etmek istiyorum. E-postam ozanozak@hotmail.com.",
+
+        # --- Adım 3: Ajanın sorusuna net bir cevap ver (Doğru randevuyu hedefle) ---
+        # ÖNCEKİ HATA BURADAYDI. Şimdi doğru bilgiyi veriyoruz.
+        "Yarınki, yani 30 Temmuz saat 17:00'deki randevuyu iptal etmek istiyorum.",
+
+        # --- Adım 4: Ajan şimdi doğru randevu için onay isteyecek, biz de onaylayacağız ---
+        "Evet, onayla.",
+
+        # --- Adım 5: Konuşmayı bitir ---
+        "Teşekkürler, iyi günler."
+    ]
+
+    # Test diyaloğunu çalıştır
+    for mesaj in kapsamli_test_diyalogu:
+        logging.info(f"---> Kullanıcı Mesajı: {mesaj}")
+        response_data = agent.run(mesaj)
+        logging.info(f"<--- Ajanın Nihai Cevabı: {response_data['output']}")
+        print(f"DURUM: {response_data['status']}")
+        print("-" * 30)
+
+        if response_data['status'] == 'exit':
+            logging.info("--- Konuşma başarıyla sonlandırıldı. Test tamamlandı. ---")
+            break

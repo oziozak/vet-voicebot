@@ -223,11 +223,39 @@ def exit_conversation(reason: Optional[str] = None) -> str:
     response_text = "Konuşma sonlandırma isteği alındı." #app.py için
     return response_text.encode('utf-8', 'replace').decode('utf-8')
 
+@tool
+async def list_appointments(owner_email: str) -> str:
+    """
+    Bir kullanıcının e-posta adresine göre gelecekteki tüm randevularını listelemek için kullanılır.
+    Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim') sorduğunda bu aracı kullan.
+    """
+
+    logger.info(f"Tool 'list_appointments' çağrıldı. E-posta: {owner_email}")
+
+    cleaned_email = is_valid_email(owner_email)
+    if not cleaned_email:
+        return f"'{owner_email}' ifadesi geçerli bir e-posta adresine benzemiyor. Lütfen geçerli bir e-posta adresi isteyin."
+
+    found_events = await find_future_events(owner_email)
+    if not found_events:
+        return f"{cleaned_email} adresine kayıtlı gelecek bir randevu bulunamadı."
+
+    appointment_list = []
+    for event in found_events:
+        summary = event.get('summary', 'İsimsiz Randevu')
+        start = event['start'].get('dateTime')
+        human_readable_time = format_datetime_for_speech(start)
+        appointment_list.append(f"- {summary}, {human_readable_time}")
+
+    response_text = f"Elbette, {cleaned_email} için bulunan randevular şunlar:\n" + "\n".join(appointment_list)
+    return response_text
+
+
 # --- AJAN SINIFI ---
 class LangChainAgent:
     def __init__(self):
         # Ajan'ın kullanabileceği tüm araçları listele
-        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation]
+        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation, list_appointments]
 
         # Ajan'a talimat veren Prompt'u oluştur
         self.prompt = ChatPromptTemplate.from_messages([
@@ -243,8 +271,10 @@ class LangChainAgent:
             6. RANDEVU İPTAL AKIŞI: Randevu iptali iki adımlıdır.
                a. Önce, kullanıcının bilgilerini kullanarak 'find_and_confirm_cancellation' aracını çağırarak randevuyu bul ve kullanıcıya onay sorusu sor.
                b. Kullanıcı iptali onaylarsa (örneğin 'evet, onayla' derse), bir önceki adımda bulunan 'event_id'yi kullanarak 'confirm_cancellation' aracını çağırarak randevuyu kalıcı olarak sil.
-            7. Bir işlemi tamamladıktan sonra sonucu bildir ve başka bir isteği olup olmadığını sor.
-            8. Kullanıcı açıkça veda edince 'exit_conversation' aracını çağır.
+            7. RANDEVU LİSTELEME: Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim var mı?' gibi) sorduğunda, e-posta adresini kullanarak 'list_appointments' aracını çağır.
+            8. Bir işlemi tamamladıktan sonra sonucu bildir ve başka bir isteği olup olmadığını sor.
+            9. Kullanıcı açıkça veda edince 'exit_conversation' aracını çağır.
+            
         """
             ),
 
@@ -308,10 +338,7 @@ async def main():
     logging.info("--- LangChain Ajan Sınıfı Testi Başlatıldı ---")
     agent = LangChainAgent()
     test_diyalogu = [
-        "Yarın saat 17:00 için kedim Pamuk'a bir kontrol randevusu almak istiyorum. Benim adım Ozan Özak.",
-        "Az önce 17:00 için oluşturduğum randevuyu iptal etmek istiyorum. E-postam ozanozak@hotmail.com.",
-        "Yarınki, yani 31 Temmuz saat 17:00'deki randevuyu iptal etmek istiyorum.",
-        "Evet, onayla.",
+        "Benim yaklaşan randevularım nelerdir? E-posta adresim ozanozak@hotmail.com."
         "Teşekkürler, iyi günler."
     ]
     for mesaj in test_diyalogu:

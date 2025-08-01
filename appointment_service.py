@@ -6,6 +6,7 @@ import openai
 import json
 
 from openai import AsyncOpenAI
+from typing_extensions import Optional
 
 import config
 import logging
@@ -284,9 +285,11 @@ async def delete_calendar_event(event_id: str) -> bool:
         logger.info(f"❌ Error deleting event: {e}")
         return False
 
-async def find_future_events(user_email: str, keywords: list, target_date: str = None, target_time: str = None) -> list:
+async def find_future_events(user_email: Optional[str] = None, keywords: list = None, target_date: str = None, target_time: str = None) -> list:
     """
-    Belirtilen kullanıcıya ait gelecekteki takvim etkinliklerini arar.
+    Gelecekteki takvim etkinliklerini arar.
+    Eğer user_email verilirse, sadece o kullanıcıya ait etkinlikleri filtreler.
+    Eğer user_email verilmezse, tüm gelecek etkinlikleri döndürür.
     Tarih veya saat verilirse, sonuçları bunlara göre daha da filtreler.
     """
 
@@ -305,34 +308,34 @@ async def find_future_events(user_email: str, keywords: list, target_date: str =
         )
 
         all_future_events = events_result.get('items', [])
+        logger.info(f"Takvimden toplam {len(all_future_events)} adet gelecek randevu çekildi.")
 
-        # 1. Sadece bu kullanıcıya ait olanları al
-        owner_tag = f"({user_email})"
-        user_events = [
-            event for event in all_future_events
-            if owner_tag in event.get('description', '')
-        ]
-
-        if not user_events:
-            return []
+        if user_email:
+            # 1. Sadece bu kullanıcıya ait olanları al
+            cleaned_email = is_valid_email(user_email)
+            owner_tag = f"({cleaned_email})"
+            all_future_events = [
+                event for event in all_future_events
+                if owner_tag in event.get('description', '')
+            ]
 
         # 2. Tarih verilmişse, tarihe göre filtrele
         if target_date:
-            user_events = [
-                event for event in user_events
+            all_future_events = [
+                event for event in all_future_events
                 if event['start'].get('dateTime', '').startswith(target_date)
             ]
 
         # 3. Saat verilmişse, saate göre filtrele
         if target_date and target_time:
             target_dt_str = f"{target_date}T{target_time}"
-            user_events = [
-                event for event in user_events
+            all_future_events = [
+                event for event in all_future_events
                 if event['start'].get('dateTime', '').startswith(target_dt_str)
             ]
 
-        logger.info(f"ℹ️ Kriterlere uyan {len(user_events)} adet randevu bulundu.")
-        return user_events
+        logger.info(f"ℹ️ Kriterlere uyan {len(all_future_events)} adet randevu bulundu.")
+        return all_future_events
 
     except Exception as e:
         logger.error(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")

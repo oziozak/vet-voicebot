@@ -1,6 +1,6 @@
 import logging
 from fastapi import FastAPI, Request, Depends, HTTPException, status
-from fastapi.responses import Response, HTMLResponse, RedirectResponse
+from fastapi.responses import Response, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi_users.authentication import AuthenticationBackend
 from fastapi.templating import Jinja2Templates
 from contextlib import asynccontextmanager
@@ -9,6 +9,7 @@ from twilio.twiml.voice_response import VoiceResponse, Gather
 # Kendi modüllerimiz
 from agent import LangChainAgent
 from schemas import UserRead, UserUpdate
+from appointment_service import find_future_events
 import logger_config
 from database import create_tables, User
 from auth import auth_backend, fastapi_users, google_oauth_client, SECRET
@@ -104,6 +105,16 @@ async def get_dashboard(request: Request, user: User = Depends(get_current_perso
    kullanıcıların erişebileceği bir sayfa.
    """
     return templates.TemplateResponse("dashboard.html", {"request": request, "user": user})
+
+# --- YÖNETİM PANELİ İÇİN YENİ API ENDPOINT'LERİ ---
+@app.get("/api/v1/appointments", response_class=JSONResponse)
+async def list_all_future_appointments(user : User = Depends(get_current_personel_user)):
+    """
+    Yönetim paneli için, sisteme kayıtlı TÜM gelecek randevuları listeler.
+    Sadece 'admin' veya 'personel' rolündeki kullanıcılar erişebilir.
+    """
+    all_events = await find_future_events()
+    return {"appointments": all_events}
 
 # --- MEVCUT SESLİ ASİSTAN ROTALARI ---
 @app.get("/", response_class=HTMLResponse)

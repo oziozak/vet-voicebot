@@ -340,3 +340,18 @@ async def find_future_events(user_email: Optional[str] = None, keywords: list = 
     except Exception as e:
         logger.error(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")
         return []
+
+async def get_event_details(event_id: str) -> Optional[dict]:
+    """Verilen event_id'ye sahip takvim etkinliğinin detaylarını getirir."""
+
+    try:
+        event = await asyncio.to_thread(
+            calendar_service.events().get(
+                calendarId=CALENDAR_ID,
+                eventId=event_id
+            ).execute
+        )
+        return event
+    except Exception as e:
+        logger.error(f"Event ID {event_id} ile etkinlik detayları alınamadı: {e}")
+        return None

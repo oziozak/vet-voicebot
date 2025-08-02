@@ -1,15 +1,15 @@
-import os
 import re
 import asyncio
 import datetime
 from dotenv import load_dotenv
+from typing import Optional
+from fuzzywuzzy import process
 # LangChain kütüphaneleri
 from langchain_openai import ChatOpenAI
 from langchain.agents import AgentExecutor, create_openai_tools_agent
 from langchain.tools import tool
 from langchain.memory import ConversationBufferMemory
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from typing import Optional
 
 
 import database
@@ -18,7 +18,7 @@ import logging
 import logger_config
 from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event, \
     get_event_details, update_calendar_event, check_availability
-from notifications import send_sms, client
+from notifications import send_sms
 from utils import format_datetime_for_speech, is_valid_email, initialize_zemberek  # <-- utils'dan import ekledik
 
 load_dotenv()
@@ -71,13 +71,21 @@ async def query_price(user_query: str) -> str:
         if not detected_animal:
             return "Fiyat bilgisi için hangi hayvan türü (kedi, köpek vb.) olduğunu anlayamadım."
 
-        all_services_from_db = database.get_all_service_names(db)
-        detected_service = next((svc for svc in all_services_from_db if svc.lower() in text), None)
-        if not detected_service:
-            detected_service = next((svc for lemma in lemmas for svc in all_services_from_db if lemma == svc.lower()), None)
+        all_services_from_db = await database.get_all_service_names(db)
 
-        if not detected_service:
-            return "Fiyatını sorduğunuz hizmeti (muayene, aşı vb.) anlayamadım."
+        # Kullanıcının sorgusundan hayvan adını ve alakasız kelimeleri temizleyelim
+        clean_query = text.replace(detected_animal, "").strip()
+
+        # fuzzywuzzy ile en olası hizmeti bulalım (benzerlik skoru > 75)
+        # process.extractOne, en iyi eşleşmeyi ve skorunu döndürür.
+        best_match = process.extractOne(clean_query, all_services_from_db, score_cutoff=75)
+
+        if not best_match:
+            return "Fiyatını sorduğunuz hizmeti (muayene, aşı vb.) anlayamadım veya sistemde kayıtlı değil."
+
+        detected_service = best_match[0]  # Eşleşen hizmetin adı
+        match_score = best_match[1]  # Benzerlik skoru (0-100)
+        logger.info(f"Fuzzy matching sonucu: '{detected_service}' bulundu (Skor: {match_score})")
 
         animal_column = config.NLP["ANIMAL_COLUMN_MAP"].get(detected_animal)
         price = await database.get_service_price(db, detected_service, animal_column)
@@ -416,7 +424,17 @@ async def main():
 
     # Test senaryomuzu buraya ekliyoruz
     test_diyalogu = [
-         "Merhaba, yarın saat 11:00'deki 'Pamuk' için olan kontrol randevumu yarından sonraki gün saat 16:00'ya almak istiyorum. E-postam ozanozak23@gmail.com."
+         # Senaryo 1: Başarılı sorgu
+        "Kediler için muayene ücreti ne kadar?",
+
+        # Senaryo 2: Farklı bir hayvan ve hizmet
+        "Köpek kısırlaştırma ücretini öğrenebilir miyim?",
+
+        # Senaryo 3: Hayvan türü belirtilmemiş
+        "Aşı ücreti ne kadar?",
+
+        # Senaryo 4: Veritabanında olmayan bir hizmet
+        "Köpekler için tırnak kesimi ne kadar?"
     ]
 
     for mesaj in test_diyalogu:

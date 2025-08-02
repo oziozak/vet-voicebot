@@ -29,9 +29,10 @@ fastapi-users==14.0.1
 fastapi-users-db-sqlalchemy==7.0.0
 frozenlist==1.7.0
 google-api-core==2.24.2
-google-api-python-client==2.169.0
+google-api-python-client==2.177.0
 google-auth==2.40.1
 google-auth-httplib2==0.2.0
+google-auth-oauthlib==1.2.2
 google-cloud-texttospeech==2.27.0
 googleapis-common-protos==1.70.0
 greenlet==3.2.3
@@ -60,6 +61,7 @@ MarkupSafe==3.0.2
 mdurl==0.1.2
 multidict==6.6.3
 numpy==2.2.5
+oauthlib==3.3.1
 openai==1.97.1
 orjson==3.11.0
 packaging==25.0
@@ -86,7 +88,8 @@ python-multipart==0.0.20
 pytz==2025.2
 PyYAML==6.0.2
 regex==2024.11.6
-requests==2.32.3
+requests==2.32.4
+requests-oauthlib==2.0.0
 requests-toolbelt==1.0.0
 rich==14.1.0
 rich-toolkit==0.14.8

@@ -16,7 +16,8 @@ import database
 import config
 import logging
 import logger_config
-from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event, get_event_details
+from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event, \
+    get_event_details, update_calendar_event, check_availability
 from notifications import send_sms, client
 from utils import format_datetime_for_speech, is_valid_email, initialize_zemberek  # <-- utils'dan import ekledik
 
@@ -278,12 +279,58 @@ async def list_appointments(owner_email: str) -> str:
     response_text = f"Elbette, {cleaned_email} için bulunan randevular şunlar:\n" + "\n".join(appointment_list)
     return response_text
 
+@tool
+async def modify_appointment(owner_email: str, current_date: str, current_time: str, new_date: str, new_time: str) -> str:
+    """
+    Bir kullanıcının mevcut bir randevusunu farklı bir tarih ve saate taşımak için kullanılır.
+    Kullanıcı 'randevumu ... tarihinden ... tarihine al' gibi bir ifade kullandığında bu aracı çağır.
+    Bu araç beş parametre alır: sahibin e-postası, mevcut randevunun tarihi ve saati, yeni istenen tarih ve saat.
+    """
+
+    logger.info(f"Tool 'modify_appointment' çağrıldı: {owner_email} için {current_date} {current_time} -> {new_date} {new_time}")
+
+    # 1. Adım: Değiştirilecek olan mevcut randevuyu bul.
+    events_to_modify = await find_future_events(user_email=owner_email, target_date=current_date, target_time=current_time)
+    if not events_to_modify:
+        return f"Belirttiğiniz eski tarih ve saatte ({current_date} {current_time}) size ait bir randevu bulunamadı."
+    if len(events_to_modify) > 1:
+        return "Belirttiğiniz kriterlere uyan birden fazla randevu bulundu. Lütfen daha spesifik bilgi verin."
+
+    event_to_modify = events_to_modify[0]
+    event_id = event_to_modify.get('id')
+    event_summary = event_to_modify.get('summary', 'Randevu')
+
+    old_start_dt = datetime.datetime.fromisoformat(event_to_modify['start']['dateTime'])
+    old_end_dt = datetime.datetime.fromisoformat(event_to_modify['end']['dateTime'])
+
+    # 2. Adım: Yeni zaman için müsaitlik kontrolü yap.
+    duration = old_end_dt - old_start_dt
+    new_start_dt = datetime.datetime.fromisoformat(f"{new_date}T{new_time}")
+    new_end_dt = new_start_dt + duration
+
+    if not await check_availability(new_start_dt, new_end_dt):
+        return f"Üzgünüm, istediğiniz yeni zaman ({new_date} {new_time}) dolu. Lütfen başka bir zaman deneyin."
+
+    # 3. Adım: Randevuyu yeni zamana güncelle.
+    updated_event = await update_calendar_event(event_id, new_start_dt, new_end_dt)
+    if updated_event:
+        # 4. Adım: Kullanıcıya SMS ile bildirim gönder.
+        async with database.SessionLocal() as db:
+            user = await database.find_user_by_email_for_sms(db, owner_email)
+            if user and user.phone_number:
+                old_time_human = format_datetime_for_speech(f"{current_date}T{current_time}")
+                new_time_human = format_datetime_for_speech(f"{new_date}T{new_time}")
+                sms_body = f"Merhaba {user.full_name}, Veti Kliniği'ndeki '{event_summary}' randevunuz, talebiniz üzerine {old_time_human} tarihinden {new_time_human} tarihine güncellenmiştir."
+                await send_sms(to_number=user.phone_number, body=sms_body)
+        return f"Harika! Randevunuz başarıyla {new_date} tarihi, saat {new_time} olarak güncellendi."
+    else:
+        return "Randevu güncellenirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
 
 # --- AJAN SINIFI ---
 class LangChainAgent:
     def __init__(self):
         # Ajan'ın kullanabileceği tüm araçları listele
-        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation, list_appointments]
+        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation, list_appointments, modify_appointment]
 
         # Ajan'a talimat veren Prompt'u oluştur
         self.prompt = ChatPromptTemplate.from_messages([
@@ -300,8 +347,9 @@ class LangChainAgent:
                a. Önce, kullanıcının bilgilerini kullanarak 'find_and_confirm_cancellation' aracını çağırarak randevuyu bul ve kullanıcıya onay sorusu sor.
                b. Kullanıcı iptali onaylarsa (örneğin 'evet, onayla' derse), bir önceki adımda bulunan 'event_id'yi kullanarak 'confirm_cancellation' aracını çağırarak randevuyu kalıcı olarak sil.
             7. RANDEVU LİSTELEME: Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim var mı?' gibi) sorduğunda, e-posta adresini kullanarak 'list_appointments' aracını çağır.
-            8. Bir işlemi tamamladıktan sonra sonucu bildir ve başka bir isteği olup olmadığını sor.
-            9. Kullanıcı açıkça veda edince 'exit_conversation' aracını çağır.
+            8. RANDEVU DEĞİŞTİRME: Kullanıcı mevcut bir randevusunu başka bir zamana taşımak veya değiştirmek istediğinde ('randevumu yarına al', 'saat 2'deki randevumu 4'e kaydır' gibi), 'modify_appointment' aracını kullan. Bu araç için hem eski hem de yeni zaman bilgilerini kullanıcıdan aldığından emin ol.
+            9. Bir işlemi tamamladıktan sonra sonucu bildir ve başka bir isteği olup olmadığını sor.
+            10. Kullanıcı açıkça veda edince 'exit_conversation' aracını çağır.
             
         """
             ),
@@ -316,7 +364,7 @@ class LangChainAgent:
         # Hafıza nesnesini oluştur
         self.memory = ConversationBufferMemory(
             memory_key="chat_history",   # prompt şablonunuzda da bu anahtarı kullanıyor
-            return_messages=True,        # önceki Message objelerini de tutmak isterseniz
+            return_messages=True,        # önceki Message objelerini de tutarız
             output_key="output",
             input_key="input"
         )
@@ -368,10 +416,7 @@ async def main():
 
     # Test senaryomuzu buraya ekliyoruz
     test_diyalogu = [
-        "ozanozak23@gmail.com mail adresimle kayıtlı olan yarınki kontrol randevumu iptal etmek istiyorum.",
-
-        # 2. Mesaj: Agent'ın sorusuna cevap olarak iptali onayla
-        "Evet, eminim, lütfen iptal et."
+         "Merhaba, yarın saat 11:00'deki 'Pamuk' için olan kontrol randevumu yarından sonraki gün saat 16:00'ya almak istiyorum. E-postam ozanozak23@gmail.com."
     ]
 
     for mesaj in test_diyalogu:

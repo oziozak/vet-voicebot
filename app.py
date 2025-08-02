@@ -142,16 +142,18 @@ async def voice_webhook():
     """Arama geldiğinde TwiML ile cevap vererek konuşmayı başlatır."""
     response = VoiceResponse()
 
-    response.say("Merhaba, ben Veti. Size nasıl yardımcı olabilirim?", language="tr-TR")
-
     # Twilio'ya konuşmayı dinlemesini, bitince metne çevirip /handle-speech adresine yollamasını söyle
-    response.gather(
+    gather = response.gather(
         input='speech',
         action='/handle-speech',
         method='POST',
         speech_timeout='auto',
-        language='tr-TR'
+        language='tr-TR',
+        barge_in=True,
     )
+
+    gather.say("Merhaba, ben Veti. Size nasıl yardımcı olabilirim?", language="tr-TR")
+    response.append(gather)
 
     return Response(content=str(response), media_type="application/xml")
 
@@ -174,19 +176,30 @@ async def handle_speech(request: Request):
 
         logging.info(f"<- Ajanın Cevabı: '{agent_text_response}'")
 
+        gather = Gather(
+            input='speech',
+            action='/handle-speech',
+            method='POST',
+            speech_timeout='auto',
+            language='tr-TR',
+            bargeIn=True
+        )
         # Ajanın cevabını kullanıcıya sesli olarak oku
-        response.say(agent_text_response, language="tr-TR")
+        gather.say(agent_text_response, language="tr-TR")
+        response.append(gather)
     else:
         # Twilio bir şey duyamadıysa
-        response.say("Üzgünüm, sizi anlayamadım. Lütfen tekrar dener misiniz?", language="tr-TR")
-
-    # Konuşma döngüsünü devam ettirmek için tekrar dinlemeye başla
-    response.gather(
-        input='speech',
-        action='/handle-speech',
-        method='POST',
-        speech_timeout='auto',
-        language='tr-TR'
-    )
+        # Konuşma döngüsünü devam ettirmek için tekrar dinlemeye başla
+        gather = response.gather(
+            input='speech',
+            action='/handle-speech',
+            method='POST',
+            speech_timeout='auto',
+            language='tr-TR',
+            barge_in=True,
+        )
+        gather.say("Üzgünüm, sizi anlayamadım. Lütfen tekrar dener misiniz?", language="tr-TR")
+        response.append(gather)
 
     return Response(content=str(response), media_type="application/xml")
+

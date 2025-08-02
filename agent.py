@@ -1,4 +1,5 @@
 import os
+import re
 import asyncio
 import datetime
 from dotenv import load_dotenv
@@ -15,8 +16,8 @@ import database
 import config
 import logging
 import logger_config
-from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event
-from database import SessionLocal
+from appointment_service import handle_appointment_request, find_future_events, delete_calendar_event, get_event_details
+from notifications import send_sms, client
 from utils import format_datetime_for_speech, is_valid_email, initialize_zemberek  # <-- utils'dan import ekledik
 
 load_dotenv()
@@ -140,6 +141,15 @@ async def create_appointment(appointment_date: str, appointment_time: str,
         # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
         status = result.get("status")
         if status == "success":
+            if user.phone_number:
+                appointment_date = result['details']['appointment_date']
+                appointment_time = result['details']['appointment_time']
+                start_time_str = f"{appointment_date}T{appointment_time}"
+
+                human_readable_time = format_datetime_for_speech(start_time_str)
+                sms_body = f"Merhaba {user.full_name}, Veti Kliniği'ne {pet_name} için {human_readable_time} tarihli randevunuz başarıyla oluşturulmuştur."
+                await send_sms(to_number=user.phone_number, body=sms_body)
+
             response_text = f"Randevu başarıyla oluşturuldu. Onay e-postası {result['details'].get('owner_email')} adresine gönderildi."
             return response_text.encode('utf-8', 'replace').decode('utf-8')
 
@@ -209,7 +219,25 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
     if not event_id:
         return "Hata: İptal edilecek randevunun ID'si bulunamadı. Lütfen önce randevuyu belirtin."
 
+    event = await get_event_details(event_id)
+    if not event:
+        return "İptal edilecek randevu takvimde bulunamadı."
+
+    description = event.get('description', '')
+    event_summary = event.get('summary', 'Randevu')
+    human_time = format_datetime_for_speech(event['start'].get('dateTime'))
+
+    # 2. Açıklamadan e-postayı Regex ile çek
+    email_match = re.search(r'\((\S+@\S+)\)', description)
+    owner_email = email_match.group(1) if email_match else None
+
     if await delete_calendar_event(event_id):
+        if owner_email:
+            async with database.SessionLocal() as db:
+                user = await database.find_user_by_email_for_sms(db, owner_email)
+                if user and user.phone_number:
+                    sms_body = f"Merhaba {user.full_name}, Veti Kliniği'ndeki {human_time} tarihli '{event_summary}' randevunuz talebiniz üzerine iptal edilmiştir."
+                    await send_sms(to_number=user.phone_number, body=sms_body)
         return "Randevunuz takvimden başarıyla silinmiştir. Başka bir konuda yardımcı olabilir miyim?"
     else:
         return "Randevu silinirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
@@ -337,13 +365,18 @@ async def main():
     logger_config.setup_logging()
     logging.info("--- LangChain Ajan Sınıfı Testi Başlatıldı ---")
     agent = LangChainAgent()
+
+    # Test senaryomuzu buraya ekliyoruz
     test_diyalogu = [
-        "Benim yaklaşan randevularım nelerdir? E-posta adresim ozanozak@hotmail.com."
-        "Teşekkürler, iyi günler."
+        "ozanozak23@gmail.com mail adresimle kayıtlı olan yarınki kontrol randevumu iptal etmek istiyorum.",
+
+        # 2. Mesaj: Agent'ın sorusuna cevap olarak iptali onayla
+        "Evet, eminim, lütfen iptal et."
     ]
+
     for mesaj in test_diyalogu:
         logging.info(f"---> Kullanıcı Mesajı: {mesaj}")
-        response_data = await agent.run(mesaj) # <-- await ile çağrılmalı
+        response_data = await agent.run(mesaj)
         logging.info(f"<--- Ajanın Nihai Cevabı: {response_data['output']}")
         print(f"DURUM: {response_data['status']}")
         print("-" * 30)

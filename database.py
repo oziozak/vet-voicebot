@@ -79,7 +79,7 @@ async def get_service_price(db: AsyncSession, service_name: str, animal_column: 
     """
     Verilen hizmet adı ve hayvan türü sütunu için veritabanından fiyatı sorgular.
     """
-    result = await db.execute(select(Service).filter(Service.service_name.ilike(f'%{service_name}%')))
+    result = await db.execute(select(Service).filter(Service.service_name == service_name))
     service = result.scalar_one_or_none()
     if service:
         return getattr(service, animal_column, None)

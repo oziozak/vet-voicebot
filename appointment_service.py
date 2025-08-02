@@ -355,3 +355,31 @@ async def get_event_details(event_id: str) -> Optional[dict]:
     except Exception as e:
         logger.error(f"Event ID {event_id} ile etkinlik detayları alınamadı: {e}")
         return None
+
+async def update_calendar_event(event_id: str, new_start_time: datetime.datetime, new_end_time: datetime.datetime) -> dict:
+    """
+    Mevcut bir takvim etkinliğinin başlangıç ve bitiş zamanını günceller.
+    """
+
+    # Sadece değiştirilecek alanları içeren bir 'body' oluşturuyoruz.
+
+    try:
+        new_event_body = {
+            'start': {'dateTime': new_start_time.isoformat(), 'timeZone': config.CALENDAR["TIMEZONE"]},
+            'end': {'dateTime': new_end_time.isoformat(), 'timeZone': config.CALENDAR["TIMEZONE"]},
+        }
+
+        updated_event = await asyncio.to_thread(
+            calendar_service.events().patch(
+                calendarId=CALENDAR_ID,
+                eventId=event_id,
+                body=new_event_body
+            ).execute
+        )
+
+        logger.info(f"✅ Etkinlik başarıyla güncellendi: {updated_event.get('htmlLink')}")
+        return updated_event
+
+    except Exception as e:
+        logger.error(f"❌ Etkinlik güncellenirken hata oluştu: {e}")
+        return None

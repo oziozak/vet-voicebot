@@ -165,6 +165,11 @@ async def find_users_by_pet_name (db:AsyncSession, pet_name: str) -> Optional[Us
         )
         return result.scalars().all()
 
+async def find_user_by_email_for_sms(db: AsyncSession, email: str) -> Optional[User]:
+    """Verilen e-postaya sahip bir kullanıcıyı SMS göndermek için arar."""
+    result = await db.execute(select(User).filter(User.email == email))
+    return result.scalar_one_or_none()
+
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.
 if __name__ == "__main__":

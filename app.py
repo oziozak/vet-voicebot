@@ -49,14 +49,6 @@ async def lifespan(app: FastAPI):
     logger.info("Uygulama başlangıç süreci (lifespan) başlıyor...")
     await create_tables()
     logger.info("Veritabanı tabloları kontrol edildi/oluşturuldu.")
-    # --- YENİ EKLENEN DEBUG KODU ---
-    print("--- KAYITLI API ROTALARI ---")
-    for route in app.routes:
-        if hasattr(route, "path"):
-            print(f"Path: {route.path}, Name: {route.name}")
-    print("--------------------------")
-    # --- DEBUG KODUNUN SONU ---
-
     yield
     logger.info("Uygulama kapanış süreci (lifespan) tamamlandı.")
 

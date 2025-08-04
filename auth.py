@@ -13,6 +13,7 @@ from fastapi_users.authentication import (
     CookieTransport,
     JWTStrategy,
 )
+
 from fastapi_users.db import SQLAlchemyUserDatabase
 from httpx_oauth.clients.google import GoogleOAuth2
 from database import User, get_user_db, OAuthAccount

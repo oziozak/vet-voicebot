@@ -1,5 +1,5 @@
 # migrate.py (TAMAMEN ASENKRON HALİ)
-
+import pathlib
 import pandas as pd
 import logging
 import asyncio
@@ -31,6 +31,7 @@ async def run_migration():
     async with SessionLocal() as db:
         try:
             print("\nCSV dosyasından hizmet verileri okunuyor...")
+
             CSV_PATH = "/Users/ozanozak/Downloads/muayene.csv"  # Bu yolun doğru olduğundan emin olun
             df = pd.read_csv(CSV_PATH)
             df.columns = [c.strip().lower().replace(' ', '_') for c in df.columns]

@@ -1,8 +1,9 @@
 import os
 from dotenv import load_dotenv
 from fastapi import Depends
+import sqlalchemy as sa
 from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select
-from sqlalchemy.orm import sessionmaker, relationship, declarative_base
+from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Mapped, mapped_column
 from typing import List, Optional
 import logging
 import asyncio
@@ -33,6 +34,20 @@ class OAuthAccount(SQLAlchemyBaseOAuthAccountTableUUID, Base):
     user = relationship("User", back_populates="oauth_accounts") # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
 
 class User(SQLAlchemyBaseUserTableUUID, Base):
+    email: Mapped[str] = mapped_column(
+        sa.String(length=320), unique=True, index=True, nullable=False
+    )
+    hashed_password: Mapped[str] = mapped_column(
+        sa.String(length=1024), nullable=True  # <-- DEĞİŞİKLİK BURADA: nullable=True yaptık
+    )
+    is_active: Mapped[bool] = mapped_column(sa.Boolean, default=True, nullable=False)
+    is_superuser: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, nullable=False
+    )
+    is_verified: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, nullable=False
+    )
+
     # fastapi-users'ın getirdiği standart alanlar:
     # id, email, hashed_password, is_active, is_superuser, is_verified
     # Bizim eklemek istediğimiz ek alanlar

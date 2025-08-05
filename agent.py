@@ -273,7 +273,7 @@ async def list_appointments(owner_email: str) -> str:
     if not cleaned_email:
         return f"'{owner_email}' ifadesi geçerli bir e-posta adresine benzemiyor. Lütfen geçerli bir e-posta adresi isteyin."
 
-    found_events = await find_future_events(owner_email)
+    found_events = await find_future_events(user_email=owner_email)
     if not found_events:
         return f"{cleaned_email} adresine kayıtlı gelecek bir randevu bulunamadı."
 

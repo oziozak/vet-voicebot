@@ -13,6 +13,7 @@ from appointment_service import find_future_events
 import logger_config
 from database import create_tables, User
 from auth import auth_backend, fastapi_users, google_oauth_client, SECRET
+from scheduler import initialize_scheduler
 
 logger_config.setup_logging()
 logger = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ async def lifespan(app: FastAPI):
     logger.info("Uygulama başlangıç süreci (lifespan) başlıyor...")
     await create_tables()
     logger.info("Veritabanı tabloları kontrol edildi/oluşturuldu.")
+    initialize_scheduler()
     yield
     logger.info("Uygulama kapanış süreci (lifespan) tamamlandı.")
 

@@ -1,18 +1,20 @@
 import logging
-import re
+from urllib import request
+
 from fastapi import FastAPI, Request, Depends, HTTPException, status
 from fastapi.responses import Response, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi_users.authentication import AuthenticationBackend
 from fastapi.templating import Jinja2Templates
 from contextlib import asynccontextmanager
 from twilio.twiml.voice_response import VoiceResponse, Gather
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Kendi modüllerimiz
 from agent import LangChainAgent
 from schemas import UserRead, UserUpdate
 from appointment_service import find_future_events
 import logger_config
-from database import create_tables, User
+from database import create_tables, User, get_async_session, find_user_by_phone
 from auth import auth_backend, fastapi_users, google_oauth_client, SECRET
 from scheduler import initialize_scheduler
 
@@ -133,10 +135,27 @@ def read_root():
 
 
 @app.post("/voice")
-async def voice_webhook():
-    """Arama geldiğinde TwiML ile cevap vererek konuşmayı başlatır."""
-    response = VoiceResponse()
+async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_session)):
+    """
+    Arama geldiğinde arayan numarayı kontrol eder, kullanıcıyı tanırsa
+    kişiselleştirilmiş bir anonsla konuşmayı başlatır.
+    """
+    form_data = await request.form()
+    caller_phone_number = form_data.get('From')  # Twilio'dan gelen arayan numara
+    logger.info(f"Gelen arama: {caller_phone_number}")
 
+    greeting_message = "Merhaba, ben Veti. Size nasıl yardımcı olabilirim?"
+    user = None
+
+    if caller_phone_number:
+        user = await find_user_by_phone(db, caller_phone_number)
+
+    if user and caller_phone_number:
+        greeting_message = f"Merhaba {user.full_name}, Veti Kliniği'ne tekrar hoş geldiniz! Size nasıl yardımcı olabilirim?"
+        logger.info(f"Kayıtlı kullanıcı '{user.full_name}' tanındı.")
+
+
+    response = VoiceResponse()
     # Twilio'ya konuşmayı dinlemesini, bitince metne çevirip /handle-speech adresine yollamasını söyle
     gather = response.gather(
         input='speech',
@@ -147,7 +166,7 @@ async def voice_webhook():
         barge_in=True,
     )
 
-    gather.say("Merhaba, ben Veti. Size nasıl yardımcı olabilirim?", language="tr-TR")
+    gather.say(greeting_message, language="tr-TR")
     response.append(gather)
 
     return Response(content=str(response), media_type="application/xml")

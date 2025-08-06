@@ -185,6 +185,14 @@ async def find_user_by_email_for_sms(db: AsyncSession, email: str) -> Optional[U
     result = await db.execute(select(User).filter(User.email == email))
     return result.scalar_one_or_none()
 
+async def find_user_by_phone(db: AsyncSession, phone_number: str) -> Optional[User]:
+    """
+    Verilen telefon numarasına sahip bir kullanıcıyı veritabanında arar.
+    Not: Telefon numaraları uluslararası formatta (+90532...) saklanmalıdır.
+    """
+    result = await db.execute(select(User).where(User.phone_number == phone_number))
+    return result.scalar_one_or_none()
+
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.
 if __name__ == "__main__":

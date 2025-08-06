@@ -1,4 +1,5 @@
 import logging
+import re
 from fastapi import FastAPI, Request, Depends, HTTPException, status
 from fastapi.responses import Response, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi_users.authentication import AuthenticationBackend
@@ -158,7 +159,6 @@ async def handle_speech(request: Request):
 
     form_data = await request.form()
     user_text = form_data.get('SpeechResult', '')
-
     logging.info(f"-> Twilio Transkripti: '{user_text}'")
 
     response = VoiceResponse()
@@ -167,33 +167,32 @@ async def handle_speech(request: Request):
         # Metni LangChain ajanına gönder
         agent_response_data = await agent.run(user_text)
         agent_text_response = agent_response_data.get('output', 'Üzgünüm, bir sorun oluştu.')
-
+        status = agent_response_data.get('status')
         logging.info(f"<- Ajanın Cevabı: '{agent_text_response}'")
+        #parts = re.split(r"(\d[\d.,]*)", agent_text_response)
 
-        gather = Gather(
-            input='speech',
-            action='/handle-speech',
-            method='POST',
-            speech_timeout='auto',
-            language='tr-TR',
-            bargeIn=True
-        )
-        # Ajanın cevabını kullanıcıya sesli olarak oku
-        gather.say(agent_text_response, language="tr-TR")
-        response.append(gather)
+        # Ajanın cevabını sesli olarak oku
+        response.say(agent_text_response, language="tr-TR")
+
+        if status == 'exit':
+            response.hangup()
+            return Response(content=str(response), media_type="application/xml")
     else:
-        # Twilio bir şey duyamadıysa
-        # Konuşma döngüsünü devam ettirmek için tekrar dinlemeye başla
-        gather = response.gather(
-            input='speech',
-            action='/handle-speech',
-            method='POST',
-            speech_timeout='auto',
-            language='tr-TR',
-            barge_in=True,
-        )
-        gather.say("Üzgünüm, sizi anlayamadım. Lütfen tekrar dener misiniz?", language="tr-TR")
-        response.append(gather)
+        agent_text_response = "Üzgünüm, sizi anlayamadım. Lütfen tekrar dener misiniz?"
+        logging.info("<- Sessizlik tespit edildi, fallback mesajı gönderiliyor.")
+        response.say(agent_text_response, language="tr-TR")
+
+    gather = Gather(
+        input='speech',
+        action='/handle-speech',
+        method='POST',
+        speech_timeout='auto',
+        language='tr-TR',
+        barge_in=True
+    )
+    response.append(gather)
 
     return Response(content=str(response), media_type="application/xml")
+
+
 

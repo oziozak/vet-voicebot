@@ -91,7 +91,12 @@ async def query_price(user_query: str) -> str:
         price = await database.get_service_price(db, detected_service, animal_column)
 
         if price:
-            response_text = f"'{detected_service}' hizmetinin {detected_animal} için ücreti: {price}."
+            # "1.200TL" -> "1200 TL"
+            price_for_tts = price.replace('.', '').replace(',', '')
+            if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
+                price_for_tts = price_for_tts.upper().replace("TL", " Türk Lirası").strip()
+
+            response_text = f"'{detected_service}' hizmetinin {detected_animal} için ücreti: {price_for_tts} Türk Lirasıdır."
             # Metni göndermeden önce bozuk karakterlerden arındır
             return response_text.encode('utf-8', 'replace').decode('utf-8') #error veriyor bazen onu düzeltiyor
         else:

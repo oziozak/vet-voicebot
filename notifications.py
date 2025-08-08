@@ -1,14 +1,14 @@
-import os
 import asyncio
 from twilio.rest import Client
 import logging
-
+from settings import settings
+from twilio.base.exceptions import TwilioRestException
 logger = logging.getLogger(__name__)
 
 try:
-    TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
-    TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
-    TWILIO_PHONE_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
+    TWILIO_ACCOUNT_SID = settings.TWILIO_ACCOUNT_SID
+    TWILIO_AUTH_TOKEN = settings.TWILIO_AUTH_TOKEN
+    TWILIO_PHONE_NUMBER = settings.TWILIO_PHONE_NUMBER
 
     if not all([TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER]):
         logger.warning("Twilio ortam değişkenleri tam olarak ayarlanmamış. SMS gönderilemeyebilir.")
@@ -21,7 +21,7 @@ except Exception as e:
     logger.error(f"❌ Twilio istemcisi başlatılırken hata oluştu: {e}")
     client = None
 
-async def send_sms(to_number: str, body: str):
+async def send_sms(to_number: str, body: str) -> bool:
     """
     Belirtilen numaraya SMS gönderir.
     Twilio kütüphanesi senkron olduğu için, asenkron uygulamayı bloklamamak
@@ -29,12 +29,12 @@ async def send_sms(to_number: str, body: str):
     """
 
     if not client:
-        logging.error("Twilio istemcisi mevcut değil. SMS gönderimi atlanıyor.")
-        return
+        logger.error("Twilio istemcisi mevcut değil. SMS gönderimi atlanıyor.")
+        return False
 
     if not to_number:
-        logging.warning("SMS gönderilecek telefon numarası bulunamadı. Gönderim atlanıyor.")
-        return
+        logger.warning("SMS gönderilecek telefon numarası bulunamadı. Gönderim atlanıyor.")
+        return False
 
     try:
         logging.info(f"SMS gönderiliyor: Kime={to_number}, Mesaj='{body[:30]}...'")
@@ -45,9 +45,13 @@ async def send_sms(to_number: str, body: str):
                 from_=TWILIO_PHONE_NUMBER,
                 to=to_number
         )
-
         logger.info(f"✅ SMS başarıyla gönderildi. SID: {message.sid}")
+        return True
 
+    except TwilioRestException as e:
+        logger.error(f"❌ Twilio hatası ({e.code}): {e.msg}")
+        return False
     except Exception as e:
-        logger.error(f"❌ SMS gönderimi sırasında hata oluştu: {e}")
+        logger.error(f"❌ Beklenmeyen SMS hatası: {e}", exc_info=True)
+        return False
 

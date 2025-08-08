@@ -1,4 +1,4 @@
-import os
+from settings import settings
 from dotenv import load_dotenv
 import uuid
 from typing import Optional, AsyncGenerator, Dict, Any
@@ -20,21 +20,13 @@ from database import User, get_user_db, OAuthAccount
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
-
-load_dotenv()
-SECRET = os.getenv("SECRET")
-if not SECRET:
-    raise ValueError("SECRET ortam değişkeni ayarlanmamış!")
-GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
-GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
-
 logger_config.setup_logging()
 logger = logging.getLogger(__name__)
 
 
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
-    reset_password_token_secret = SECRET
-    verification_token_secret = SECRET
+    reset_password_token_secret = settings.SECRET
+    verification_token_secret = settings.SECRET
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered.")
@@ -127,7 +119,7 @@ cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
 
 
 def get_jwt_strategy() -> JWTStrategy:
-    return JWTStrategy(secret=SECRET, lifetime_seconds=3600)
+    return JWTStrategy(secret=settings.SECRET, lifetime_seconds=3600)
 
 
 auth_backend = AuthenticationBackend(
@@ -141,4 +133,4 @@ fastapi_users = FastAPIUsers[User, uuid.UUID](
     [auth_backend],
 )
 
-google_oauth_client = GoogleOAuth2(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET)
+google_oauth_client = GoogleOAuth2(settings.GOOGLE_CLIENT_ID, settings.GOOGLE_CLIENT_SECRET)

@@ -6,9 +6,8 @@ import pytz
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy.future import select
-
-import config
-from database import SessionLocal, User
+from settings import settings
+from database import get_async_session, User
 from appointment_service import find_future_events
 from notifications import send_sms
 from utils import format_datetime_for_speech
@@ -25,7 +24,7 @@ async def check_and_send_reminders():
     try:
 
         # 1. Zaman aralığını belirle: "şimdiden önümüzdeki 24 saate kadar"
-        tz = pytz.timezone(config.CALENDAR["TIMEZONE"])
+        tz = pytz.timezone(settings.CALENDAR_TIMEZONE)
         today = datetime.now(tz).date()
         tomorrow = today + timedelta(days=1)
 
@@ -46,7 +45,7 @@ async def check_and_send_reminders():
         logger.info(f"ℹ️ {len(upcoming_events)} adet yaklaşan randevu bulundu. SMS gönderimi başlıyor...")
 
         # 4. Veritabanı oturumu aç ve randevuları döngüye al
-        async with SessionLocal() as db:
+        async with get_async_session() as db:
             for event in upcoming_events:
                 logger.info(f"İŞLENEN AÇIKLAMA: >>>{event.get('description', '')}<<<")
                 description = event.get('description', '')
@@ -76,7 +75,7 @@ def initialize_scheduler():
     """
     Zamanlayıcıyı (Scheduler) başlatır ve periyodik görevi ayarlar.
     """
-    scheduler = AsyncIOScheduler(timezone=config.CALENDAR["TIMEZONE"])
+    scheduler = AsyncIOScheduler(timezone=settings.CALENDAR_TIMEZONE)
     # Görevi her saat başı çalışacak şekilde ayarla
     scheduler.add_job(check_and_send_reminders, 'cron', hour=7, minute=0, id="reminder_job")
     #scheduler.add_job(check_and_send_reminders, 'interval', minutes=1, id="reminder_job") # <=== test için lazım

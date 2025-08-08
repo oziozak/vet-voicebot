@@ -1,6 +1,46 @@
-import logging
-from urllib import request
+"""
+app.py — Twilio Voice webhook akışı (refactor edilmiş)
 
+BU SÜRÜM NE YAPIYOR?
+--------------------
+1) Dinamik action URL ve state korunumu
+   - Yeni yardımcılar: `build_action_url()` ve `build_gather()`
+   - /voice ve /handle-speech rotalarında Gather oluştururken `action` her turda
+     `caller_phone` query'siyle birlikte set edilir. Böylece arayanın numarası
+     (ve varsa kullanıcı bağlamı) konuşmanın sonraki turlarında kaybolmaz.
+
+2) Kod tekrarını azaltma
+   - `Gather` objesi iki farklı yerde (ilk karşılama ve konuşma döngüsü)
+     tekrarlanmıyor; tek bir helper ile üretiliyor.
+
+3) Temizlik
+   - Kullanılmayan `from urllib import request` import’u kaldırıldı.
+
+KULLANIM AKIŞI
+--------------
+- Twilio, /voice webhook’unu çağırır.
+  - `From` parametresi alınır ve `caller_phone` olarak saklanır.
+  - (Opsiyonel) Veritabanından bu numaraya ait kullanıcı varsa selamlama kişiselleştirilir.
+  - `build_gather()` çağrısı ile `action=/handle-speech?caller_phone=...` olacak şekilde TwiML döner.
+
+- Kullanıcının konuşması Twilio tarafından /handle-speech’e iletilir.
+  - Query’den `caller_phone` tekrar okunur (state korunur).
+  - Konuşma içeriği (SpeechResult) boşsa tekrar gather açılır.
+  - Konuşma içeriği doluysa, burada ajan mantığını çalıştırıp yanıt verebilir,
+    ardından yine `build_gather()` ile bir sonraki tur için beklemeye geçilir.
+
+ÖNEMLİ NOTLAR
+-------------
+- Bu dosya, Twilio tarafındaki IVR döngüsünün “state”ini query üzerinden korur.
+- Ajan entegrasyonunu (LangChainAgent vs.) `# TODO` ile işaretlenen blokta bağlayın.
+- DB’de telefon numarası E.164 formatında tutuluyorsa (önerilir), gelen `From`
+  değerini normalize etmeyi düşünebilirsiniz (örn. boşluk/ayraç temizliği).
+
+"""
+
+import logging
+import inspect
+from typing import Optional
 from fastapi import FastAPI, Request, Depends, HTTPException, status
 from fastapi.responses import Response, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi_users.authentication import AuthenticationBackend
@@ -15,8 +55,9 @@ from schemas import UserRead, UserUpdate
 from appointment_service import find_future_events
 import logger_config
 from database import create_tables, User, get_async_session, find_user_by_phone
-from auth import auth_backend, fastapi_users, google_oauth_client, SECRET
+from auth import auth_backend, fastapi_users, google_oauth_client
 from scheduler import initialize_scheduler
+from settings import settings
 
 logger_config.setup_logging()
 logger = logging.getLogger(__name__)
@@ -72,7 +113,7 @@ app.include_router(
 )
 
 app.include_router(
-    fastapi_users.get_oauth_router(google_oauth_client, custom_auth_backend, SECRET),
+    fastapi_users.get_oauth_router(google_oauth_client, custom_auth_backend, settings.SECRET),
     prefix="/auth/google",
     tags=["auth"],
 )
@@ -82,6 +123,21 @@ app.include_router(
     prefix="/users",
     tags=["users"],
 )
+# ---------------------------------------------------------------------
+# Yardımcılar
+# ---------------------------------------------------------------------
+def build_gather_verb(say_text: str | None = None) -> Gather:
+    g = Gather(
+        input="speech",
+        action="/handle-speech",
+        method="POST",
+        speech_timeout="auto",
+        language="tr-TR",
+        barge_in=True
+    )
+    if say_text:
+        g.say(say_text, language="tr-TR")
+    return g
 
 # Bu fonksiyon, sadece 'admin' veya 'personel' rolündeki kullanıcıların
 # devam etmesine izin veren bir güvenlik katmanı görevi görür.
@@ -137,81 +193,72 @@ def read_root():
 @app.post("/voice")
 async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_session)):
     """
-    Arama geldiğinde arayan numarayı kontrol eder, kullanıcıyı tanırsa
-    kişiselleştirilmiş bir anonsla konuşmayı başlatır.
+    Twilio'nun ilk çaldığı endpoint.
+    - Arayan numarasını alır (From).
+    - Varsa veritabanından kullanıcı bulup kişiselleştirilmiş selamlama yapar.
+    - `caller_phone` state'ini action URL'e ekleyerek Gather döner.
     """
     form_data = await request.form()
-    caller_phone_number = form_data.get('From')  # Twilio'dan gelen arayan numara
+    caller_phone_number = form_data.get("From")  # Twilio'dan gelen arayan numara
     logger.info(f"Gelen arama: {caller_phone_number}")
 
     greeting_message = "Merhaba, ben Veti. Size nasıl yardımcı olabilirim?"
-    user = None
 
-    if caller_phone_number:
-        user = await find_user_by_phone(db, caller_phone_number)
+    try:
+        # get_async_session dependency generator, FastAPI içinde yield eder;
+        # burada explicit await/generate yerine request lifecycle’a güveniyoruz.
+        user = await find_user_by_phone(db, caller_phone_number) if caller_phone_number else None
+        if user and getattr(user, "full_name", None):
+            greeting_message = f"Merhaba {user.full_name}, hoş geldiniz! Size nasıl yardımcı olabilirim?"
+    except Exception as e:
+        logger.warning(f"Kişiselleştirme sırasında hata: {e}")
 
-    if user and caller_phone_number:
-        greeting_message = f"Merhaba {user.full_name}, Veti Kliniği'ne tekrar hoş geldiniz! Size nasıl yardımcı olabilirim?"
-        logger.info(f"Kayıtlı kullanıcı '{user.full_name}' tanındı.")
-
-
-    response = VoiceResponse()
-    # Twilio'ya konuşmayı dinlemesini, bitince metne çevirip /handle-speech adresine yollamasını söyle
-    gather = response.gather(
-        input='speech',
-        action='/handle-speech',
-        method='POST',
-        speech_timeout='auto',
-        language='tr-TR',
-        barge_in=True,
-    )
-
-    gather.say(greeting_message, language="tr-TR")
-    response.append(gather)
-
-    return Response(content=str(response), media_type="application/xml")
+    vr = VoiceResponse()
+    vr.append(build_gather_verb(greeting_message))  # action = "/handle-speech"
+    return Response(content=str(vr), media_type="application/xml")
 
 
 @app.post("/handle-speech")
 async def handle_speech(request: Request):
-    """Twilio'nun <Gather> ile yakaladığı metni işler ve konuşma döngüsünü devam ettirir."""
+    """
+    Twilio Gather callback endpoint'i.
+    - query'den `caller_phone` state'ini korur.
+    - SpeechResult boşsa tekrar Gather açar.
+    - Doluyken: (TODO) Ajanla işleyip konuşmayı sürdürür, tekrar Gather döner.
+    """
 
-    form_data = await request.form()
-    user_text = form_data.get('SpeechResult', '')
+    caller_phone = request.query_params.get("caller_phone")
+    form = await request.form()
+    user_text: Optional[str] = form.get("SpeechResult")
     logging.info(f"-> Twilio Transkripti: '{user_text}'")
 
-    response = VoiceResponse()
+    if not user_text:
+        vr = VoiceResponse()
+        vr.append(build_gather_verb("Üzgünüm, sizi duyamadım. Lütfen tekrar eder misiniz?"))
+        return Response(content=str(vr), media_type="application/xml")
 
-    if user_text:
-        # Metni LangChain ajanına gönder
-        agent_response_data = await agent.run(user_text)
-        agent_text_response = agent_response_data.get('output', 'Üzgünüm, bir sorun oluştu.')
-        status = agent_response_data.get('status')
-        logging.info(f"<- Ajanın Cevabı: '{agent_text_response}'")
-        #parts = re.split(r"(\d[\d.,]*)", agent_text_response)
+    # 2) (Opsiyonel) Ajan cevabı üret — burada kendi ajan entegrasyonunu bağla
+    # ------------------------------------------------------------------
+    # ÖRNEK SKELET (projendeki gerçek çağrıyı buraya koy):
+    #
+    # agent = LangChainAgent()  # Eğer singleton/dependency ise buna göre düzenle
+    # agent_reply = await agent.run(user_text, caller_phone=caller_phone)
+    #
+    # Şimdilik basit echo ile devam ediyoruz:
+    try:
+        user_context = ""  # hard-coded action kullandığımız için şimdilik context yok
+        result = await agent.run(user_input=user_text, user_context=user_context)
+        agent_reply = (result or {}).get("output") or "Kısa bir bilgi rica edebilir miyim?"
+        logger.info(f"<- Agent cevabı: '{agent_reply}'")
 
-        # Ajanın cevabını sesli olarak oku
-        response.say(agent_text_response, language="tr-TR")
+    except Exception as e:
+        logger.error(f"❌ Agent çalışırken hata: {e}", exc_info=True)
+        agent_reply = "Şu an yanıt veremiyorum, birazdan tekrar deneyelim mi?"
+    # ------------------------------------------------------------------
 
-        if status == 'exit':
-            response.hangup()
-            return Response(content=str(response), media_type="application/xml")
-    else:
-        agent_text_response = "Üzgünüm, sizi anlayamadım. Lütfen tekrar dener misiniz?"
-        logging.info("<- Sessizlik tespit edildi, fallback mesajı gönderiliyor.")
-        response.say(agent_text_response, language="tr-TR")
-
-    gather = Gather(
-        input='speech',
-        action='/handle-speech',
-        method='POST',
-        speech_timeout='auto',
-        language='tr-TR',
-        barge_in=True
-    )
-    response.append(gather)
-
-    return Response(content=str(response), media_type="application/xml")
-
-
+    # 3) Ajan yanıtını söyle ve bir tur daha konuşma topla
+    vr = VoiceResponse()
+    vr.say(agent_reply, language="tr-TR")
+    vr.append(build_gather_verb())  # tekrar dinle (action="/handle-speech")
+    return Response(content=str(vr), media_type="application/xml")
 

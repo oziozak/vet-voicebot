@@ -102,25 +102,40 @@ async def get_all_service_names(db: AsyncSession) -> List[str]:
     return result.scalars().all()
 
 
-async def find_or_create_user(db: AsyncSession, email: str, name: str = None) -> User:
+async def find_or_create_user(
+    db: AsyncSession,
+    email: str | None,
+    name: str | None = None,
+    phone: str | None = None) -> User:
     """Verilen e-postaya sahip bir kullanıcı arar, bulamazsa yenisini oluşturur."""
+    if not email:
+        raise ValueError("email required to create user")
+
     result = await db.execute(select(User).filter(User.email == email))
     user = result.scalar_one_or_none()
     if user:
-        logger.info(f"ℹ️ Mevcut kullanıcı bulundu: ID {user.id}")
+        updated = False
         if not user.full_name and name:
             user.full_name = name
+            updated = True
+        if phone:
+            phone_norm = normalize_phone(phone)
+            if phone_norm and user.phone_number != phone_norm:
+                user.phone_number = phone_norm
+                updated = True
+        if updated:
             await db.commit()
         return user
-    else:
-        logger.info(f"ℹ️ Yeni kullanıcı oluşturuluyor: {email}")
-        # Not: fastapi-users şifrelemeyi kendi yönetir, biz sadece temel bilgileri ekliyoruz.
-        new_user = User(email=email, full_name=name)
-        db.add(new_user)
-        await db.commit()
-        await db.refresh(new_user)
-        logger.info(f"✅ Yeni kullanıcı oluşturuldu: ID {new_user.id}")
-        return new_user
+    #to create new user
+    new_user = User(email=email, full_name=name)
+    if phone:
+        phone_norm = normalize_phone(phone)
+        if phone_norm:
+            new_user.phone_number = phone_norm
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
+    return new_user
 
 
 async def find_or_create_pet(db: AsyncSession, user_id: uuid.UUID, pet_name: str, species: str) -> Pet:

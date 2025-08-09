@@ -40,6 +40,7 @@ KULLANIM AKIŞI
 
 import logging
 import inspect
+import json
 from typing import Optional
 from fastapi import FastAPI, Request, Depends, HTTPException, status
 from fastapi.responses import Response, HTMLResponse, RedirectResponse, JSONResponse
@@ -54,7 +55,7 @@ from agent import LangChainAgent
 from schemas import UserRead, UserUpdate
 from appointment_service import find_future_events
 import logger_config
-from database import create_tables, User, get_async_session, find_user_by_phone
+from database import create_tables, User, get_async_session, find_user_by_phone, get_user_pets
 from auth import auth_backend, fastapi_users, google_oauth_client
 from scheduler import initialize_scheduler
 from settings import settings
@@ -209,7 +210,14 @@ async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_s
         # burada explicit await/generate yerine request lifecycle’a güveniyoruz.
         user = await find_user_by_phone(db, caller_phone_number) if caller_phone_number else None
         if user and getattr(user, "full_name", None):
-            greeting_message = f"Merhaba {user.full_name}, hoş geldiniz! Size nasıl yardımcı olabilirim?"
+            pets = await get_user_pets(db, user.id)
+            if not pets:
+                greeting_message = f"Merhaba {user.full_name}, hoş geldiniz! Size nasıl yardımcı olabilirim?"
+            elif len(pets) == 1:
+                greeting_message = f"Merhaba {user.full_name}. {pets[0].pet_name} için nasıl yardımcı olabilirim?"
+            elif len(pets) > 1:
+                names = ", ".join(p.pet_name for p in pets)
+                greeting_message = f"Merhaba {user.full_name}. Evcil dostlarınız {names}. Hangisi için yardımcı olayım?"
     except Exception as e:
         logger.warning(f"Kişiselleştirme sırasında hata: {e}")
 
@@ -219,7 +227,7 @@ async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_s
 
 
 @app.post("/handle-speech")
-async def handle_speech(request: Request):
+async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_session)):
     """
     Twilio Gather callback endpoint'i.
     - query'den `caller_phone` state'ini korur.
@@ -229,6 +237,8 @@ async def handle_speech(request: Request):
 
     caller_phone = request.query_params.get("caller_phone")
     form = await request.form()
+    if not caller_phone:
+        caller_phone = form.get("From")
     user_text: Optional[str] = form.get("SpeechResult")
     logging.info(f"-> Twilio Transkripti: '{user_text}'")
 
@@ -237,6 +247,23 @@ async def handle_speech(request: Request):
         vr.append(build_gather_verb("Üzgünüm, sizi duyamadım. Lütfen tekrar eder misiniz?"))
         return Response(content=str(vr), media_type="application/xml")
 
+    user_context = ""
+    try:
+        if caller_phone:
+            user = await find_user_by_phone(db, caller_phone)
+            if user:
+                pets = await get_user_pets(db, user.id)
+                user_context_obj = {
+                    "owner" : {
+                        "full_name": user.full_name,
+                        "email": user.email,
+                        "phone": user.phone_number,
+                    },
+                    "pets":[{"name": p.pet_name, "species": (p.species or "")} for p in pets],
+                }
+                user_context = json.dumps(user_context_obj, ensure_ascii=False)
+    except Exception as e:
+        logger.warning(f"user_context hazırlanırken hata: {e}")
     # 2) (Opsiyonel) Ajan cevabı üret — burada kendi ajan entegrasyonunu bağla
     # ------------------------------------------------------------------
     # ÖRNEK SKELET (projendeki gerçek çağrıyı buraya koy):
@@ -246,7 +273,6 @@ async def handle_speech(request: Request):
     #
     # Şimdilik basit echo ile devam ediyoruz:
     try:
-        user_context = ""  # hard-coded action kullandığımız için şimdilik context yok
         result = await agent.run(user_input=user_text, user_context=user_context)
         agent_reply = (result or {}).get("output") or "Kısa bir bilgi rica edebilir miyim?"
         logger.info(f"<- Agent cevabı: '{agent_reply}'")

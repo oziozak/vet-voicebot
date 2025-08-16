@@ -1,7 +1,6 @@
 import re
 import asyncio
 import datetime
-from dotenv import load_dotenv
 from typing import Optional
 from fuzzywuzzy import process
 # LangChain kütüphaneleri
@@ -171,7 +170,8 @@ async def create_appointment(appointment_date: str,
         # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
         status = result.get("status")
         if status == "success":
-            if user_obj.phone_number:
+            event_link = result.get("event_link")
+            if user_obj.phone_number and event_link:
                 start_time_str = f"{result['details']['appointment_date']}T{result['details']['appointment_time']}"
                 human_readable_time = format_datetime_for_speech(start_time_str)
                 service_label = (service or result["details"].get("service") or "randevu")
@@ -180,7 +180,7 @@ async def create_appointment(appointment_date: str,
                     f"Merhaba {final_owner_name}, {pet_name} için "
                     f"{human_readable_time} tarihli {service_label} randevunuz oluşturuldu."
                 )
-                await send_sms(to_number=user_obj.phone_number, body=sms_body)
+                await send_sms(to_number=user_obj.phone_number, body=sms_body, fire_and_forget=True)
             return f"Randevu oluşturuldu. Onay {final_owner_email} adresine gönderildi."
 
         if status == "suggestion":
@@ -265,7 +265,7 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
                 user = await database.find_user_by_email_for_sms(db, owner_email)
                 if user and user.phone_number:
                     sms_body = f"Merhaba {user.full_name}, Veti Kliniği'ndeki {human_time} tarihli '{event_summary}' randevunuz talebiniz üzerine iptal edilmiştir."
-                    await send_sms(to_number=user.phone_number, body=sms_body)
+                    await send_sms(to_number=user.phone_number, body=sms_body, fire_and_forget=True)
         return "Randevunuz takvimden başarıyla silinmiştir. Başka bir konuda yardımcı olabilir miyim?"
     else:
         return "Randevu silinirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
@@ -354,7 +354,7 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
                 old_time_human = format_datetime_for_speech(f"{current_date}T{current_time}")
                 new_time_human = format_datetime_for_speech(f"{new_date}T{new_time}")
                 sms_body = f"Merhaba {user.full_name}, Veti Kliniği'ndeki '{event_summary}' randevunuz, talebiniz üzerine {old_time_human} tarihinden {new_time_human} tarihine güncellenmiştir."
-                await send_sms(to_number=user.phone_number, body=sms_body)
+                await send_sms(to_number=user.phone_number, body=sms_body, fire_and_forget=True)
         return f"Harika! Randevunuz başarıyla {new_date} tarihi, saat {new_time} olarak güncellendi."
     else:
         return "Randevu güncellenirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
@@ -419,7 +419,7 @@ class LangChainAgent:
         )
 
         # LLM'i tanımla
-        self.llm = ChatOpenAI(model=settings.OPENAI_MODEL, temperature=settings.OPENAI_TEMPERATURE)
+        self.llm = ChatOpenAI(model=settings.OPENAI_MODEL, temperature=settings.OPENAI_TEMPERATURE, timeout=settings.OPENAI_TIMEOUT, max_retries=settings.OPENAI_MAX_RETRIES,)
 
         # Ajan'ı ve Yürütücüyü oluştur
         # verbose=True, Ajan'ın "düşünce zincirini" terminalde görmemizi sağlar. Çok faydalıdır.

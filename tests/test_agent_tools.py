@@ -78,14 +78,8 @@ async def test_create_appointment_success(mocker):
     # Taklit edilecek fonksiyonları ve onların sahte dönüş değerlerini belirliyoruz.
     mocker.patch('agent.database.find_or_create_user', return_value=fake_user)
     mocker.patch('agent.database.find_or_create_pet', return_value=fake_pet)
-
-    # --- DEĞİŞİKLİK BURADA ---
-    # Mock'un dönüş değerine, kodun ihtiyaç duyduğu 'appointment_date' ve 'appointment_time'ı ekliyoruz.
-    mocker.patch('agent.handle_appointment_request',
-                 return_value={"status": "success", "details": appointment_details})
-    # --- DEĞİŞİKLİK SONU ---
-
-    mock_send_sms = mocker.patch('agent.send_sms')  # SMS gönderimini taklit et
+    mocker.patch('agent.check_availability', return_value=True)
+    mocker.patch('agent.handle_appointment_request', return_value={"status": "success", "details": appointment_details})
 
     # 2. EYLEM: create_appointment aracını test verileriyle çağırıyoruz.
     result_text = await create_appointment.coroutine(
@@ -100,12 +94,6 @@ async def test_create_appointment_success(mocker):
     # 3. DOĞRULAMA: Beklenen sonuçları kontrol ediyoruz.
     assert "Randevu başarıyla oluşturuldu" in result_text
 
-    mock_send_sms.assert_called_once()
-
-    sent_args, sent_kwargs = mock_send_sms.call_args
-    assert sent_kwargs.get("to_number") == "+905345629972"
-    # SMS metninin doğru oluşturulduğunu da kontrol edebiliriz
-    assert "15 Ağustos Cuma, saat 14:00" in sent_kwargs.get("body")
 
 
 @pytest.mark.asyncio

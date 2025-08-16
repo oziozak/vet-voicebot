@@ -32,7 +32,7 @@ async def test_schedule_event_idempotency(monkeypatch):
 
     monkeypatch.setattr(svc, "ensure_idempotent", fake_ensure_idempotent) # <-- Yeni mock'u kullan
     monkeypatch.setattr(svc, "_insert_event_async", fake_insert_event_async)
-    #monkeypatch.setattr(svc, "check_availability", lambda start, end, verbose=True: asyncio.sleep(0) or True)
+    monkeypatch.setattr(svc, "check_availability", lambda *a, **k: asyncio.sleep(0, result=True))
 
     user_id = uuid.uuid4()
     pet_id = 1

@@ -1,13 +1,14 @@
 # settings.py
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field
 from typing import Dict, List, Optional
 import os
 
 
 class Settings(BaseSettings):
     # .env dosyasından okunacak ayarlar
-    DATABASE_URL: str
+    DATABASE_URL: str = Field("sqlite+aiosqlite:///./vet_clinic.db", description="SQLAlchemy async URL")
     SECRET: str
     GOOGLE_CLIENT_ID: str
     GOOGLE_CLIENT_SECRET: str
@@ -15,11 +16,11 @@ class Settings(BaseSettings):
     GOOGLE_APPLICATION_CREDENTIALS: str
     GOOGLE_CALENDAR_ID: str
 
-    TWILIO_ACCOUNT_SID: Optional[str] | None = None
-    TWILIO_AUTH_TOKEN: Optional[str] | None = None
-    TWILIO_PHONE_NUMBER: Optional[str] | None = None
-    TWILIO_VERIFY_SIGNATURE: bool = bool(int(os.getenv("TWILIO_VERIFY_SIGNATURE", "0")))  # prod: 1
-    PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "")  # örn https://voice.example.com
+    TWILIO_ACCOUNT_SID: Optional[str] = None
+    TWILIO_AUTH_TOKEN: Optional[str] = None
+    TWILIO_PHONE_NUMBER: Optional[str] = None
+    TWILIO_VERIFY_SIGNATURE: bool = False  # prod: 1
+    PUBLIC_BASE_URL: str = "http://localhost:8000"  # örn https://voice.example.com
 
     # Sabit, değişmeyen ayarlar
     CALENDAR_TIMEZONE: str = "Europe/Istanbul"
@@ -49,16 +50,14 @@ class Settings(BaseSettings):
         extra='ignore'
     )
 
-    DATABASE_URL: str = "sqlite+aiosqlite:///./vet_clinic.db"
-
     IDEMPOTENCY_ENABLED: bool = True # aynı randevunun iki kez yazılmaması için
 
-    RETRY_MAX_ATTEMPTS: int = int(os.getenv("RETRY_MAX_ATTEMPTS", "3"))
-    RETRY_MIN: float = float(os.getenv("RETRY_MIN", "0.5"))
-    RETRY_MAX: float = float(os.getenv("RETRY_MAX", "2.0"))
-    GOOGLE_TIMEOUT: float = float(os.getenv("GOOGLE_TIMEOUT", "10"))
-    OPENAI_TIMEOUT: float = float(os.getenv("OPENAI_TIMEOUT", "12"))
-    OPENAI_MAX_RETRIES: int = int(os.getenv("OPENAI_MAX_RETRIES", "2"))
+    RETRY_MAX_ATTEMPTS: int = 3
+    RETRY_MIN: float = 0.5
+    RETRY_MAX: float = 2.0
+    GOOGLE_TIMEOUT: float = 10
+    OPENAI_TIMEOUT: float = 12
+    OPENAI_MAX_RETRIES: int = 2
 
 
 

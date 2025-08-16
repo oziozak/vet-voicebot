@@ -2,6 +2,7 @@
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Dict, List, Optional
+import os
 
 
 class Settings(BaseSettings):
@@ -17,6 +18,8 @@ class Settings(BaseSettings):
     TWILIO_ACCOUNT_SID: Optional[str] | None = None
     TWILIO_AUTH_TOKEN: Optional[str] | None = None
     TWILIO_PHONE_NUMBER: Optional[str] | None = None
+    TWILIO_VERIFY_SIGNATURE: bool = bool(int(os.getenv("TWILIO_VERIFY_SIGNATURE", "0")))  # prod: 1
+    PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "")  # örn https://voice.example.com
 
     # Sabit, değişmeyen ayarlar
     CALENDAR_TIMEZONE: str = "Europe/Istanbul"
@@ -47,6 +50,16 @@ class Settings(BaseSettings):
     )
 
     DATABASE_URL: str = "sqlite+aiosqlite:///./vet_clinic.db"
+
+    IDEMPOTENCY_ENABLED: bool = True # aynı randevunun iki kez yazılmaması için
+
+    RETRY_MAX_ATTEMPTS: int = int(os.getenv("RETRY_MAX_ATTEMPTS", "3"))
+    RETRY_MIN: float = float(os.getenv("RETRY_MIN", "0.5"))
+    RETRY_MAX: float = float(os.getenv("RETRY_MAX", "2.0"))
+    GOOGLE_TIMEOUT: float = float(os.getenv("GOOGLE_TIMEOUT", "10"))
+    OPENAI_TIMEOUT: float = float(os.getenv("OPENAI_TIMEOUT", "12"))
+    OPENAI_MAX_RETRIES: int = int(os.getenv("OPENAI_MAX_RETRIES", "2"))
+
 
 
 settings = Settings()

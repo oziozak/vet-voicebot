@@ -48,6 +48,7 @@ from fastapi_users.authentication import AuthenticationBackend
 from fastapi.templating import Jinja2Templates
 from contextlib import asynccontextmanager
 from twilio.twiml.voice_response import VoiceResponse, Gather
+from twilio.request_validator import RequestValidator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Kendi modüllerimiz
@@ -64,6 +65,7 @@ logger_config.setup_logging()
 logger = logging.getLogger(__name__)
 agent = LangChainAgent()
 templates = Jinja2Templates(directory="templates")
+validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
 
 class CustomAuthBackend(AuthenticationBackend):
     async def login(self, strategy, user: User) -> Response:
@@ -87,6 +89,19 @@ custom_auth_backend = CustomAuthBackend(
     transport=auth_backend.transport,
     get_strategy=auth_backend.get_strategy,
 )
+
+
+async def verify_twilio(request: Request) -> None:
+    if not settings.TWILIO_VERIFY_SIGNATURE:
+        return
+    signature = request.headers.get("X-Twilio-Signature")
+    # Tam URL (Twilio hangi URL’e POST ettiyse o)
+    path_and_query = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    url = settings.PUBLIC_BASE_URL.rstrip("/") + path_and_query
+
+    form = dict((await request.form()).items())
+    if not validator.validate(url, form, signature):
+        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
 
 
 # Uygulama başlangıcında veritabanı tablolarını oluşturan fonksiyon
@@ -199,7 +214,9 @@ async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_s
     - Varsa veritabanından kullanıcı bulup kişiselleştirilmiş selamlama yapar.
     - `caller_phone` state'ini action URL'e ekleyerek Gather döner.
     """
+    await verify_twilio(request)
     form_data = await request.form()
+    call_sid = form_data.get("CallSid")
     caller_phone_number = form_data.get("From")  # Twilio'dan gelen arayan numara
     logger.info(f"Gelen arama: {caller_phone_number}")
 
@@ -235,12 +252,17 @@ async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_s
     - Doluyken: (TODO) Ajanla işleyip konuşmayı sürdürür, tekrar Gather döner.
     """
 
+    await verify_twilio(request)
     caller_phone = request.query_params.get("caller_phone")
     form = await request.form()
     if not caller_phone:
         caller_phone = form.get("From")
+
+    call_sid = form.get("CallSid", "unknown")
+    log = logging.LoggerAdapter(logger, extra={"call_sid": call_sid, "caller": caller_phone})
+
     user_text: Optional[str] = form.get("SpeechResult")
-    logging.info(f"-> Twilio Transkripti: '{user_text}'")
+    log.info("-> Twilio Transkripti: %r", user_text)
 
     if not user_text:
         vr = VoiceResponse()
@@ -284,7 +306,8 @@ async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_s
 
     # 3) Ajan yanıtını söyle ve bir tur daha konuşma topla
     vr = VoiceResponse()
-    vr.say(agent_reply, language="tr-TR")
-    vr.append(build_gather_verb())  # tekrar dinle (action="/handle-speech")
+    #vr.say(agent_reply, language="tr-TR")
+    #vr.append(build_gather_verb())  # tekrar dinle (action="/handle-speech")
+    vr.append(build_gather_verb(say_text=agent_reply))  # agent_reply'ı parametre olarak verin, eğer akış kesilirse hata burada
     return Response(content=str(vr), media_type="application/xml")
 

@@ -1,8 +1,9 @@
+
 from dotenv import load_dotenv
 from fastapi import Depends
 import re
 import sqlalchemy as sa
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select, MetaData, text, insert, Table, DateTime
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Mapped, mapped_column
 from typing import List, Optional
 from settings import settings
@@ -24,6 +25,13 @@ load_dotenv()
 engine = create_async_engine(settings.DATABASE_URL) # Veritabanı motorunu oluştur
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=AsyncSession) # Veritabanı oturumlarını yönetmek için bir SessionLocal sınıfı oluştur
 Base = declarative_base() # Modellerimizin miras alacağı temel sınıf
+metadata = MetaData()
+
+idempotency = Table(
+    "idempotency_keys", metadata,
+    Column("key", String, primary_key=True),
+    Column("created_at", DateTime, server_default=text("CURRENT_TIMESTAMP"))
+)
 
 class OAuthAccount(SQLAlchemyBaseOAuthAccountTableUUID, Base):
     user = relationship("User", back_populates="oauth_accounts") # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
@@ -76,6 +84,7 @@ class Service(Base):
 async def create_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(metadata.create_all)
 
 async def get_async_session() -> AsyncSession:
     async with SessionLocal() as session:
@@ -218,6 +227,16 @@ async def find_user_by_phone(db: AsyncSession, phone_number: str) -> Optional[Us
     except Exception as e:
         logger.error(f"❌ DB error at find_user_by_phone({phone_number}): {e}", exc_info=True)
         return None
+
+async def ensure_idempotent(db: AsyncSession, key: str) -> bool:
+    """True => yeni kayıt; False => daha önce işlenmiş."""
+    try:
+        await db.execute(insert(idempotency).values(key=key))
+        await db.commit()
+        return True
+    except Exception:
+        await db.rollback()
+        return False
 
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.

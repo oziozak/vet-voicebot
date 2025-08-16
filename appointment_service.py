@@ -1,42 +1,57 @@
+import asyncio
 import datetime
-import os
 import pytz
-import openai
 import json
-import config
+
+from settings import settings
+from openai import AsyncOpenAI
+from typing_extensions import Optional
+from googleapiclient.errors import HttpError
 import logging
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from email_utils import send_confirmation_email
 from utils import format_datetime_for_speech, is_valid_email
+import uuid
 from dotenv import load_dotenv
+from database import ensure_idempotent, SessionLocal
+from tenacity import retry, stop_after_attempt, wait_random_exponential, retry_if_exception_type, before_sleep_log
+
 
 
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-#Google Calendar setup:
-SCOPES = ['https://www.googleapis.com/auth/calendar']
-SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "gcloud-credentials.json")
-CALENDAR_ID = os.getenv("GOOGLE_CALENDAR_ID")
-logger.info(f"📄 Using service account file: {SERVICE_ACCOUNT_FILE}")
+
+logger.info(f"📄 Using service account file: {settings.GOOGLE_APPLICATION_CREDENTIALS}")
 
 credentials = service_account.Credentials.from_service_account_file(
-    SERVICE_ACCOUNT_FILE,
-    scopes=SCOPES
+    settings.GOOGLE_APPLICATION_CREDENTIALS,
+    scopes=settings.SCOPES
+)
+
+retry_google = retry(
+stop=stop_after_attempt(settings.RETRY_MAX_ATTEMPTS),
+    wait=wait_random_exponential(multiplier=settings.RETRY_MIN, max=settings.RETRY_MAX),
+    retry=retry_if_exception_type(HttpError),
+    reraise=True,
+    before_sleep=before_sleep_log(logger, logging.WARNING),
 )
 
 calendar_service = build("calendar", "v3", credentials=credentials)
 
-def create_calendar_event(summary: str, description: str, start_date: datetime.datetime,
+def _http_status(err:(Exception))-> int|None:
+    return getattr(getattr(err, "resp", None), "status", None)
+
+
+async def create_calendar_event(summary: str, description: str, start_date: datetime.datetime,
                           end_date: datetime.datetime, attendees: list = None):
     """
        Creates a Google Calendar event.
 
        :param summary: Title of the event
        :param description: Event description
-       :param start_dt: Event start as datetime
-       :param end_dt: Event end as datetime
+       :param start_date: Event start as datetime
+       :param end_date: Event end as datetime
        :param attendees: List of dicts, e.g. [{'email': 'owner@example.com'}]
        :return: Created event object
        """
@@ -46,11 +61,11 @@ def create_calendar_event(summary: str, description: str, start_date: datetime.d
         'description': description,
         'start': {
             'dateTime': start_date.isoformat(),
-            'timeZone': config.CALENDAR["TIMEZONE"],
+            'timeZone': settings.CALENDAR_TIMEZONE,
         },
         'end': {
             'dateTime': end_date.isoformat(),
-            'timeZone': config.CALENDAR["TIMEZONE"],
+            'timeZone': settings.CALENDAR_TIMEZONE,
         },
 
         'reminders': {
@@ -68,15 +83,12 @@ def create_calendar_event(summary: str, description: str, start_date: datetime.d
     #if attendees:
         #event['attendees'] = attendees
 
-    created_event = calendar_service.events().insert(
-        calendarId=CALENDAR_ID,
-        body=event,
-    ).execute()
+    created_event = await _insert_event_async(event)
 
     logger.info(f"✅ Event created: {created_event.get('htmlLink')}")
     return created_event
 
-def extract_data_from_text(user_text: str):
+async def extract_data_from_text(user_text: str):
     """
     Uses GPT to parse free-form user text into structured appointment details:
     'appointment_date' (YYYY-MM-DD), 'appointment_time' (HH:MM),
@@ -85,7 +97,7 @@ def extract_data_from_text(user_text: str):
     """
 
     today_str = datetime.date.today().isoformat()
-    client = openai.OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
 
     system_prompt = f"""
     Sen, veteriner kliniği asistanı konuşmalarını analiz eden bir yapay zekasın.
@@ -114,8 +126,8 @@ def extract_data_from_text(user_text: str):
     """
 
 
-    response = client.chat.completions.create(
-        model=config.OPENAI["MODEL"],
+    response = await client.chat.completions.create(
+        model=settings.OPENAI_MODEL,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_text}
@@ -129,14 +141,15 @@ def extract_data_from_text(user_text: str):
         extracted = json.loads(content)
         return extracted
     except json.JSONDecodeError:
-        logger.error("❌ JSON parsing failed:", response.choices[0].message.content)
+        logger.error("❌ JSON parsing failed: %s", response.choices[0].message.content)
         return None
 
-def schedule_event(user_id: int, pet_id: int, details: dict) -> dict:
+async def schedule_event(user_id: uuid.UUID, pet_id: int, details: dict) -> dict:
     """
     SADECE takvimle ilgili işlemleri yapar. Kullanıcı ve hayvan bilgilerinin
     önceden oluşturulduğunu varsayar.
     """
+
 
     logger.info("ℹ️ Takvimde müsaitlik durumu kontrol ediliyor...")
     try:
@@ -147,21 +160,36 @@ def schedule_event(user_id: int, pet_id: int, details: dict) -> dict:
 
         appointment_date = details["appointment_date"]
         appointment_time = details["appointment_time"]
-        duration_minutes = details.get("duration_minutes", config.CALENDAR["DEFAULT_APPOINTMENT_DURATION_MINUTES"])
+        duration_minutes = details.get("duration_minutes", settings.DEFAULT_APPOINTMENT_DURATION_MINUTES)
 
-        summary_service_part = f"{service.capitalize()} Randevusu" if service.lower() not in ['randevu',
-                                                                                              'randevusu'] else "Veteriner Randevusu"
-        summary = f"{pet_name.capitalize()} - {summary_service_part}"
-        description = f"Sahip: {full_name or 'Belirtilmedi'} ({owner_email})\nHayvan: {pet_name or 'Belirtilmedi'}"
+        svc_raw = (details.get("service") or "Randevu").strip()
+        summary_service_part = (
+            "Veteriner Randevusu"
+            if svc_raw.lower() in ("randevu", "randevusu")
+            else f"{svc_raw.capitalize()} Randevusu"
+        )
+        pet_label = (details.get("pet_name") or "Evcil Dostunuz").strip().capitalize()
+
+        summary = f"{pet_label} - {summary_service_part}"
+        description = f"Sahip: {full_name or 'Belirtilmedi'} ({owner_email})\nHayvan: {pet_label}"
+
 
         start = datetime.datetime.fromisoformat(f"{appointment_date}T{appointment_time}")
         end = start + datetime.timedelta(minutes=duration_minutes)
 
-        if check_availability(start, end):
-            event = create_calendar_event(summary, description, start, end, attendees=[{'email': owner_email}])
+        if settings.IDEMPOTENCY_ENABLED:
+            key = f"{user_id}:{pet_id}:{start.isoformat()}"
+            async with SessionLocal() as db:
+                is_new = await ensure_idempotent(db, key)
+            if not is_new:
+                logger.info("⏭️ Duplicate create suppressed (key=%s)", key)
+                return {"status": "success", "details": details}
+
+        if await check_availability(start, end):
+            event = await create_calendar_event(summary, description, start, end, attendees=[{'email': owner_email}])
             return {"status": "success", "event_link": event.get("htmlLink"), "details": details}
         else:
-            suggestion = find_next_available_slot(start=start, duration_minutes=duration_minutes)
+            suggestion = await find_next_available_slot(start=start, duration_minutes=duration_minutes)
             if suggestion:
                 suggested_start_time, suggested_end_time = suggestion
                 return {"status": "suggestion", "suggested_slot": {"start": suggested_start_time.isoformat(),
@@ -173,27 +201,25 @@ def schedule_event(user_id: int, pet_id: int, details: dict) -> dict:
         logger.error(f"❌ Randevu oluşturma sırasında kritik hata: {e}", exc_info=True)
         return {"status": "error", "message": "Bir hata oluştu."}
 
-def check_availability(start: datetime.datetime, end: datetime.datetime, verbose=True) -> bool:
+async def check_availability(start: datetime.datetime, end: datetime.datetime, verbose=True) -> bool:
 
     """
     returns True if the slot wanted by the user is available false otherwise
     """
 
     try:
-        tz = pytz.timezone(config.CALENDAR["TIMEZONE"]) # RFC3339 format (required by google calendar api)
+        tz = pytz.timezone(settings.CALENDAR_TIMEZONE) # RFC3339 format (required by google calendar api)
         if start.tzinfo is None:
             start = tz.localize(start)
         if end.tzinfo is None:
             end = tz.localize(end)
 
-        all_events = calendar_service.events().list( # Give me all the events between start and end
-
-            calendarId=CALENDAR_ID,
-            timeMin=start.isoformat(),
-            timeMax=end.isoformat(),
-            singleEvents=True, # makes sure recurring events are expanded properly
-            orderBy='startTime' # orders them according to starting time
-        ).execute()
+        all_events =  await _list_events_async(
+                timeMin=start.isoformat(),
+                timeMax=end.isoformat(),
+                singleEvents=True,
+                orderBy='startTime'
+            )
 
         events = all_events.get('items', [])
 
@@ -206,31 +232,32 @@ def check_availability(start: datetime.datetime, end: datetime.datetime, verbose
                 logger.info("Slot is yours")
             return True
 
-
-
+    except HttpError as e:
+        logger.error(f"❌ Google Calendar HttpError (availability): {e}")
+        return False
     except Exception as e:
-        logger.error(f"Failed to check availability: {e}")
+        logger.error(f"❌ Availability check failed: {e}", exc_info=True)
         return False
 
-def find_next_available_slot(start: datetime.datetime, duration_minutes: int = config.CALENDAR["DEFAULT_APPOINTMENT_DURATION_MINUTES"], max_hours_ahead: int = config.CALENDAR.get('APPOINTMENT_SEARCH_HOURS_AHEAD')):
+async def find_next_available_slot(start: datetime.datetime, duration_minutes: int = settings.DEFAULT_APPOINTMENT_DURATION_MINUTES, max_hours_ahead: int = settings.APPOINTMENT_SEARCH_HOURS_AHEAD):
 
     """
     finds the next available slot, tries 30 minute intervals (intervals can be changed)
     """
 
-    tz = pytz.timezone(config.CALENDAR["TIMEZONE"])
+    tz = pytz.timezone(settings.CALENDAR_TIMEZONE)
     start = tz.localize(start) if start.tzinfo is None else start
     step = datetime.timedelta(minutes=duration_minutes)
 
     for i in range(int((60 * max_hours_ahead) / duration_minutes)):
         end = start + step
-        if check_availability(start, end, verbose=False):
+        if await check_availability(start, end, verbose=False):
             return(start, end)
         start += step
 
     return None
 
-def confirm_suggested_event(suggestion: dict) -> dict:
+async def confirm_suggested_event(suggestion: dict) -> dict:
 
     try:
 
@@ -238,12 +265,12 @@ def confirm_suggested_event(suggestion: dict) -> dict:
         suggested_start_time = datetime.datetime.fromisoformat(suggestion["suggested_slot"]["start"])
         suggested_end_time = datetime.datetime.fromisoformat(suggestion["suggested_slot"]["end"])
 
-        summary = f"Veteriner Randevusu - {details["service"]}"
-        description = f"{details["service"]} randevusu, sahibinin e-postası {details["owner_email"]}"
+        summary = f"Veteriner Randevusu - {details['service']}"
+        description = f"{details['service']} randevusu, sahibinin e-postası {details['owner_email']}"
 
         # Domain-Wide Delegation'a geçince attendees parametresi tekrar eklenecek.
-        event = create_calendar_event(summary, description, suggested_start_time, suggested_end_time)
-        logger.info("✅ Randevu oluşturuldu:", event.get("htmlLink"))
+        event = await create_calendar_event(summary, description, suggested_start_time, suggested_end_time)
+        logger.info("✅ Randevu oluşturuldu: %s", event.get("htmlLink"))
 
         return {
             "status": "confirmed",
@@ -258,75 +285,176 @@ def confirm_suggested_event(suggestion: dict) -> dict:
         }
 
 
-def handle_appointment_request(user_id: int, pet_id: int, details: dict) -> dict:
+async def handle_appointment_request(user_id: uuid.UUID, pet_id: int, details: dict) -> dict:
     """
     Ana yönlendirici. Gerekli ID'leri ve detayları alıp schedule_event'i çağırır.
     """
     # E-POSTA KONTROLÜ MANTIĞI ARTIK AGENT'TA OLDUĞU İÇİN BURADAN SİLİNDİ
-    return schedule_event(user_id, pet_id, details)
+    return await schedule_event(user_id, pet_id, details)
 
 
-def delete_calendar_event(event_id: str) -> bool:
+async def delete_calendar_event(event_id: str) -> bool:
     """Verilen event_id'ye sahip takvim etkinliğini siler."""
     try:
-        calendar_service.events().delete(
-            calendarId=CALENDAR_ID,
-            eventId=event_id
-        ).execute()
+        await _delete_event_async(event_id)
         logger.info(f"✅ Event with ID: {event_id} successfully deleted.")
         return True
+    except HttpError as e:
+        status = _http_status(e)
+        if status == 404:
+            logger.warning(f"ℹ️ Event {event_id} not found (already deleted).")
+            return True  # idempotent kabul
+        logger.error(f"❌ Calendar delete error (status={status}) for {event_id}: {e}")
+        return False
     except Exception as e:
-        logger.info(f"❌ Error deleting event: {e}")
+        logger.error(f"❌ Unexpected delete error for {event_id}: {e}", exc_info=True)
         return False
 
-def find_future_events(user_email: str, keywords: list, target_date: str = None, target_time: str = None) -> list:
+async def find_future_events(user_email: Optional[str] = None, keywords: list = None, target_date: str = None, target_time: str = None) -> list:
     """
-    Belirtilen kullanıcıya ait gelecekteki takvim etkinliklerini arar.
+    Gelecekteki takvim etkinliklerini arar.
+    Eğer user_email verilirse, sadece o kullanıcıya ait etkinlikleri filtreler.
+    Eğer user_email verilmezse, tüm gelecek etkinlikleri döndürür.
     Tarih veya saat verilirse, sonuçları bunlara göre daha da filtreler.
     """
 
-    tz = pytz.timezone(config.CALENDAR["TIMEZONE"])
+    tz = pytz.timezone(settings.CALENDAR_TIMEZONE)
     now = datetime.datetime.now(tz)
 
     try:
         # Takvimdeki tüm gelecekteki etkinlikleri listele
-        events_result = calendar_service.events().list(
-            calendarId=CALENDAR_ID,
+        events_result = await _list_events_async(
             timeMin=now.isoformat(),
             singleEvents=True,
             orderBy='startTime'
-        ).execute()
+        )
 
         all_future_events = events_result.get('items', [])
+        logger.info(f"Takvimden toplam {len(all_future_events)} adet gelecek randevu çekildi.")
 
-        # 1. Sadece bu kullanıcıya ait olanları al
-        owner_tag = f"({user_email})"
-        user_events = [
-            event for event in all_future_events
-            if owner_tag in event.get('description', '')
-        ]
-
-        if not user_events:
-            return []
+        if user_email:
+            # 1. Sadece bu kullanıcıya ait olanları al
+            cleaned_email = is_valid_email(user_email)
+            owner_tag = f"({cleaned_email})"
+            all_future_events = [
+                event for event in all_future_events
+                if owner_tag in event.get('description', '')
+            ]
 
         # 2. Tarih verilmişse, tarihe göre filtrele
         if target_date:
-            user_events = [
-                event for event in user_events
+            all_future_events = [
+                event for event in all_future_events
                 if event['start'].get('dateTime', '').startswith(target_date)
             ]
 
         # 3. Saat verilmişse, saate göre filtrele
         if target_date and target_time:
             target_dt_str = f"{target_date}T{target_time}"
-            user_events = [
-                event for event in user_events
+            all_future_events = [
+                event for event in all_future_events
                 if event['start'].get('dateTime', '').startswith(target_dt_str)
             ]
 
-        logger.info(f"ℹ️ Kriterlere uyan {len(user_events)} adet randevu bulundu.")
-        return user_events
+        logger.info(f"ℹ️ Kriterlere uyan {len(all_future_events)} adet randevu bulundu.")
+        return all_future_events
 
     except Exception as e:
         logger.error(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")
         return []
+
+async def get_event_details(event_id: str) -> Optional[dict]:
+    """Verilen event_id'ye sahip takvim etkinliğinin detaylarını getirir."""
+
+    try:
+        event = await _get_event_async(event_id)
+        return event
+    except HttpError as e:
+        status = _http_status(e)
+        if status == 404:
+            logger.warning(f"ℹ️ Event not found: {event_id}")
+        else:
+            logger.error(f"❌ Calendar get error (status={status}) for {event_id}: {e}")
+        return None
+    except Exception as e:
+        logger.error(f"❌ Unexpected get_event_details error for {event_id}: {e}", exc_info=True)
+        return None
+
+async def update_calendar_event(event_id: str, new_start_time: datetime.datetime, new_end_time: datetime.datetime) -> dict|None:
+    """
+    Mevcut bir takvim etkinliğinin başlangıç ve bitiş zamanını günceller.
+    """
+
+    # Sadece değiştirilecek alanları içeren bir 'body' oluşturuyoruz.
+
+    try:
+        new_event_body = {
+            'start': {'dateTime': new_start_time.isoformat(), 'timeZone': settings.CALENDAR_TIMEZONE},
+            'end': {'dateTime': new_end_time.isoformat(), 'timeZone': settings.CALENDAR_TIMEZONE},
+        }
+
+        updated_event = await _patch_event_async(event_id, new_event_body)
+
+        logger.info(f"✅ Etkinlik başarıyla güncellendi: {updated_event.get('htmlLink')}")
+        return updated_event
+
+    except HttpError as e:
+        status = _http_status(e)
+        if status == 404:
+             logger.warning(f"ℹ️ Event not found while updating: {event_id}")
+        else:
+            logger.error(f"❌ Calendar update error (status={status}): {e}")
+        return None
+    except Exception as e:
+        logger.error(f"❌ Unexpected error on update event {event_id}: {e}", exc_info=True)
+        return None
+
+
+@retry_google
+async def _insert_event_async(body: dict):
+    return await asyncio.wait_for(
+        asyncio.to_thread(
+            calendar_service.events().insert(calendarId=settings.GOOGLE_CALENDAR_ID, body=body).execute
+        ),
+        timeout=settings.GOOGLE_TIMEOUT,
+    )
+
+@retry_google
+async def _patch_event_async(event_id: str, body: dict):
+    return await asyncio.wait_for(
+        asyncio.to_thread(
+            calendar_service.events().patch(calendarId=settings.GOOGLE_CALENDAR_ID, eventId=event_id, body=body).execute
+        ),
+        timeout=settings.GOOGLE_TIMEOUT,
+    )
+
+@retry_google
+async def _delete_event_async(event_id: str):
+    return await asyncio.wait_for(
+        asyncio.to_thread(
+            calendar_service.events().delete(calendarId=settings.GOOGLE_CALENDAR_ID, eventId=event_id).execute
+        ),
+        timeout=settings.GOOGLE_TIMEOUT,
+    )
+
+@retry_google
+async def _get_event_async(event_id: str):
+    return await asyncio.wait_for(
+        asyncio.to_thread(
+            calendar_service.events()
+            .get(calendarId=settings.GOOGLE_CALENDAR_ID, eventId=event_id)
+            .execute
+        ),
+        timeout=settings.GOOGLE_TIMEOUT,
+    )
+
+@retry_google
+async def _list_events_async(**params):
+    return await asyncio.wait_for(
+        asyncio.to_thread(
+            calendar_service.events().list(calendarId=settings.GOOGLE_CALENDAR_ID, **params).execute
+        ),
+        timeout=settings.GOOGLE_TIMEOUT,
+    )
+
+

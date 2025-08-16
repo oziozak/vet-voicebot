@@ -1,9 +1,12 @@
-import os
+
 from dotenv import load_dotenv
 from fastapi import Depends
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select
-from sqlalchemy.orm import sessionmaker, relationship, declarative_base
+import re
+import sqlalchemy as sa
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select, MetaData, text, insert, Table, DateTime
+from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Mapped, mapped_column
 from typing import List, Optional
+from settings import settings
 import logging
 import asyncio
 
@@ -19,29 +22,44 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 
 # --- 1. SQLAlchemy Kurulumu ---
-DATABASE_URL = os.getenv("DATABASE_URL")
-if not DATABASE_URL:
-    # Yerel geliştirme için SQLite fallback (isteğe bağlı)
-    logger.warning("DATABASE_URL bulunamadı, yerel SQLite veritabanı kullanılacak.")
-    DATABASE_URL = "sqlite+aiosqlite:///./vet_clinic.db"
-
-engine = create_async_engine(DATABASE_URL) # Veritabanı motorunu oluştur
+engine = create_async_engine(settings.DATABASE_URL) # Veritabanı motorunu oluştur
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=AsyncSession) # Veritabanı oturumlarını yönetmek için bir SessionLocal sınıfı oluştur
 Base = declarative_base() # Modellerimizin miras alacağı temel sınıf
+metadata = MetaData()
+
+idempotency = Table(
+    "idempotency_keys", metadata,
+    Column("key", String, primary_key=True),
+    Column("created_at", DateTime, server_default=text("CURRENT_TIMESTAMP"))
+)
 
 class OAuthAccount(SQLAlchemyBaseOAuthAccountTableUUID, Base):
-    pass # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
+    user = relationship("User", back_populates="oauth_accounts") # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
 
 class User(SQLAlchemyBaseUserTableUUID, Base):
+    email: Mapped[str] = mapped_column(
+        sa.String(length=320), unique=True, index=True, nullable=False
+    )
+    hashed_password: Mapped[str] = mapped_column(
+        sa.String(length=1024), nullable=True  # <-- DEĞİŞİKLİK BURADA: nullable=True yaptık
+    )
+    is_active: Mapped[bool] = mapped_column(sa.Boolean, default=True, nullable=False)
+    is_superuser: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, nullable=False
+    )
+    is_verified: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, nullable=False
+    )
+
     # fastapi-users'ın getirdiği standart alanlar:
     # id, email, hashed_password, is_active, is_superuser, is_verified
-
     # Bizim eklemek istediğimiz ek alanlar
     full_name = Column(String, nullable=True)
-
+    phone_number = Column(String, nullable=True, unique=True, index=True)
+    role = Column(String, nullable=False, default="personel")
     # İlişkiler
-    pets = relationship("Pet", back_populates="owner")
-    oauth_accounts = relationship("OAuthAccount", back_populates="user") # fastapi-users için zorunlu ilişki
+    pets = relationship("Pet", back_populates="owner", cascade="all, delete-orphan")
+    oauth_accounts = relationship("OAuthAccount", back_populates="user", cascade="all, delete-orphan")
 
 class Pet(Base):
     __tablename__ = "pets"
@@ -66,6 +84,7 @@ class Service(Base):
 async def create_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(metadata.create_all)
 
 async def get_async_session() -> AsyncSession:
     async with SessionLocal() as session:
@@ -79,7 +98,7 @@ async def get_service_price(db: AsyncSession, service_name: str, animal_column: 
     """
     Verilen hizmet adı ve hayvan türü sütunu için veritabanından fiyatı sorgular.
     """
-    result = await db.execute(select(Service).filter(Service.service_name.ilike(f'%{service_name}%')))
+    result = await db.execute(select(Service).filter(Service.service_name == service_name))
     service = result.scalar_one_or_none()
     if service:
         return getattr(service, animal_column, None)
@@ -92,25 +111,40 @@ async def get_all_service_names(db: AsyncSession) -> List[str]:
     return result.scalars().all()
 
 
-async def find_or_create_user(db: AsyncSession, email: str, name: str = None) -> User:
+async def find_or_create_user(
+    db: AsyncSession,
+    email: str | None,
+    name: str | None = None,
+    phone: str | None = None) -> User:
     """Verilen e-postaya sahip bir kullanıcı arar, bulamazsa yenisini oluşturur."""
+    if not email:
+        raise ValueError("email required to create user")
+
     result = await db.execute(select(User).filter(User.email == email))
     user = result.scalar_one_or_none()
     if user:
-        logger.info(f"ℹ️ Mevcut kullanıcı bulundu: ID {user.id}")
+        updated = False
         if not user.full_name and name:
             user.full_name = name
+            updated = True
+        if phone:
+            phone_norm = normalize_phone(phone)
+            if phone_norm and user.phone_number != phone_norm:
+                user.phone_number = phone_norm
+                updated = True
+        if updated:
             await db.commit()
         return user
-    else:
-        logger.info(f"ℹ️ Yeni kullanıcı oluşturuluyor: {email}")
-        # Not: fastapi-users şifrelemeyi kendi yönetir, biz sadece temel bilgileri ekliyoruz.
-        new_user = User(email=email, full_name=name)
-        db.add(new_user)
-        await db.commit()
-        await db.refresh(new_user)
-        logger.info(f"✅ Yeni kullanıcı oluşturuldu: ID {new_user.id}")
-        return new_user
+    #to create new user
+    new_user = User(email=email, full_name=name)
+    if phone:
+        phone_norm = normalize_phone(phone)
+        if phone_norm:
+            new_user.phone_number = phone_norm
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
+    return new_user
 
 
 async def find_or_create_pet(db: AsyncSession, user_id: uuid.UUID, pet_name: str, species: str) -> Pet:
@@ -142,28 +176,67 @@ async def get_user_pets(db: AsyncSession, user_id: uuid.UUID) -> List[Pet]:
     result = await db.execute(select(Pet).filter(Pet.user_id == user_id))
     return result.scalars().all()
 
-async def find_user_by_name(db: AsyncSession, full_name: str) -> Optional[User]:
+async def find_user_by_name(db: AsyncSession, full_name: str) -> List[User]:
     """
     Verilen isme sahip bir kullanıcıyı arar (büyük/küçük harf duyarsız).
     """
     result = await db.execute(select(User).filter(User.full_name.ilike(f'%{full_name}%')))
-    return result.scalar_one_or_none()
+    return result.scalars().all()
 
-async def find_users_by_pet_name (db:AsyncSession, pet_name: str) -> Optional[User]:
+
+async def find_users_by_pet_name(db: AsyncSession, pet_name: str) -> List[User]:
     """
     Verilen hayvan adına sahip olan tüm kullanıcıları (sahipleri) bulur.
     """
+    result = await db.execute(
+        select(User)
+        .join(Pet)
+        .filter(Pet.pet_name.ilike(f'%{pet_name}%'))
+    )
+    return result.scalars().all()
 
-    async def find_users_by_pet_name(db: AsyncSession, pet_name: str) -> List[User]:
-        """
-        Verilen hayvan adına sahip olan tüm kullanıcıları (sahipleri) bulur.
-        """
-        result = await db.execute(
-            select(User)
-            .join(Pet)
-            .filter(Pet.pet_name.ilike(f'%{pet_name}%'))
-        )
-        return result.scalars().all()
+async def find_user_by_email_for_sms(db: AsyncSession, email: str) -> Optional[User]:
+    """Verilen e-postaya sahip bir kullanıcıyı SMS göndermek için arar."""
+    result = await db.execute(select(User).filter(User.email == email))
+    return result.scalar_one_or_none()
+
+def normalize_phone(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    s = re.sub(r"[^\d+]", "", raw.strip())
+    if s.startswith("00"):
+        s = "+" + s[2:]
+    if not s.startswith("+") and s.startswith("0"):
+        # TR varsayımı (isteğe bağlı): 0xxxxxxxxxx -> +90xxxxxxxxxx
+        # Klinikler TR ise aç:
+        # s = "+90" + s.lstrip("0")
+        pass
+    return s
+
+async def find_user_by_phone(db: AsyncSession, phone_number: str) -> Optional[User]:
+    """
+    Verilen telefon numarasına sahip bir kullanıcıyı veritabanında arar.
+    Not: Telefon numaraları uluslararası formatta (+90532...) saklanmalıdır.
+    """
+    try:
+        phone_norm = normalize_phone(phone_number)
+        if not phone_norm:
+            return None
+        res = await db.execute(select(User).where(User.phone_number == phone_norm))
+        return res.scalars().one_or_none()
+    except Exception as e:
+        logger.error(f"❌ DB error at find_user_by_phone({phone_number}): {e}", exc_info=True)
+        return None
+
+async def ensure_idempotent(db: AsyncSession, key: str) -> bool:
+    """True => yeni kayıt; False => daha önce işlenmiş."""
+    try:
+        await db.execute(insert(idempotency).values(key=key))
+        await db.commit()
+        return True
+    except Exception:
+        await db.rollback()
+        return False
 
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.

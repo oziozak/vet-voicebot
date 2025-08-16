@@ -181,7 +181,7 @@ async def create_appointment(appointment_date: str,
                     f"{human_readable_time} tarihli {service_label} randevunuz oluşturuldu."
                 )
                 await send_sms(to_number=user_obj.phone_number, body=sms_body, fire_and_forget=True)
-            return f"Randevu oluşturuldu. Onay {final_owner_email} adresine gönderildi."
+            return f"Randevu başarıyla oluşturuldu. Onay {final_owner_email} adresine gönderildi."
 
         if status == "suggestion":
             alt_start = result.get("suggested_slot", {}).get("start")

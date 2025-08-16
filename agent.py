@@ -31,14 +31,23 @@ from settings import settings
 # Zemberek gibi bağımlılıkları hazırlayalım
 # Not: Conversation sınıfını sadece Zemberek motorunu kolayca başlatmak için
 # yeniden kullanıyoruz. Bu yapı daha sonra iyileştirilecek.
-try:
-    logger = logging.getLogger(__name__)
-    logger.info("Zemberek NLP motoru başlatılıyor...")
-    zemberek_morphology = initialize_zemberek()
-    logger.info("Zemberek NLP motoru hazır.")
-except Exception as e:
-    logging.error(f"HATA: Zemberek başlatılamadı. Hata: {e}", exc_info=True)
-    zemberek_morphology = None
+logger = logging.getLogger(__name__)
+zemberek_morphology = None
+def get_zemberek():
+    """Zemberek’i ilk kullanımda başlatır (lazy-load)."""
+    global _zemberek, zemberek_morphology
+    if zemberek_morphology is not None:
+        return zemberek_morphology
+    if _zemberek is None:
+        try:
+            logger.info("Zemberek NLP motoru başlatılıyor...")
+            _zemberek = initialize_zemberek()
+            zemberek_morphology = _zemberek
+            logger.info("Zemberek NLP motoru hazır.")
+        except Exception as e:
+            logger.error(f"Zemberek başlatılamadı: {e}", exc_info=True)
+            _zemberek = None
+    return _zemberek
 
 
 @tool
@@ -47,16 +56,20 @@ async def query_price(user_query: str) -> str:
 
     # nlp.py'deki _process_price fonksiyonunun mantığını buraya taşıyoruz
     async with database.SessionLocal() as db:
-        if not zemberek_morphology:
-            return "Zemberek NLP motoru başlatılamadığı için bu işlem yapılamıyor."
-
         text = user_query.lower()
+        morph = get_zemberek()
 
-        analysis = zemberek_morphology.analyze_sentence(text)
-        lemmas = [
-            wa.analysis_results[0].get_stem()
-            for wa in analysis if wa.analysis_results
-        ]
+        if morph is not None:
+            analysis = morph.analyze_sentence(text)
+            lemmas = [
+                wa.analysis_results[0].get_stem()
+                for wa in analysis
+                if getattr(wa, "analysis_results", None)
+            ]
+        else:
+            logger.warning("Zemberek başlatılamadı; morfolojik çözümleme atlandı.")
+            lemmas = []
+
 
         detected_animal = None
         for lemma in lemmas:
@@ -375,7 +388,7 @@ class LangChainAgent:
             {user_context}
             
         KURALLARIN:
-             1. KESİNLİKLE ROLÜNÜN DIŞINA ÇIKMA.
+            1. KESİNLİKLE ROLÜNÜN DIŞINA ÇIKMA.
             2. Kullanıcının isteğini anlamak için konuşma geçmişini ({chat_history}) DİKKATLİCE incele.
             3. Bir aracı (tool) kullanmak için gereken bilgiler kullanıcı tarafından verildiğinde, o aracı hemen çağır.
             4. KİMLİK YÖNETİMİ KURALI:

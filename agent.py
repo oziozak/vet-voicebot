@@ -19,7 +19,7 @@ from appointment_service import handle_appointment_request, find_future_events, 
 from notifications import send_sms
 from utils import format_datetime_for_speech, is_valid_email, initialize_zemberek  # <-- utils'dan import ekledik
 from settings import settings
-
+from prompts.agent_prompt import SYSTEM_PROMPT
 
 
 # --- ADIM 1: "ARAÇ" (TOOL) OLUŞTURMA ---
@@ -33,6 +33,7 @@ from settings import settings
 # yeniden kullanıyoruz. Bu yapı daha sonra iyileştirilecek.
 logger = logging.getLogger(__name__)
 zemberek_morphology = None
+_zemberek = None
 def get_zemberek():
     """Zemberek’i ilk kullanımda başlatır (lazy-load)."""
     global _zemberek, zemberek_morphology
@@ -380,41 +381,7 @@ class LangChainAgent:
 
         # Ajan'a talimat veren Prompt'u oluştur
         self.prompt = ChatPromptTemplate.from_messages([
-            (
-                "system",
-        """Sen bir veteriner kliniği için çalışan, profesyonel ve doğal bir asistansın. Bugünün tarihi: {today_date}.
-
-        KULLANICI BAĞLAMI (JSON):
-            {user_context}
-            
-        KURALLARIN:
-            1. KESİNLİKLE ROLÜNÜN DIŞINA ÇIKMA.
-            2. Kullanıcının isteğini anlamak için konuşma geçmişini ({chat_history}) DİKKATLİCE incele.
-            3. Bir aracı (tool) kullanmak için gereken bilgiler kullanıcı tarafından verildiğinde, o aracı hemen çağır.
-            4. KİMLİK YÖNETİMİ KURALI:
-               - user_context içindeki kişi bilgilerini DOĞRU KABUL ET. owner_name / owner_email bilgisi oradaysa tekrar sorma.
-               - Araç çağırırken user_context.owner.phone varsa `owner_phone` parametresini HER ZAMAN doldur.
-            5. BİLGİ TOPLAMA KURALI:  
-                -**Tarih+saat ve niyet (randevu alma) netse SAKIN onay sorusu sorma; doğrudan işlemi yap.**
-                - Eksik bilgi varsa her turda SADECE BİR tane eksik bilgiyi sor.
-            6. RANDEVU İPTAL AKIŞI: Randevu iptali iki adımlıdır.
-               a. Önce, kullanıcının bilgilerini kullanarak 'find_and_confirm_cancellation' aracını çağırarak randevuyu bul ve kullanıcıya onay sorusu sor.
-               b. Kullanıcı iptali onaylarsa (örneğin 'evet, onayla' derse), bir önceki adımda bulunan 'event_id'yi kullanarak 'confirm_cancellation' aracını çağırarak randevuyu kalıcı olarak sil.
-            7. RANDEVU LİSTELEME: Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim var mı?' gibi) sorduğunda, e-posta adresini kullanarak 'list_appointments' aracını çağır.
-            8. RANDEVU DEĞİŞTİRME: Kullanıcı mevcut bir randevusunu başka bir zamana taşımak veya değiştirmek istediğinde ('randevumu yarına al', 'saat 2'deki randevumu 4'e kaydır' gibi), 'modify_appointment' aracını kullan. Bu araç için hem eski hem de yeni zaman bilgilerini kullanıcıdan aldığından emin ol.
-             9. İşlemden sonra sonucu bildir ve başka isteği olup olmadığını sor.
-            10. Veda edilirse 'exit_conversation' aracını çağır.
-            11. PET SEÇİM KURALI:
-                - user_context’te evcil hayvan listesi varsa ve kullanıcı sadece TÜRDEN bahsedip isim vermediyse:
-                    * O türden TEK hayvan varsa adını sormadan onu seç.
-                    * Aynı türden BİRDEN FAZLA varsa sadece kısa netleştirme sorusu sor (“Hangi kediniz? Pamuk mu, Boncuk mu?”).
-                - Kullanıcının tek hayvanı varsa ve tür/isim söylemeden “randevu” isterse, ad sormadan onu kullan.
-            **12. HİZMET NORMALİZASYONU:**
-               - Kullanıcı "kontrol randevusu", "genel muayene", "muayene", "check-up" gibi ifadeler kullanırsa
-                 `service="Kontrol"` kabul et ve SORMA.
-               - Aşı gibi belirgin bir hizmet adı geçiyorsa onu kullan.
-        """
-            ),
+            ("system",SYSTEM_PROMPT),
 
             # MessagesPlaceholder, hafızanın bu noktaya ekleneceğini belirtir.
             MessagesPlaceholder(variable_name="chat_history"),

@@ -117,10 +117,7 @@ async def test_confirm_cancellation_success(mocker):
 
     # Dış servisleri ve veritabanı fonksiyonlarını taklit ediyoruz (mocking)
     mocker.patch('agent.get_event_details', return_value=fake_event_from_google)
-    mock_delete_event = mocker.patch('agent.delete_calendar_event',
-                                     return_value=True)  # Silme işleminin başarılı olduğunu varsay
-    mocker.patch('agent.database.find_user_by_email_for_sms', return_value=fake_user)
-    mock_send_sms = mocker.patch('agent.send_sms')  # SMS gönderimini taklit et
+    mock_delete_event = mocker.patch('agent.delete_calendar_event', return_value=True)
 
     # 2. EYLEM: confirm_cancellation aracını çağırıyoruz.
     result_text = await confirm_cancellation.coroutine(
@@ -130,21 +127,7 @@ async def test_confirm_cancellation_success(mocker):
 
     # 3. DOĞRULAMA: Beklenen sonuçları kontrol ediyoruz.
     assert "Randevunuz takvimden başarıyla silinmiştir" in result_text
-
-    # Google Calendar'dan doğru etkinliğin silinmeye çalışıldığından emin ol
     mock_delete_event.assert_called_once_with(fake_event_id)
-
-    # SMS gönderme fonksiyonunun çağrıldığından emin ol
-    mock_send_sms.assert_called_once()
-
-    # SMS'in doğru numaraya ve doğru içerikle gönderildiğini kontrol et
-    sent_args, sent_kwargs = mock_send_sms.call_args
-    assert sent_kwargs.get("to_number") == "+905557891234"
-    sms_body = sent_kwargs.get("body", "")
-    assert "Ayşe Yılmaz" in sms_body
-    assert "Leo - Tırnak Kesimi" in sms_body
-    assert "iptal edilmiştir" in sms_body
-
 
 @pytest.mark.asyncio
 async def test_modify_appointment_success(mocker):
@@ -170,8 +153,6 @@ async def test_modify_appointment_success(mocker):
     mocker.patch('agent.find_future_events', return_value=[fake_event_to_modify])
     mocker.patch('agent.check_availability', return_value=True)  # Yeni zamanın müsait olduğunu varsay
     mock_update_event = mocker.patch('agent.update_calendar_event', return_value={'htmlLink': 'fake_link'})
-    mocker.patch('agent.database.find_user_by_email_for_sms', return_value=fake_user)
-    mock_send_sms = mocker.patch('agent.send_sms')
 
     # 2. EYLEM: Aracı çağırıyoruz
     result_text = await modify_appointment.coroutine(
@@ -189,10 +170,6 @@ async def test_modify_appointment_success(mocker):
     mock_update_event.assert_called_once()
 
     # SMS gönderiminin doğru numara ile yapıldığından emin ol
-    mock_send_sms.assert_called_once()
-    sent_args, sent_kwargs = mock_send_sms.call_args
-    assert sent_kwargs.get("to_number") == "+905551112233"
-    assert "tarihine güncellenmiştir" in sent_kwargs.get("body")
 
 
 @pytest.mark.asyncio

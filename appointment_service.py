@@ -13,7 +13,9 @@ from googleapiclient.discovery import build
 from utils import format_datetime_for_speech, is_valid_email
 import uuid
 from dotenv import load_dotenv
-from database import ensure_idempotent, SessionLocal
+from database import ensure_idempotent, SessionLocal, find_user_by_email_for_sms
+from notifications import send_sms
+import re
 from tenacity import retry, stop_after_attempt, wait_random_exponential, retry_if_exception_type, before_sleep_log
 
 
@@ -42,6 +44,22 @@ calendar_service = build("calendar", "v3", credentials=credentials)
 def _http_status(err:(Exception))-> int|None:
     return getattr(getattr(err, "resp", None), "status", None)
 
+_EMAIL_RE = re.compile(r"\(([^()@\s]+@[^()\s]+)\)")
+
+async def _sms_to_owner(owner_email: Optional[str], body: str) -> None:
+    """Owner e-mail → DB’den telefon bul ve SMS yolla."""
+    if not settings.SEND_TRANSACTIONAL_SMS or not owner_email:
+        return
+    async with SessionLocal() as db:
+        user = await find_user_by_email_for_sms(db, owner_email)
+        if user and getattr(user, "phone_number", None):
+            await send_sms(to_number=user.phone_number, body=body, fire_and_forget=True)
+
+def _email_from_event(event: dict) -> Optional[str]:
+    """Etkinlik açıklamasından (Sahip: İsim (mail)) e-postayı çek."""
+    desc = (event or {}).get("description") or ""
+    m = _EMAIL_RE.search(desc)
+    return m.group(1) if m else None
 
 async def create_calendar_event(summary: str, description: str, start_date: datetime.datetime,
                           end_date: datetime.datetime, attendees: list = None):
@@ -187,6 +205,11 @@ async def schedule_event(user_id: uuid.UUID, pet_id: int, details: dict) -> dict
 
         if await check_availability(start, end):
             event = await create_calendar_event(summary, description, start, end, attendees=[{'email': owner_email}])
+            human = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
+            service_label = (service or "randevu").strip().capitalize()
+            owner = full_name or "Değerli müşterimiz"
+            sms_body = f"Merhaba {owner}, {pet_name} için {human} tarihli {service_label} randevunuz oluşturuldu."
+            await _sms_to_owner(owner_email, sms_body)
             return {"status": "success", "event_link": event.get("htmlLink"), "details": details}
         else:
             suggestion = await find_next_available_slot(start=start, duration_minutes=duration_minutes)
@@ -296,8 +319,18 @@ async def handle_appointment_request(user_id: uuid.UUID, pet_id: int, details: d
 async def delete_calendar_event(event_id: str) -> bool:
     """Verilen event_id'ye sahip takvim etkinliğini siler."""
     try:
+        old_event = await _delete_event_async(event_id)
         await _delete_event_async(event_id)
         logger.info(f"✅ Event with ID: {event_id} successfully deleted.")
+        try:
+            owner_email = _email_from_event(old_event)
+            start_iso = (old_event or {}).get("start", {}).get("dateTime")
+            start_human = format_datetime_for_speech(start_iso) if start_iso else "ilgili tarih"
+            summary = (old_event or {}).get("summary", "Randevu")
+            sms_body = f"Bilgi: '{summary}' {start_human} tarihli randevunuz iptal edilmiştir."
+            await _sms_to_owner(owner_email, sms_body)
+        except Exception:
+            logger.warning("⚠️ SMS bilgilendirmesi gönderilemedi (delete).", exc_info=True)
         return True
     except HttpError as e:
         status = _http_status(e)
@@ -388,14 +421,26 @@ async def update_calendar_event(event_id: str, new_start_time: datetime.datetime
     # Sadece değiştirilecek alanları içeren bir 'body' oluşturuyoruz.
 
     try:
+        old_event = await get_event_details(event_id)
         new_event_body = {
             'start': {'dateTime': new_start_time.isoformat(), 'timeZone': settings.CALENDAR_TIMEZONE},
             'end': {'dateTime': new_end_time.isoformat(), 'timeZone': settings.CALENDAR_TIMEZONE},
         }
 
         updated_event = await _patch_event_async(event_id, new_event_body)
-
         logger.info(f"✅ Etkinlik başarıyla güncellendi: {updated_event.get('htmlLink')}")
+
+        try:
+            # Eski zamanı öğrenmek için (güncel event dönüyorsa eskiyi ayrı getirmen gerekebilir;
+            # yoksa güncellemeden ÖNCE get_event_details() çağır.)
+            owner_email = _email_from_event(old_event or updated_event)
+            old_start_iso = (old_event or {}).get("start", {}).get("dateTime")
+            old_start_human = format_datetime_for_speech(old_start_iso) if old_start_iso else "eski tarih"
+            new_start_human = format_datetime_for_speech(new_start_time.isoformat())
+            sms_body = f"Bilgi: Randevunuz {old_start_human} tarihinden {new_start_human} tarihine güncellenmiştir."
+            await _sms_to_owner(owner_email, sms_body)
+        except Exception:
+            logger.warning("⚠️ SMS bilgilendirmesi gönderilemedi (update).", exc_info=True)
         return updated_event
 
     except HttpError as e:

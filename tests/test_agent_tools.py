@@ -23,7 +23,7 @@ async def test_list_appointments_success(mocker):
 
     # MOCKING: agent.py dosyasının içindeki 'find_future_events' fonksiyonunu taklit et.
     # Bu fonksiyon çağrıldığında, gerçekten Google'a gitmek yerine bizim sahte listemizi döndürsün.
-    mock_find_events = mocker.patch('agent.find_future_events', return_value=fake_events_from_google)
+    mock_find_events = mocker.patch('tools.appointments.svc.find_future_events', return_value=fake_events_from_google)
 
     # 2. EYLEM (Act): Test etmek istediğimiz asıl fonksiyonu çağırıyoruz.
     # Not: LangChain'in @tool'larını test ederken .coroutine() ile çağırmak gerekir.
@@ -48,7 +48,7 @@ async def test_list_appointments_no_events_found(mocker):
     """
     # 1. HAZIRLIK: Bu sefer, Google'dan boş bir liste dönmüş gibi davranacağız.
     fake_email = "kimse@example.com"
-    mock_find_events = mocker.patch('agent.find_future_events', return_value=[])
+    mock_find_events = mocker.patch('tools.appointments.svc.find_future_events', return_value=[])
 
     # 2. EYLEM: Fonksiyonu çağır
     result_text = await list_appointments.coroutine(owner_email=fake_email)
@@ -76,10 +76,12 @@ async def test_create_appointment_success(mocker):
     }
 
     # Taklit edilecek fonksiyonları ve onların sahte dönüş değerlerini belirliyoruz.
-    mocker.patch('agent.database.find_or_create_user', return_value=fake_user)
-    mocker.patch('agent.database.find_or_create_pet', return_value=fake_pet)
-    mocker.patch('agent.check_availability', return_value=True)
-    mocker.patch('agent.handle_appointment_request', return_value={"status": "success", "details": appointment_details})
+    mocker.patch('tools.appointments.database.find_or_create_user', return_value=fake_user)
+    mocker.patch('tools.appointments.database.find_user_by_phone', return_value=None)
+    mocker.patch('tools.appointments.database.find_user_by_name', return_value=[fake_user])
+    mocker.patch('tools.appointments.database.find_or_create_pet', return_value=fake_pet)
+    mocker.patch('tools.appointments.svc.handle_appointment_request',
+                 return_value={"status": "success", "details": appointment_details})
 
     # 2. EYLEM: create_appointment aracını test verileriyle çağırıyoruz.
     result_text = await create_appointment.coroutine(
@@ -116,8 +118,8 @@ async def test_confirm_cancellation_success(mocker):
     }
 
     # Dış servisleri ve veritabanı fonksiyonlarını taklit ediyoruz (mocking)
-    mocker.patch('agent.get_event_details', return_value=fake_event_from_google)
-    mock_delete_event = mocker.patch('agent.delete_calendar_event', return_value=True)
+    mocker.patch('tools.appointments.svc.get_event_details', return_value=fake_event_from_google)
+    mock_delete_event = mocker.patch('tools.appointments.svc.delete_calendar_event', return_value=True)
 
     # 2. EYLEM: confirm_cancellation aracını çağırıyoruz.
     result_text = await confirm_cancellation.coroutine(
@@ -150,9 +152,10 @@ async def test_modify_appointment_success(mocker):
     }
 
     # Dış servisleri ve veritabanını taklit ediyoruz
-    mocker.patch('agent.find_future_events', return_value=[fake_event_to_modify])
-    mocker.patch('agent.check_availability', return_value=True)  # Yeni zamanın müsait olduğunu varsay
-    mock_update_event = mocker.patch('agent.update_calendar_event', return_value={'htmlLink': 'fake_link'})
+    mocker.patch('tools.appointments.svc.find_future_events', return_value=[fake_event_to_modify])
+    mocker.patch('tools.appointments.svc.check_availability', return_value=True)
+    mock_update_event = mocker.patch('tools.appointments.svc.update_calendar_event',
+                                     return_value={'htmlLink': 'fake_link'})
 
     # 2. EYLEM: Aracı çağırıyoruz
     result_text = await modify_appointment.coroutine(
@@ -184,14 +187,14 @@ async def test_query_price_success(mocker):
 
     mock_analysis_result = MagicMock()
     mock_analysis_result.analysis_results[0].get_stem.return_value = 'köpek'
+    mock_zemberek_instance = MagicMock()
+    mock_zemberek_instance.analyze_sentence.return_value = [mock_analysis_result]
+    mocker.patch('tools.pricing.get_zemberek', return_value=mock_zemberek_instance)
 
-    mock_zemberek = mocker.patch('agent.zemberek_morphology')
-    mock_zemberek.analyze_sentence.return_value = [mock_analysis_result]
-
-    # Veritabanı fonksiyonlarını taklit ediyoruz
-    mocker.patch('agent.database.get_all_service_names', return_value=fake_services)
-    mock_get_price = mocker.patch('agent.database.get_service_price', return_value=fake_price)
-    mocker.patch('agent.process.extractOne', return_value=('Karma Aşı', 90))
+    # GÜNCELLEME: Patch yollarını 'tools.pricing' modülüne göre güncelledik.
+    mocker.patch('tools.pricing.database.get_all_service_names', return_value=fake_services)
+    mock_get_price = mocker.patch('tools.pricing.database.get_service_price', return_value=fake_price)
+    mocker.patch('tools.pricing.process.extractOne', return_value=('Karma Aşı', 90))
 
     # 2. EYLEM: Aracı çağırıyoruz
     result_text = await query_price.coroutine(user_query="Köpekler için karma aşı ne kadar acaba?")

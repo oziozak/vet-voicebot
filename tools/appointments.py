@@ -1,3 +1,5 @@
+from pydantic import ValidationError
+
 import database
 import re
 import logging
@@ -6,6 +8,12 @@ import datetime
 from langchain.tools import tool
 from typing import Optional
 from utils import format_datetime_for_speech, is_valid_email
+from .tool_schemas import (AppointmentCreateInput,
+                            ModifyAppointmentInput,
+                            FindCancellationInput,
+                            CancellationInput,
+                            ListAppointmentsInput,
+                          )
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +69,25 @@ async def create_appointment(appointment_date: str,
         # Not: Şimdilik hayvan türünü boş geçiyoruz.
         pet = await database.find_or_create_pet(db, user_id=user_obj.id, pet_name=pet_name, species="")
 
+        try:
+            payload = AppointmentCreateInput(
+                appointment_date = appointment_date,
+                appointment_time = appointment_time,
+                pet_name = pet_name,
+                service = service,
+                owner_name = owner_name,
+                owner_email = owner_email,
+                owner_phone = owner_phone,
+                  )
+        except Exception:
+            return "Tarih/saat formatı geçersiz olabilir (YYYY-AA-GG ve SS:DD). Lütfen kontrol edip tekrar dener misiniz?"
+
         # 3. Adım: Tüm detayları ve ID'leri toplayıp randevu servisini çağır.
         details = {
-            "appointment_date": appointment_date,
-            "appointment_time": appointment_time,
-            "pet_name": pet_name,
-            "service": service,
+            "appointment_date": payload.appointment_date,
+            "appointment_time": payload.appointment_time,
+            "pet_name": payload.pet_name,
+            "service": payload.service,
             "full_name": final_owner_name,
             "owner_email": final_owner_email
         }
@@ -94,6 +115,17 @@ async def find_and_confirm_cancellation( owner_email: str, appointment_date: Opt
     Randevu bulunursa, kullanıcıya iptal işlemi için bir onay sorusu yöneltir.
     Bu araç SİLMEZ, sadece bulur ve onay ister.
     """
+    try:
+        payload = FindCancellationInput(
+            owner_email=owner_email,
+            appointment_date=appointment_date,
+            appointment_time=appointment_time,
+        )
+        owner_email = payload.owner_email
+        appointment_date = payload.appointment_date
+        appointment_time = payload.appointment_time
+    except ValidationError:
+        return f"'{owner_email}' ifadesi geçerli bir e-posta adresine benzemiyor veya tarih/saat formatı hatalı. Tarih için YYYY-AA-GG, saat için SS:DD formatını deneyin."
 
     cleaned_email = is_valid_email(owner_email)
     if not cleaned_email:
@@ -141,6 +173,11 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
     """
     # Bu fonksiyon da I/O yaptığı için (Google Calendar) async olmalı
     logger.info(f"Tool 'confirm_cancellation' çağrıldı. Event ID: {event_id}")
+    try:
+        _ = CancellationInput(event_id=event_id, reason=reason)
+    except ValidationError:
+        return "Randevu ID’si ve onay ifadesi gerekiyor."
+
     if not event_id:
         return "Hata: İptal edilecek randevunun ID'si bulunamadı. Lütfen önce randevuyu belirtin."
 
@@ -171,6 +208,14 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
     logger.info(f"Tool 'list_appointments' çağrıldı. E-posta: {owner_email}")
 
     async with database.SessionLocal() as db:
+
+        if owner_email:
+            try:
+                data = ListAppointmentsInput(owner_email=owner_email)
+                owner_email = data.owner_email
+            except Exception:
+                return "E-posta adresini doğru formatta girer misiniz"
+
         if not owner_email and owner_phone:
             user = await database.find_user_by_phone(db, owner_phone)
             if user and user.email:
@@ -179,13 +224,14 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
         if not owner_email:
             return "Randevularınızı listeleyebilmem için e-posta adresinizi paylaşır mısınız?"
         cleaned_email = is_valid_email(owner_email)
+
         if not cleaned_email:
             return f"'{owner_email}' geçerli bir e-posta değil. Lütfen doğru e-posta verin."
 
         found_events = await svc.find_future_events(user_email=cleaned_email)
+
         if not found_events:
             return f"{cleaned_email} adresine kayıtlı gelecek bir randevu bulunamadı."
-
         lines = []
         for ev in found_events:
             summary = ev.get('summary', 'Randevu')
@@ -203,6 +249,19 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
     """
 
     logger.info(f"Tool 'modify_appointment' çağrıldı: {owner_email} için {current_date} {current_time} -> {new_date} {new_time}")
+    try:
+        payload = ModifyAppointmentInput(
+            owner_email = owner_email,
+            current_date = current_date,
+            current_time = current_time,
+            new_date = new_date,
+            new_time = new_time,
+        )
+        owner_email = payload.owner_email
+        current_date, current_time = payload.current_date, payload.current_time
+        new_date, new_time = payload.new_date, payload.new_time
+    except Exception:
+        return "Tarih/saat veya e-posta formatı hatalı. Lütfen kontrol edelim."
 
     # 1. Adım: Değiştirilecek olan mevcut randevuyu bul.
     events_to_modify = await svc.find_future_events(user_email=owner_email, target_date=current_date, target_time=current_time)

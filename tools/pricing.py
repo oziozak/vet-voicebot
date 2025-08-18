@@ -10,6 +10,8 @@ except Exception:  # rapidfuzz yoksa
 import logging
 import database
 from settings import settings
+from time import perf_counter
+from observability import increment_metric, observe_duration, log_tool_start, log_tool_end
 
 
 logger = logging.getLogger(__name__)
@@ -18,6 +20,17 @@ MATCH_THRESHOLD = 70
 @tool
 async def query_price(user_query: str) -> str:
     """Bir veterinerlik hizmetinin (muayene, aşı, kısırlaştırma gibi) fiyatını öğrenmek için kullanılır. Kullanıcının orijinal ve tam sorusunu girdi olarak alır. Örnek: 'Kedi muayenesi ne kadar?'"""
+
+    # ölçüm başlangıcı
+    increment_metric("tool_calls", {"tool": "query_price"})
+    log_tool_start("query_price", user_query_preview=(user_query or "")[:64])
+    _t0 = perf_counter()
+
+    if not user_query or not user_query.strip():
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "invalid"})
+        log_tool_end("query_price", status="invalid", duration_ms=dur, reason="blank_query")
+        return "Ne hakkında fiyat bilgisi istediğinizi anlayamadım."
 
     # nlp_eski.py'deki _process_price fonksiyonunun mantığını buraya taşıyoruz
     async with database.SessionLocal() as db:
@@ -46,6 +59,9 @@ async def query_price(user_query: str) -> str:
                 break
 
         if not detected_animal:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "invalid"})
+            log_tool_end("query_price", status="invalid", duration_ms=dur, reason="animal_not_detected")
             return "Fiyat bilgisi için hangi hayvan türü (kedi, köpek vb.) olduğunu anlayamadım."
 
         all_services_from_db = await database.get_all_service_names(db)
@@ -57,17 +73,23 @@ async def query_price(user_query: str) -> str:
         # process.extractOne, en iyi eşleşmeyi ve skorunu döndürür.
         best_match = process.extractOne(clean_query, all_services_from_db, scorer=WRatio)
 
-        if not best_match:
-            return "Fiyatını sorduğunuz hizmeti (muayene, aşı vb.) anlayamadım veya sistemde kayıtlı değil."
-
         detected_service = best_match[0]  # Eşleşen hizmetin adı
         match_score = best_match[1]  # Benzerlik skoru (0-100)
         logger.info(f"Fuzzy matching sonucu: '{detected_service}' bulundu (Skor: {match_score})")
 
-
+        if not best_match or  match_score <= MATCH_THRESHOLD:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "ambiguous"})
+            log_tool_end("query_price", status="ambiguous", duration_ms=dur, reason="low_score")
+            return "Sorduğunuz hizmeti tam anlayamadım. Biraz daha net yazabilir misiniz? (Örn: 'Köpek karma aşı ücreti')"
 
         animal_column = settings.ANIMAL_COLUMN_MAP.get(detected_animal)
         price = await database.get_service_price(db, detected_service, animal_column)
+        if not price:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "not_found"})
+            log_tool_end("query_price", status="not_found", duration_ms=dur, service=detected_service, animal=detected_animal)
+            return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
 
         if price:
             # "1.200TL" -> "1200 TL"
@@ -75,10 +97,17 @@ async def query_price(user_query: str) -> str:
             if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
                 price_for_tts = price_for_tts.upper().replace("TL", " Türk Lirası").strip()
 
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "success"})
+            log_tool_end("query_price", status="success", duration_ms=dur, animal=detected_animal,
+                         service=detected_service)
+
             response_text = f"'{detected_service}' hizmetinin {detected_animal} için ücreti: {price_for_tts} Türk Lirasıdır."
             # Metni göndermeden önce bozuk karakterlerden arındır
-            return response_text.encode('utf-8', 'replace').decode('utf-8') #error veriyor bazen onu düzeltiyor
+            return response_text.encode('utf-8', 'replace').decode('utf-8')  # error veriyor bazen onu düzeltiyor
         else:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "not_found"})
+            log_tool_end("query_price", status="not_found", duration_ms=dur, service=detected_service,
+                         animal=detected_animal)
             return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
-
-

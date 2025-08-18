@@ -12,6 +12,7 @@ from tools.misc import exit_conversation
 import logging
 import logger_config
 from settings import settings
+from observability import configure_logging
 from prompts.agent_prompt import SYSTEM_PROMPT
 
 
@@ -25,6 +26,7 @@ from prompts.agent_prompt import SYSTEM_PROMPT
 # Not: Conversation sınıfını sadece Zemberek motorunu kolayca başlatmak için
 # yeniden kullanıyoruz. Bu yapı daha sonra iyileştirilecek.
 logger = logging.getLogger(__name__)
+configure_logging()
 get_zemberek()
 __all__ = ["create_appointment","list_appointments","modify_appointment","confirm_cancellation","find_and_confirm_cancellation","query_price", "exit_conversation"]
 

@@ -60,6 +60,6 @@ class Settings(BaseSettings):
     OPENAI_TIMEOUT: float = float(os.getenv("OPENAI_TIMEOUT", "12"))
     OPENAI_MAX_RETRIES: int = int(os.getenv("OPENAI_MAX_RETRIES", "2"))
 
-
+    SEND_TRANSACTIONAL_SMS: bool = True  # anlık onay/iptal/güncelleme SMS’leri
 
 settings = Settings()

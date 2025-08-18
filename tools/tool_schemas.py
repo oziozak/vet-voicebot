@@ -1,5 +1,8 @@
-# tools/tool_schemas.py
-# -*- coding: utf-8 -*-
+try:
+    from .natural_datetime import coerce_date_tr, coerce_time_tr  # package içi
+except Exception:  # script modunda
+    from natural_datetime import coerce_date_tr, coerce_time_tr
+
 import datetime as dt
 import re
 
@@ -43,13 +46,21 @@ class AppointmentCreateInput(BaseModel):
     @fv("appointment_date", mode="before")
     def _date_iso(cls, v: str) -> str:
         v = (v or "").strip()
+        # doğal dil → ISO
+        coerced = coerce_date_tr(v)
+        if coerced:
+            return coerced
+        # ISO değilse yine de son çare mevcut kontrol
         dt.date.fromisoformat(v)
         return v
 
     @fv("appointment_time", mode="before")
     def _time_iso(cls, v: str) -> str:
         v = (v or "").strip()
-        dt.time.fromisoformat(v)  # HH:MM
+        coerced = coerce_time_tr(v)
+        if coerced:
+            return coerced
+        dt.time.fromisoformat(v)
         return v
 
     @fv("owner_email", mode="before")
@@ -82,12 +93,20 @@ class ModifyAppointmentInput(BaseModel):
     @fv("current_date", "new_date", mode="before")
     def _date_iso(cls, v: str) -> str:
         v = (v or "").strip()
+        # doğal dil → ISO
+        coerced = coerce_date_tr(v)
+        if coerced:
+            return coerced
+        # ISO değilse yine de son çare mevcut kontrol
         dt.date.fromisoformat(v)
         return v
 
     @fv("current_time", "new_time", mode="before")
     def _time_iso(cls, v: str) -> str:
         v = (v or "").strip()
+        coerced = coerce_time_tr(v)
+        if coerced:
+            return coerced
         dt.time.fromisoformat(v)
         return v
 
@@ -108,6 +127,9 @@ class FindCancellationInput(BaseModel):
         if v is None or not str(v).strip():
             return None
         v = str(v).strip()
+        coerced = coerce_date_tr(v)
+        if coerced:
+            return coerced
         dt.date.fromisoformat(v)
         return v
 
@@ -116,6 +138,9 @@ class FindCancellationInput(BaseModel):
         if v is None or not str(v).strip():
             return None
         v = str(v).strip()
+        coerced = coerce_time_tr(v)
+        if coerced:
+            return coerced
         dt.time.fromisoformat(v)
         return v
 

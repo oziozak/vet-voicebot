@@ -1,0 +1,235 @@
+import database
+import re
+import logging
+import appointment_service as svc
+import datetime
+from langchain.tools import tool
+from typing import Optional
+from utils import format_datetime_for_speech, is_valid_email
+
+logger = logging.getLogger(__name__)
+
+@tool
+async def create_appointment(appointment_date: str,
+    appointment_time: str,
+    pet_name: str,
+    service: str,
+    owner_name: str | None = None,
+    owner_email: str | None = None,
+    owner_phone: str | None = None, ) -> str:
+    """
+    Veteriner kliniği için yeni bir randevu oluşturur veya planlar.
+    Eğer kullanıcı e-posta adresini belirtmemişse, BU ARACI YİNE DE ÇAĞIR.
+    Sistem, sahip adını (owner_name) kullanarak veritabanında mevcut bir kullanıcıyı aramayı deneyecektir.
+    Eğer e-posta verilmezse, sistem önce isme göre veritabanını kontrol eder.
+    Sadece sistem kullanıcıyı bulamazsa e-posta sormak gerekir.
+    """
+
+    logger.info(f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}, Telefon: {owner_phone}")
+    async with database.SessionLocal() as db:
+
+        # 1. Adım: Kullanıcıyı bul veya oluştur.
+        # Önce isimle mevcut bir kullanıcı var mı diye bak.
+        user_obj = None
+
+        # 1) Email -> 2) Phone -> 3) Name sırası
+        if owner_email:
+            user_obj = await database.find_or_create_user(db, email=owner_email, name=owner_name, phone=owner_phone)
+        if not user_obj and owner_phone:
+            user_obj = await database.find_user_by_phone(db, owner_phone)
+        if not user_obj and owner_name:
+            candidates = await database.find_user_by_name(db, owner_name)  # liste döner
+            if not candidates:
+                return "Kayıtlı kullanıcı bulunamadı. E-posta veya telefon numarası paylaşır mısınız?"
+            if len(candidates) > 1:
+                names = ", ".join(u.full_name or u.email for u in candidates[:5])
+                return f"Aynı isimde birden fazla kullanıcı var ({names}). Soyad veya e-posta adresini de söyler misiniz?"
+            user_obj = candidates[0]
+
+        if not user_obj:
+            return "Yeni kayıt için en azından e-posta veya telefon gerekir. Hangisini paylaşabilirsiniz?"
+
+        # Eksik metadata’yı dolduralım
+        final_owner_email = user_obj.email or owner_email
+        final_owner_name = user_obj.full_name or owner_name or "Misafir"
+        if not user_obj.email and owner_email:
+            # email ekleyelim
+            user_obj = await database.find_or_create_user(db, email=owner_email, name=final_owner_name,
+                                                          phone=owner_phone)
+
+        # 2. Adım: Hayvanı bul veya oluştur ve ID'sini al.
+        # Not: Şimdilik hayvan türünü boş geçiyoruz.
+        pet = await database.find_or_create_pet(db, user_id=user_obj.id, pet_name=pet_name, species="")
+
+        # 3. Adım: Tüm detayları ve ID'leri toplayıp randevu servisini çağır.
+        details = {
+            "appointment_date": appointment_date,
+            "appointment_time": appointment_time,
+            "pet_name": pet_name,
+            "service": service,
+            "full_name": final_owner_name,
+            "owner_email": final_owner_email
+        }
+
+        # Artık handle_appointment_request'e ID'leri de yolluyoruz.
+        result = await svc.handle_appointment_request(user_id=user_obj.id, pet_id=pet.id, details=details)
+
+        # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
+        status = result.get("status")
+        if status == "success":
+            return f"Randevu başarıyla oluşturuldu. Onay {final_owner_email} adresine gönderildi."
+
+        if status == "suggestion":
+            alt_start = result.get("suggested_slot", {}).get("start")
+            human = format_datetime_for_speech(alt_start)
+            return f"Belirttiğiniz saat dolu. {human} uygun. Uyar mı?"
+
+        return "Randevu oluşturulurken bir sorun oluştu, lütfen tekrar deneyin."
+
+
+@tool
+async def find_and_confirm_cancellation( owner_email: str, appointment_date: Optional[str] = None, appointment_time: Optional[str] = None)-> str:
+    """
+    Bir müşterinin e-posta adresi, randevu tarihi ve/veya saatine göre mevcut randevusunu bulur.
+    Randevu bulunursa, kullanıcıya iptal işlemi için bir onay sorusu yöneltir.
+    Bu araç SİLMEZ, sadece bulur ve onay ister.
+    """
+
+    cleaned_email = is_valid_email(owner_email)
+    if not cleaned_email:
+        return f"'{owner_email}' ifadesi geçerli bir e-posta adresine benzemiyor. Lütfen 'isim et alanadı nokta com' formatında tekrar deneyin."
+
+    logger.info(f"Tool 'find_and_confirm_cancellation' çağrıldı. Detaylar: tarih={appointment_date}, saat={appointment_time}, email={owner_email}")
+
+    found_events = await svc.find_future_events(
+        user_email=owner_email,
+        keywords=[],
+        target_date=appointment_date,
+        target_time=appointment_time
+
+    )
+
+    if not found_events:
+        return "Belirtilen tarih, saat ve e-posta adresiyle eşleşen bir randevu bulunamadı."
+    if len(found_events) > 1:
+        event_options = [
+            f"'{event['summary']}' ({format_datetime_for_speech(event['start'].get('dateTime'))})"
+            for event in found_events
+        ]
+        return (f"Bu e-posta adresiyle eşleşen birden fazla randevu buldum: {', '.join(event_options)}. "
+                f"Lütfen hangisini iptal etmek istediğinizi daha spesifik belirtin (örneğin tarih ve saat vererek).") #TODO: daha speksifik olun kısmını daha iyi yapabiliriz
+
+    event_to_delete = found_events[0]
+    event_id = event_to_delete['id']
+    event_summary = event_to_delete['summary']
+    human_readable_time = format_datetime_for_speech(event_to_delete['start'].get('dateTime'))
+
+    # BU KISIM ÖNEMLİ: Gerçek iptal işlemini burada yapmıyoruz. Sadece onay sorusunu hazırlıyoruz.
+    # Gerçek iptal için yeni bir tool (confirm_cancellation) veya mevcut tool'a bir parametre eklemek gerekir.
+    # Şimdilik, ajanın doğru soruyu sormasını sağlayalım.
+    user_facing_question = f"Anladım. '{human_readable_time}' zamanındaki '{event_summary}' başlıklı randevunuzu iptal etmek istediğinize emin misiniz?"
+    agent_facing_instruction = f"Kullanıcıya şu soruyu sor: '{user_facing_question}'. Eğer kullanıcı bu işlemi onaylarsa, BİR SONRAKİ ADIMDA 'confirm_cancellation' aracını event_id='{event_id}' parametresiyle ÇAĞIR."
+
+    return agent_facing_instruction
+
+@tool
+async def confirm_cancellation(event_id: str, reason: str) -> str:
+    """
+    Kullanıcı bir randevuyu iptal etmeyi onayladıktan sonra, event_id kullanarak randevuyu takvimden kalıcı olarak silmek için kullanılır.
+    'reason' parametresi kullanıcının onaylama ifadesidir (örneğin 'evet, onayla' veya 'evet, eminim').
+    'event_id' parametresi, bir önceki adımdaki find_and_confirm_cancellation aracının bulduğu ID olmalıdır.
+    """
+    # Bu fonksiyon da I/O yaptığı için (Google Calendar) async olmalı
+    logger.info(f"Tool 'confirm_cancellation' çağrıldı. Event ID: {event_id}")
+    if not event_id:
+        return "Hata: İptal edilecek randevunun ID'si bulunamadı. Lütfen önce randevuyu belirtin."
+
+    event = await svc.get_event_details(event_id)
+    if not event:
+        return "İptal edilecek randevu takvimde bulunamadı."
+
+    description = event.get('description', '')
+    event_summary = event.get('summary', 'Randevu')
+    human_time = format_datetime_for_speech(event['start'].get('dateTime'))
+
+    # 2. Açıklamadan e-postayı Regex ile çek
+    email_match = re.search(r'\((\S+@\S+)\)', description)
+    owner_email = email_match.group(1) if email_match else None
+
+    if await svc.delete_calendar_event(event_id):
+        return "Randevunuz takvimden başarıyla silinmiştir. Başka bir konuda yardımcı olabilir miyim?"
+    else:
+        return "Randevu silinirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
+
+@tool
+async def list_appointments(owner_email: str | None = None, owner_phone: str | None = None) -> str:
+    """
+    Bir kullanıcının e-posta adresine göre gelecekteki tüm randevularını listelemek için kullanılır.
+    Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim') sorduğunda bu aracı kullan.
+    """
+
+    logger.info(f"Tool 'list_appointments' çağrıldı. E-posta: {owner_email}")
+
+    async with database.SessionLocal() as db:
+        if not owner_email and owner_phone:
+            user = await database.find_user_by_phone(db, owner_phone)
+            if user and user.email:
+                owner_email = user.email
+
+        if not owner_email:
+            return "Randevularınızı listeleyebilmem için e-posta adresinizi paylaşır mısınız?"
+        cleaned_email = is_valid_email(owner_email)
+        if not cleaned_email:
+            return f"'{owner_email}' geçerli bir e-posta değil. Lütfen doğru e-posta verin."
+
+        found_events = await svc.find_future_events(user_email=cleaned_email)
+        if not found_events:
+            return f"{cleaned_email} adresine kayıtlı gelecek bir randevu bulunamadı."
+
+        lines = []
+        for ev in found_events:
+            summary = ev.get('summary', 'Randevu')
+            start = ev['start'].get('dateTime')
+            human = format_datetime_for_speech(start)
+            lines.append(f"- {summary}, {human}")
+        return "Elbette, yaklaşan randevularınız:\n" + "\n".join(lines)
+
+@tool
+async def modify_appointment(owner_email: str, current_date: str, current_time: str, new_date: str, new_time: str) -> str:
+    """
+    Bir kullanıcının mevcut bir randevusunu farklı bir tarih ve saate taşımak için kullanılır.
+    Kullanıcı 'randevumu ... tarihinden ... tarihine al' gibi bir ifade kullandığında bu aracı çağır.
+    Bu araç beş parametre alır: sahibin e-postası, mevcut randevunun tarihi ve saati, yeni istenen tarih ve saat.
+    """
+
+    logger.info(f"Tool 'modify_appointment' çağrıldı: {owner_email} için {current_date} {current_time} -> {new_date} {new_time}")
+
+    # 1. Adım: Değiştirilecek olan mevcut randevuyu bul.
+    events_to_modify = await svc.find_future_events(user_email=owner_email, target_date=current_date, target_time=current_time)
+    if not events_to_modify:
+        return f"Belirttiğiniz eski tarih ve saatte ({current_date} {current_time}) size ait bir randevu bulunamadı."
+    if len(events_to_modify) > 1:
+        return "Belirttiğiniz kriterlere uyan birden fazla randevu bulundu. Lütfen daha spesifik bilgi verin."
+
+    event_to_modify = events_to_modify[0]
+    event_id = event_to_modify.get('id')
+    event_summary = event_to_modify.get('summary', 'Randevu')
+
+    old_start_dt = datetime.datetime.fromisoformat(event_to_modify['start']['dateTime'])
+    old_end_dt = datetime.datetime.fromisoformat(event_to_modify['end']['dateTime'])
+
+    # 2. Adım: Yeni zaman için müsaitlik kontrolü yap.
+    duration = old_end_dt - old_start_dt
+    new_start_dt = datetime.datetime.fromisoformat(f"{new_date}T{new_time}")
+    new_end_dt = new_start_dt + duration
+
+    if not await svc.check_availability(new_start_dt, new_end_dt):
+        return f"Üzgünüm, istediğiniz yeni zaman ({new_date} {new_time}) dolu. Lütfen başka bir zaman deneyin."
+
+    # 3. Adım: Randevuyu yeni zamana güncelle.
+    updated_event = await svc.update_calendar_event(event_id, new_start_dt, new_end_dt)
+    if updated_event:
+        return f"Harika! Randevunuz başarıyla {new_date} tarihi, saat {new_time} olarak güncellendi."
+    else:
+        return "Randevu güncellenirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
+

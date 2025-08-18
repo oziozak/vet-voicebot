@@ -14,6 +14,13 @@ from .tool_schemas import (AppointmentCreateInput,
                             CancellationInput,
                             ListAppointmentsInput,
                           )
+from time import perf_counter
+from observability import (
+    increment_metric,
+    observe_duration,
+    log_tool_start,
+    log_tool_end,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +41,10 @@ async def create_appointment(appointment_date: str,
     """
 
     logger.info(f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}, Telefon: {owner_phone}")
+    increment_metric("tool_calls", {"tool": "create_appointment"})
+    log_tool_start("create_appointment", owner_email=(owner_email or "")[:64])
+    _t0 = perf_counter()
+
     async with database.SessionLocal() as db:
 
         # 1. Adım: Kullanıcıyı bul veya oluştur.
@@ -80,7 +91,11 @@ async def create_appointment(appointment_date: str,
                 owner_phone = owner_phone,
                   )
         except Exception:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "create_appointment", "status": "invalid"})
+            log_tool_end("create_appointment", status="invalid", duration_ms=dur, reason="bad_input")
             return "Tarih/saat formatı geçersiz olabilir (YYYY-AA-GG ve SS:DD). Lütfen kontrol edip tekrar dener misiniz?"
+
 
         # 3. Adım: Tüm detayları ve ID'leri toplayıp randevu servisini çağır.
         details = {
@@ -97,7 +112,11 @@ async def create_appointment(appointment_date: str,
 
         # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
         status = result.get("status")
+        dur = (perf_counter() - _t0) * 1000
         if status == "success":
+            final_owner_email = details.get("owner_email") or "belirtilmedi"
+            observe_duration("tool_duration_ms", dur, {"tool": "create_appointment", "status": "success"})
+            log_tool_end("create_appointment", status="success", duration_ms=dur, owner_email=final_owner_email)
             return f"Randevu başarıyla oluşturuldu. Onay {final_owner_email} adresine gönderildi."
 
         if status == "suggestion":
@@ -105,6 +124,8 @@ async def create_appointment(appointment_date: str,
             human = format_datetime_for_speech(alt_start)
             return f"Belirttiğiniz saat dolu. {human} uygun. Uyar mı?"
 
+        observe_duration("tool_duration_ms", dur, {"tool": "create_appointment", "status": "error"})
+        log_tool_end("create_appointment", status="error", duration_ms=dur)
         return "Randevu oluşturulurken bir sorun oluştu, lütfen tekrar deneyin."
 
 
@@ -115,6 +136,15 @@ async def find_and_confirm_cancellation( owner_email: str, appointment_date: Opt
     Randevu bulunursa, kullanıcıya iptal işlemi için bir onay sorusu yöneltir.
     Bu araç SİLMEZ, sadece bulur ve onay ister.
     """
+    increment_metric("tool_calls", {"tool": "find_and_confirm_cancellation"})
+    log_tool_start(
+        "find_and_confirm_cancellation",
+        owner_email=(owner_email or "")[:64],
+        date=(appointment_date or ""),
+        time=(appointment_time or "")
+    )
+    _t0 = perf_counter()
+
     try:
         payload = FindCancellationInput(
             owner_email=owner_email,
@@ -125,6 +155,9 @@ async def find_and_confirm_cancellation( owner_email: str, appointment_date: Opt
         appointment_date = payload.appointment_date
         appointment_time = payload.appointment_time
     except ValidationError:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "find_and_confirm_cancellation", "status": "invalid"})
+        log_tool_end("find_and_confirm_cancellation", status="invalid", duration_ms=dur, reason="bad_input")
         return f"'{owner_email}' ifadesi geçerli bir e-posta adresine benzemiyor veya tarih/saat formatı hatalı. Tarih için YYYY-AA-GG, saat için SS:DD formatını deneyin."
 
     cleaned_email = is_valid_email(owner_email)
@@ -142,12 +175,18 @@ async def find_and_confirm_cancellation( owner_email: str, appointment_date: Opt
     )
 
     if not found_events:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "find_and_confirm_cancellation", "status": "empty"})
+        log_tool_end("find_and_confirm_cancellation", status="empty", duration_ms=dur, matches=0)
         return "Belirtilen tarih, saat ve e-posta adresiyle eşleşen bir randevu bulunamadı."
     if len(found_events) > 1:
         event_options = [
             f"'{event['summary']}' ({format_datetime_for_speech(event['start'].get('dateTime'))})"
             for event in found_events
         ]
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "find_and_confirm_cancellation", "status": "ambiguous"})
+        log_tool_end("find_and_confirm_cancellation", status="ambiguous", duration_ms=dur, matches=len(found_events))
         return (f"Bu e-posta adresiyle eşleşen birden fazla randevu buldum: {', '.join(event_options)}. "
                 f"Lütfen hangisini iptal etmek istediğinizi daha spesifik belirtin (örneğin tarih ve saat vererek).") #TODO: daha speksifik olun kısmını daha iyi yapabiliriz
 
@@ -162,6 +201,9 @@ async def find_and_confirm_cancellation( owner_email: str, appointment_date: Opt
     user_facing_question = f"Anladım. '{human_readable_time}' zamanındaki '{event_summary}' başlıklı randevunuzu iptal etmek istediğinize emin misiniz?"
     agent_facing_instruction = f"Kullanıcıya şu soruyu sor: '{user_facing_question}'. Eğer kullanıcı bu işlemi onaylarsa, BİR SONRAKİ ADIMDA 'confirm_cancellation' aracını event_id='{event_id}' parametresiyle ÇAĞIR."
 
+    dur = (perf_counter() - _t0) * 1000
+    observe_duration("tool_duration_ms", dur, {"tool": "find_and_confirm_cancellation", "status": "success"})
+    log_tool_end("find_and_confirm_cancellation", status="success", duration_ms=dur, event_id=event_id)
     return agent_facing_instruction
 
 @tool
@@ -171,11 +213,18 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
     'reason' parametresi kullanıcının onaylama ifadesidir (örneğin 'evet, onayla' veya 'evet, eminim').
     'event_id' parametresi, bir önceki adımdaki find_and_confirm_cancellation aracının bulduğu ID olmalıdır.
     """
+    increment_metric("tool_calls", {"tool": "confirm_cancellation"})
+    log_tool_start("confirm_cancellation", event_id=(event_id or "")[:64])
+    _t0 = perf_counter()
+
     # Bu fonksiyon da I/O yaptığı için (Google Calendar) async olmalı
     logger.info(f"Tool 'confirm_cancellation' çağrıldı. Event ID: {event_id}")
     try:
         _ = CancellationInput(event_id=event_id, reason=reason)
     except ValidationError:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "confirm_cancellation", "status": "invalid"})
+        log_tool_end("confirm_cancellation", status="invalid", duration_ms=dur, reason="bad_input")
         return "Randevu ID’si ve onay ifadesi gerekiyor."
 
     if not event_id:
@@ -183,6 +232,9 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
 
     event = await svc.get_event_details(event_id)
     if not event:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "confirm_cancellation", "status": "not_found"})
+        log_tool_end("confirm_cancellation", status="not_found", duration_ms=dur)
         return "İptal edilecek randevu takvimde bulunamadı."
 
     description = event.get('description', '')
@@ -193,9 +245,14 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
     email_match = re.search(r'\((\S+@\S+)\)', description)
     owner_email = email_match.group(1) if email_match else None
 
+    dur = (perf_counter() - _t0) * 1000
     if await svc.delete_calendar_event(event_id):
+        observe_duration("tool_duration_ms", dur, {"tool": "confirm_cancellation", "status": "success"})
+        log_tool_end("confirm_cancellation", status="success", duration_ms=dur, owner_email=(owner_email or ""))
         return "Randevunuz takvimden başarıyla silinmiştir. Başka bir konuda yardımcı olabilir miyim?"
     else:
+        observe_duration("tool_duration_ms", dur, {"tool": "confirm_cancellation", "status": "error"})
+        log_tool_end("confirm_cancellation", status="error", duration_ms=dur)
         return "Randevu silinirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
 
 @tool
@@ -204,7 +261,9 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
     Bir kullanıcının e-posta adresine göre gelecekteki tüm randevularını listelemek için kullanılır.
     Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim') sorduğunda bu aracı kullan.
     """
-
+    increment_metric("tool_calls", {"tool": "list_appointments"})
+    log_tool_start("list_appointments", owner_email=(owner_email or "")[:64])
+    _t0 = perf_counter()
     logger.info(f"Tool 'list_appointments' çağrıldı. E-posta: {owner_email}")
 
     async with database.SessionLocal() as db:
@@ -214,6 +273,9 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
                 data = ListAppointmentsInput(owner_email=owner_email)
                 owner_email = data.owner_email
             except Exception:
+                dur = (perf_counter() - _t0) * 1000
+                observe_duration("tool_duration_ms", dur, {"tool": "list_appointments", "status": "invalid"})
+                log_tool_end("list_appointments", status="invalid", duration_ms=dur, reason="bad_email")
                 return "E-posta adresini doğru formatta girer misiniz"
 
         if not owner_email and owner_phone:
@@ -231,13 +293,21 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
         found_events = await svc.find_future_events(user_email=cleaned_email)
 
         if not found_events:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "list_appointments", "status": "empty"})
+            log_tool_end("list_appointments", status="empty", duration_ms=dur, found=0)
             return f"{cleaned_email} adresine kayıtlı gelecek bir randevu bulunamadı."
+
         lines = []
         for ev in found_events:
             summary = ev.get('summary', 'Randevu')
             start = ev['start'].get('dateTime')
             human = format_datetime_for_speech(start)
             lines.append(f"- {summary}, {human}")
+
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "list_appointments", "status": "success"})
+        log_tool_end("list_appointments", status="success", duration_ms=dur, found=len(found_events))
         return "Elbette, yaklaşan randevularınız:\n" + "\n".join(lines)
 
 @tool
@@ -247,6 +317,9 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
     Kullanıcı 'randevumu ... tarihinden ... tarihine al' gibi bir ifade kullandığında bu aracı çağır.
     Bu araç beş parametre alır: sahibin e-postası, mevcut randevunun tarihi ve saati, yeni istenen tarih ve saat.
     """
+    increment_metric("tool_calls", {"tool": "modify_appointment"})
+    log_tool_start("modify_appointment", owner_email=(owner_email or "")[:64])
+    _t0 = perf_counter()
 
     logger.info(f"Tool 'modify_appointment' çağrıldı: {owner_email} için {current_date} {current_time} -> {new_date} {new_time}")
     try:
@@ -261,11 +334,17 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
         current_date, current_time = payload.current_date, payload.current_time
         new_date, new_time = payload.new_date, payload.new_time
     except Exception:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "invalid"})
+        log_tool_end("modify_appointment", status="invalid", duration_ms=dur, reason="bad_input")
         return "Tarih/saat veya e-posta formatı hatalı. Lütfen kontrol edelim."
 
     # 1. Adım: Değiştirilecek olan mevcut randevuyu bul.
     events_to_modify = await svc.find_future_events(user_email=owner_email, target_date=current_date, target_time=current_time)
     if not events_to_modify:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "not_found"})
+        log_tool_end("modify_appointment", status="not_found", duration_ms=dur)
         return f"Belirttiğiniz eski tarih ve saatte ({current_date} {current_time}) size ait bir randevu bulunamadı."
     if len(events_to_modify) > 1:
         return "Belirttiğiniz kriterlere uyan birden fazla randevu bulundu. Lütfen daha spesifik bilgi verin."
@@ -276,19 +355,27 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
 
     old_start_dt = datetime.datetime.fromisoformat(event_to_modify['start']['dateTime'])
     old_end_dt = datetime.datetime.fromisoformat(event_to_modify['end']['dateTime'])
-
     # 2. Adım: Yeni zaman için müsaitlik kontrolü yap.
     duration = old_end_dt - old_start_dt
     new_start_dt = datetime.datetime.fromisoformat(f"{new_date}T{new_time}")
     new_end_dt = new_start_dt + duration
 
     if not await svc.check_availability(new_start_dt, new_end_dt):
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "unavailable"})
+        log_tool_end("modify_appointment", status="unavailable", duration_ms=dur)
         return f"Üzgünüm, istediğiniz yeni zaman ({new_date} {new_time}) dolu. Lütfen başka bir zaman deneyin."
 
     # 3. Adım: Randevuyu yeni zamana güncelle.
     updated_event = await svc.update_calendar_event(event_id, new_start_dt, new_end_dt)
     if updated_event:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "success"})
+        log_tool_end("modify_appointment", status="success", duration_ms=dur)
         return f"Harika! Randevunuz başarıyla {new_date} tarihi, saat {new_time} olarak güncellendi."
     else:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "error"})
+        log_tool_end("modify_appointment", status="error", duration_ms=dur)
         return "Randevu güncellenirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
 

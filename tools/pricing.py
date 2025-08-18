@@ -1,12 +1,20 @@
 from langchain.tools import tool
 from .nlp import get_zemberek
-from fuzzywuzzy import process
+try:
+    from rapidfuzz import process  # alias'ı 'process' olarak koruyoruz
+    from rapidfuzz.fuzz import WRatio
+except Exception:  # rapidfuzz yoksa
+    from fuzzywuzzy import process  # tests: pricing.process.extractOne patch'i aynı kalır
+    from fuzzywuzzy.fuzz import WRatio
+
 import logging
 import database
 from settings import settings
 
 
 logger = logging.getLogger(__name__)
+MATCH_THRESHOLD = 70
+
 @tool
 async def query_price(user_query: str) -> str:
     """Bir veterinerlik hizmetinin (muayene, aşı, kısırlaştırma gibi) fiyatını öğrenmek için kullanılır. Kullanıcının orijinal ve tam sorusunu girdi olarak alır. Örnek: 'Kedi muayenesi ne kadar?'"""
@@ -47,7 +55,7 @@ async def query_price(user_query: str) -> str:
 
         # fuzzywuzzy ile en olası hizmeti bulalım (benzerlik skoru > 75)
         # process.extractOne, en iyi eşleşmeyi ve skorunu döndürür.
-        best_match = process.extractOne(clean_query, all_services_from_db, score_cutoff=75)
+        best_match = process.extractOne(clean_query, all_services_from_db, scorer=WRatio)
 
         if not best_match:
             return "Fiyatını sorduğunuz hizmeti (muayene, aşı vb.) anlayamadım veya sistemde kayıtlı değil."
@@ -55,6 +63,8 @@ async def query_price(user_query: str) -> str:
         detected_service = best_match[0]  # Eşleşen hizmetin adı
         match_score = best_match[1]  # Benzerlik skoru (0-100)
         logger.info(f"Fuzzy matching sonucu: '{detected_service}' bulundu (Skor: {match_score})")
+
+
 
         animal_column = settings.ANIMAL_COLUMN_MAP.get(detected_animal)
         price = await database.get_service_price(db, detected_service, animal_column)
@@ -70,4 +80,5 @@ async def query_price(user_query: str) -> str:
             return response_text.encode('utf-8', 'replace').decode('utf-8') #error veriyor bazen onu düzeltiyor
         else:
             return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
+
 

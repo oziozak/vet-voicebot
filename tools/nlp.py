@@ -1,22 +1,49 @@
-from utils import initialize_zemberek
 import logging
 
 logger = logging.getLogger(__name__)
 
 zemberek_morphology = None
-_zemberek = None
+
+def _create_morphology():
+    """
+    Zemberek'i mümkün olan en hafif yoldan başlatır.
+    utils.initialize_zemberek() varsa onu kullanır; yoksa doğrudan TurkishMorphology yaratmayı dener.
+    Başarısız olursa None döner (uygulama gracefully degrade eder).
+    """
+    # 1) Varsa utils.initialize_zemberek() kullan
+    try:
+        from utils import initialize_zemberek  # type: ignore
+        try:
+            morph = initialize_zemberek()
+            if morph:
+                return morph
+        except Exception as e:
+            logger.warning("utils.initialize_zemberek() başarısız: %s", e)
+    except Exception:
+        pass
+
+    # 2) Doğrudan Zemberek import & create
+    try:
+        from zemberek.morphology.turkish_morphology import TurkishMorphology  # type: ignore
+        return TurkishMorphology.create_with_defaults()
+    except Exception as e:
+        logger.warning("Zemberek başlatılamadı: %s", e)
+        return None
+
 def get_zemberek():
-    """Zemberek’i ilk kullanımda başlatır (lazy-load)."""
-    global _zemberek, zemberek_morphology
+    """
+    Lazy + cache: İlk çağrıda başlatır, sonra aynı instance'ı döndürür.
+    Testler bu modülde `zemberek_morphology`'yi patch'leyebilir.
+    """
+    global zemberek_morphology
     if zemberek_morphology is not None:
         return zemberek_morphology
-    if _zemberek is None:
-        try:
-            logger.info("Zemberek NLP motoru başlatılıyor...")
-            _zemberek = initialize_zemberek()
-            zemberek_morphology = _zemberek
-            logger.info("Zemberek NLP motoru hazır.")
-        except Exception as e:
-            logger.error(f"Zemberek başlatılamadı: {e}", exc_info=True)
-            _zemberek = None
-    return _zemberek
+    zemberek_morphology = _create_morphology()
+    return zemberek_morphology
+
+def reset_zemberek():
+    """
+    Testler için cache temizleme yardımcı fonksiyonu.
+    """
+    global zemberek_morphology
+    zemberek_morphology = None

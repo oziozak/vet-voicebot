@@ -39,8 +39,10 @@ KULLANIM AKIŞI
 """
 
 import logging
-import inspect
+import time
+import re
 import json
+import asyncio
 from typing import Optional
 from fastapi import FastAPI, Request, Depends, HTTPException, status
 from fastapi.responses import Response, HTMLResponse, RedirectResponse, JSONResponse
@@ -50,6 +52,7 @@ from contextlib import asynccontextmanager
 from twilio.twiml.voice_response import VoiceResponse, Gather
 from twilio.request_validator import RequestValidator
 from sqlalchemy.ext.asyncio import AsyncSession
+from urllib.parse import quote_plus
 
 # Kendi modüllerimiz
 from agent import LangChainAgent
@@ -66,6 +69,9 @@ logger = logging.getLogger(__name__)
 agent = LangChainAgent()
 templates = Jinja2Templates(directory="templates")
 validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
+ONAY_RE = re.compile(r"\b(evet|onaylıyorum|onay veriyorum|tamamdır)\b", re.I)
+SPEECH_CACHE_TTL_SEC = 180
+SPEECH_CACHE: dict[str, dict] = {}
 
 class CustomAuthBackend(AuthenticationBackend):
     async def login(self, strategy, user: User) -> Response:
@@ -142,10 +148,32 @@ app.include_router(
 # ---------------------------------------------------------------------
 # Yardımcılar
 # ---------------------------------------------------------------------
-def build_gather_verb(say_text: str | None = None) -> Gather:
+def _normalize_caller_phone(s: str | None, fallback: str | None = None) -> str | None:
+    """Query'den gelen '+' boşluğa dönüşebiliyor; formdaki From'u tercih et.
+    Boşlukları kırp, başı '+' değil ve rakamla başlıyorsa '+' ekle."""
+    s = (s or "").strip()
+    if (not s) and fallback:
+        s = (fallback or "").strip()
+    if s and s[0].isdigit():  # örn. ' 9055...' gibi durumlar
+        s = "+" + s
+    return s or None
+
+def build_action_url(path: str, caller_phone: str | None) -> str:
+
+    if not path.startswith("/"):
+        path = "/" + path
+    if caller_phone:
+        return f"{path}?caller_phone={caller_phone}"
+    return path
+
+def build_gather_verb(say_text: str | None = None,
+                      caller_phone: str | None = None,
+                      next_path: str = "/handle-speech",
+                      speech_timeout: str = "auto",) -> Gather:
     g = Gather(
         input="speech",
-        action="/handle-speech",
+        #action="/handle-speech",
+        action=build_action_url(next_path, caller_phone),
         method="POST",
         speech_timeout="auto",
         language="tr-TR",
@@ -154,6 +182,18 @@ def build_gather_verb(say_text: str | None = None) -> Gather:
     if say_text:
         g.say(say_text, language="tr-TR")
     return g
+
+def cache_set_speech(call_sid: str, text: str) -> str|None:
+    SPEECH_CACHE[call_sid] = {"text": text, "ts": time.time()}
+
+def cache_get_speech(call_sid: str) -> str|None:
+    item = SPEECH_CACHE.get(call_sid)
+    if not item:
+        return None
+    if time.time() - item["ts"] > SPEECH_CACHE_TTL_SEC:
+        SPEECH_CACHE.pop(call_sid, None)
+        return None
+    return item["text"]
 
 # Bu fonksiyon, sadece 'admin' veya 'personel' rolündeki kullanıcıların
 # devam etmesine izin veren bir güvenlik katmanı görevi görür.
@@ -239,7 +279,8 @@ async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_s
         logger.warning(f"Kişiselleştirme sırasında hata: {e}")
 
     vr = VoiceResponse()
-    vr.append(build_gather_verb(greeting_message))  # action = "/handle-speech"
+    #vr.append(build_gather_verb(greeting_message))  # action = "/handle-speech"
+    vr.append(build_gather_verb(say_text=greeting_message, caller_phone=caller_phone_number))
     return Response(content=str(vr), media_type="application/xml")
 
 
@@ -264,10 +305,43 @@ async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_s
     user_text: Optional[str] = form.get("SpeechResult")
     log.info("-> Twilio Transkripti: %r", user_text)
 
-    if not user_text:
+    if user_text and ONAY_RE.search(user_text):
         vr = VoiceResponse()
-        vr.append(build_gather_verb("Üzgünüm, sizi duyamadım. Lütfen tekrar eder misiniz?"))
+        vr.say("Onayınız alındı, randevunuzu oluşturuyorum.", language="tr-TR")
+
+        cache_set_speech(call_sid, user_text)  # stage2 kullanacak
+        redirect_url = build_action_url("/confirm-stage2", caller_phone)
+        join = "&" if "?" in redirect_url else "?"
+        redirect_url = f"{redirect_url}{join}call_sid={quote_plus(call_sid)}"
+        vr.redirect(redirect_url, method="POST")
         return Response(content=str(vr), media_type="application/xml")
+
+    if user_text:
+        cache_set_speech(call_sid, user_text)
+
+    vr = VoiceResponse()
+    vr.say("Bir saniye, kontrol ediyorum...", language="tr-TR")
+
+    # stage2'ye geç – state'i taşı
+    redirect_url = build_action_url("/handle-speech-stage2", caller_phone)
+    # CallSid'i de ekle ki stage2 cache'ten çeksin
+    join = "&" if "?" in redirect_url else "?"
+    redirect_url = f"{redirect_url}{join}call_sid={quote_plus(call_sid)}"
+
+    vr.redirect(redirect_url, method="POST")
+    return Response(content=str(vr), media_type="application/xml")
+
+
+
+@app.post("/handle-speech-stage2")
+async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_async_session)):
+    await verify_twilio(request)
+    q = request.query_params
+    form = await request.form()
+    caller_phone = _normalize_caller_phone(q.get("caller_phone"), fallback=form.get("From"))
+    call_sid = q.get("call_sid")  # stage1'de geçtik
+    user_text = cache_get_speech(call_sid) if call_sid else None
+    logger.info("stage2 user_text: %r", user_text)
 
     user_context = ""
     try:
@@ -276,38 +350,71 @@ async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_s
             if user:
                 pets = await get_user_pets(db, user.id)
                 user_context_obj = {
-                    "owner" : {
+                    "owner": {
                         "full_name": user.full_name,
                         "email": user.email,
                         "phone": user.phone_number,
                     },
-                    "pets":[{"name": p.pet_name, "species": (p.species or "")} for p in pets],
+                    "pets": [{"name": p.pet_name, "species": (p.species or "")} for p in pets],
                 }
                 user_context = json.dumps(user_context_obj, ensure_ascii=False)
     except Exception as e:
         logger.warning(f"user_context hazırlanırken hata: {e}")
-    # 2) (Opsiyonel) Ajan cevabı üret — burada kendi ajan entegrasyonunu bağla
-    # ------------------------------------------------------------------
-    # ÖRNEK SKELET (projendeki gerçek çağrıyı buraya koy):
-    #
-    # agent = LangChainAgent()  # Eğer singleton/dependency ise buna göre düzenle
-    # agent_reply = await agent.run(user_text, caller_phone=caller_phone)
-    #
-    # Şimdilik basit echo ile devam ediyoruz:
+
     try:
-        result = await agent.run(user_input=user_text, user_context=user_context)
-        agent_reply = (result or {}).get("output") or "Kısa bir bilgi rica edebilir miyim?"
+        result = await agent.run(user_input=user_text or "", user_context=user_context)
+        agent_reply = (result or {}).get("output") or "Devam etmek ister misiniz?"
         logger.info(f"<- Agent cevabı: '{agent_reply}'")
-
     except Exception as e:
-        logger.error(f"❌ Agent çalışırken hata: {e}", exc_info=True)
+        logger.error(f"❌ Agent stage2 hata: {e}", exc_info=True)
         agent_reply = "Şu an yanıt veremiyorum, birazdan tekrar deneyelim mi?"
-    # ------------------------------------------------------------------
 
-    # 3) Ajan yanıtını söyle ve bir tur daha konuşma topla
     vr = VoiceResponse()
-    #vr.say(agent_reply, language="tr-TR")
-    #vr.append(build_gather_verb())  # tekrar dinle (action="/handle-speech")
-    vr.append(build_gather_verb(say_text=agent_reply))  # agent_reply'ı parametre olarak verin, eğer akış kesilirse hata burada
+    vr.append(
+        build_gather_verb(
+            say_text=agent_reply,
+            caller_phone=caller_phone,
+            next_path="/handle-speech",  # bir tur daha
+            speech_timeout="auto",
+        )
+    )
     return Response(content=str(vr), media_type="application/xml")
+
+@app.post("/confirm-stage2")
+async def confirm_stage2(request: Request, db: AsyncSession = Depends(get_async_session)):
+    """
+    Arayanın 'Evet onaylıyorum' gibi yanıtlarından sonra tetiklenir.
+    - Agent zincirinde create_appointment tool'u çalışır.
+    - Gerçek randevu oluşturma işi arka planda yapılır (kullanıcı beklemez).
+    - Twilio'ya hızlı bir yanıt (Say + Gather) dönülür.
+    """
+    await verify_twilio(request)
+    form = await request.form()
+
+    caller_phone = form.get("From")
+    call_sid = form.get("CallSid", "unknown")
+    user_text = form.get("SpeechResult", "")
+
+    log = logging.LoggerAdapter(logger, extra={"call_sid": call_sid, "caller": caller_phone})
+    log.info("✅ Onay aşaması başlatıldı: %r", user_text)
+
+    # Konuşmayı cache’e koy (gerekirse)
+    cache_set_speech(call_sid, user_text)
+
+    # Randevu oluşturmayı arka plana at
+    async def background_finalize():
+        try:
+            result = await agent.run(user_input=user_text, user_context="finalize")
+            logger.info(f"Finalize sonucu: {result}")
+        except Exception as e:
+            logger.error(f"❌ Finalize sırasında hata: {e}", exc_info=True)
+
+    asyncio.create_task(background_finalize())
+
+    # Kullanıcıya hızlı bir yanıt dön
+    vr = VoiceResponse()
+    vr.say("Randevunuzu oluşturuyorum, birazdan SMS ile bilgilendirileceksiniz.", language="tr-TR")
+    vr.append(build_gather_verb("Başka bir konuda yardımcı olabilir miyim?"))
+    return Response(content=str(vr), media_type="application/xml")
+
 

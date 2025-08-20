@@ -15,6 +15,7 @@ import uuid
 from dotenv import load_dotenv
 from database import ensure_idempotent, SessionLocal, find_user_by_email_for_sms
 from notifications import send_sms
+from slot_cache import get_cached_slots, set_cached_slots, drop_slot
 import re
 from tenacity import retry, stop_after_attempt, wait_random_exponential, retry_if_exception_type, before_sleep_log
 
@@ -205,6 +206,9 @@ async def schedule_event(user_id: uuid.UUID, pet_id: int, details: dict) -> dict
 
         if await check_availability(start, end):
             event = await create_calendar_event(summary, description, start, end, attendees=[{'email': owner_email}])
+            day_str = start.strftime("%Y-%m-%d")
+            time_str = start.strftime("%H:%M")
+            drop_slot(day_str, time_str)
             human = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
             service_label = (service or "randevu").strip().capitalize()
             owner = full_name or "Değerli müşterimiz"
@@ -229,6 +233,18 @@ async def check_availability(start: datetime.datetime, end: datetime.datetime, v
     """
     returns True if the slot wanted by the user is available false otherwise
     """
+
+    if settings.SLOT_CACHE_ENABLED:
+        day_str = start.strftime("%Y-%m-%d")
+        time_str = start.strftime("%H:%M")
+        cached_slots = get_cached_slots(day_str)
+        if cached_slots is not None:
+            is_available = time_str in cached_slots
+            logger.info(
+                f"ℹ️ Slot durumu önbellekten kontrol edildi: {day_str} {time_str} -> {'müsait' if is_available else 'dolu'}")
+            return is_available
+
+    logger.info("ℹ️ Önbellekte veri bulunamadı, Google Calendar'a soruluyor...")
 
     try:
         tz = pytz.timezone(settings.CALENDAR_TIMEZONE) # RFC3339 format (required by google calendar api)
@@ -453,6 +469,50 @@ async def update_calendar_event(event_id: str, new_start_time: datetime.datetime
     except Exception as e:
         logger.error(f"❌ Unexpected error on update event {event_id}: {e}", exc_info=True)
         return None
+
+
+async def refresh_available_slots_for_day(target_day: str) -> None:
+    """
+    Belirli bir gün için tüm müsait slotları hesaplar ve bunları önbelleğe yazar.
+    Ayarları settings.py dosyasından okur.
+    """
+    if not settings.SLOT_CACHE_ENABLED:
+        return
+
+    logger.info(f"Müsait slotlar hesaplanıyor ve önbelleğe alınıyor: {target_day}")
+    try:
+        # 1. O günkü tüm potansiyel slotları settings'e göre oluştur
+        all_possible_slots = set()
+        start_hour = settings.WORKING_HOURS_START
+        end_hour = settings.WORKING_HOURS_END
+        duration = settings.DEFAULT_APPOINTMENT_DURATION_MINUTES
+
+        current_time = datetime.datetime.strptime(f"{start_hour:02d}:00", "%H:%M")
+        end_time = datetime.datetime.strptime(f"{end_hour:02d}:00", "%H:%M")
+
+        while current_time < end_time:
+            all_possible_slots.add(current_time.strftime("%H:%M"))
+            current_time += datetime.timedelta(minutes=duration)
+
+        # 2. O günkü dolu randevuları (event) çek
+        booked_events = await find_future_events(target_date=target_day)
+
+        # 3. Dolu slotları saat formatına çevir
+        booked_slots = set()
+        for event in booked_events:
+            start_iso = event.get('start', {}).get('dateTime', '')
+            if start_iso:
+                booked_time = datetime.datetime.fromisoformat(start_iso).strftime("%H:%M")
+                booked_slots.add(booked_time)
+
+        # 4. Müsait slotları hesapla ve önbelleğe yaz
+        available_slots = sorted(list(all_possible_slots - booked_slots))
+        set_cached_slots(target_day, available_slots)
+        logger.info(f"✅ {target_day} için {len(available_slots)} adet müsait slot önbelleğe alındı.")
+
+    except Exception as e:
+        logger.error(f"❌ Slot önbelleği yenilenirken hata: {e}", exc_info=True)
+
 
 
 @retry_google

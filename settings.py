@@ -62,4 +62,10 @@ class Settings(BaseSettings):
 
     SEND_TRANSACTIONAL_SMS: bool = True  # anlık onay/iptal/güncelleme SMS’leri
 
+    SLOT_CACHE_ENABLED: bool = True
+    SLOT_CACHE_HORIZON_DAYS: int = 7  # kaç günü önceden hazırla
+
+    WORKING_HOURS_START: int = 9
+    WORKING_HOURS_END: int = 18
+
 settings = Settings()

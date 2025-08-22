@@ -8,7 +8,7 @@ Basit slot cache:
 # slot_cache.py dosyasının yeni ve sade hali
 
 from __future__ import annotations
-from typing import Dict, List
+from typing import Dict, List, Tuple, Optional
 from dataclasses import dataclass, field
 import time
 import logging
@@ -16,37 +16,59 @@ from settings import settings
 
 logger = logging.getLogger(__name__)
 
-SlotKey = str
+# ---- Tipler ----
+CacheKey = Tuple[str, str]   # (clinic_id, "YYYY-MM-DD")
 Slots = List[str]
 
 @dataclass
 class CacheItem:
     slots: Slots = field(default_factory=list)
-    ts: float = 0.0
+    ts: float = field(default_factory=time.time)
 
-SLOT_CACHE: Dict[SlotKey, CacheItem] = {}
-DEFAULT_TTL = 60 * 70  # 70 dakika
+# Basit bellek içi cache
+SLOT_CACHE: Dict[CacheKey, CacheItem] = {}
 
-def _expired(item: CacheItem, ttl: int) -> bool:
-    return (time.time() - item.ts) > ttl
-
-def get_cached_slots(day: SlotKey, ttl: int = DEFAULT_TTL) -> Slots | None:
-    if not settings.SLOT_CACHE_ENABLED: return None
-    item = SLOT_CACHE.get(day)
-    if not item or _expired(item, ttl):
-        SLOT_CACHE.pop(day, None)
+# ---- API ----
+def get_cached_slots(clinic_id: str, day_iso: str) -> Optional[Slots]:
+    """
+    Cache'te varsa kopyasını döner, yoksa None.
+    """
+    if not settings.SLOT_CACHE_ENABLED:
         return None
+    item = SLOT_CACHE.get((clinic_id, day_iso))
+    if not item:
+        return None
+    # Kopya döneriz ki dışarıda mutate edilmesin
     return list(item.slots)
 
-def set_cached_slots(day: SlotKey, slots: Slots) -> None:
-    if not settings.SLOT_CACHE_ENABLED: return
-    SLOT_CACHE[day] = CacheItem(slots=list(slots), ts=time.time())
+def set_cached_slots(clinic_id: str, day_iso: str, slots: Slots) -> None:
+    """
+    Belirtilen klinik+gün için slot listesini yazar.
+    """
+    if not settings.SLOT_CACHE_ENABLED:
+        return
+    SLOT_CACHE[(clinic_id, day_iso)] = CacheItem(slots=list(slots))
 
-def drop_slot(day: SlotKey, hhmm: str) -> None:
-    if not settings.SLOT_CACHE_ENABLED: return
-    item = SLOT_CACHE.get(day)
-    if not item: return
+def drop_slot(clinic_id: str, day_iso: str, hhmm: str) -> None:
+    """
+    Cache'teki tek bir slotu düşer (randevu oluşturma vb. sonrası).
+    """
+    if not settings.SLOT_CACHE_ENABLED:
+        return
+    key = (clinic_id, day_iso)
+    item = SLOT_CACHE.get(key)
+    if not item:
+        return
     if hhmm in item.slots:
         item.slots.remove(hhmm)
         item.ts = time.time()
-        logger.info(f"Cache'den düşüldü: Gün={day}, Slot={hhmm}")
+        logger.info(f"Cache drop: clinic={clinic_id} day={day_iso} slot={hhmm}")
+
+
+# ---- Yardımcılar (opsiyonel/test) ----
+def clear_clinic_day(clinic_id: str, day_iso: str) -> None:
+    SLOT_CACHE.pop((clinic_id, day_iso), None)
+
+
+def clear_all() -> None:
+    SLOT_CACHE.clear()

@@ -378,4 +378,3 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
         observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "error"})
         log_tool_end("modify_appointment", status="error", duration_ms=dur)
         return "Randevu güncellenirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
-

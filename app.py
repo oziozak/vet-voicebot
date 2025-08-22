@@ -43,8 +43,8 @@ import time
 import re
 import json
 import asyncio
-from typing import Optional
-from fastapi import FastAPI, Request, Depends, HTTPException, status
+from typing import Optional, Dict, Any
+from fastapi import FastAPI, Request, Depends, HTTPException, status, APIRouter
 from fastapi.responses import Response, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi_users.authentication import AuthenticationBackend
 from fastapi.templating import Jinja2Templates
@@ -57,15 +57,16 @@ from urllib.parse import quote_plus
 # Kendi modüllerimiz
 from agent import LangChainAgent
 from schemas import UserRead, UserUpdate
-from appointment_service import find_future_events
+from appointment_service import find_future_events, ClinicCtx, default_clinic_ctx, fetch_available_slots
 import logger_config
-from database import create_tables, User, get_async_session, find_user_by_phone, get_user_pets
+from database import create_tables, User, get_async_session, find_user_by_phone, get_user_pets, find_clinic_by_slug, find_clinic_by_twilio_number
 from auth import auth_backend, fastapi_users, google_oauth_client
 from scheduler import initialize_scheduler
 from settings import settings
 
 logger_config.setup_logging()
 logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/v1", tags=["Klinik API"])
 agent = LangChainAgent()
 templates = Jinja2Templates(directory="templates")
 validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
@@ -158,22 +159,27 @@ def _normalize_caller_phone(s: str | None, fallback: str | None = None) -> str |
         s = "+" + s
     return s or None
 
-def build_action_url(path: str, caller_phone: str | None) -> str:
+def build_action_url(path: str, caller_phone: str | None, clinic_id: str|None) -> str:
 
     if not path.startswith("/"):
         path = "/" + path
-    if caller_phone:
-        return f"{path}?caller_phone={caller_phone}"
-    return path
+    params = []
+    if caller_phone: params.append(f"caller_phone={quote_plus(caller_phone)}")
+    if clinic_id: params.append(f"clinic_id={quote_plus(clinic_id)}")
+
+    query_string = "&".join(params)
+    return f"{path}?{query_string}" if query_string else path
 
 def build_gather_verb(say_text: str | None = None,
                       caller_phone: str | None = None,
+                      clinic_id: str|None = None,
                       next_path: str = "/handle-speech",
                       speech_timeout: str = "auto",) -> Gather:
+    action_url = build_action_url(next_path, caller_phone, clinic_id)
     g = Gather(
         input="speech",
         #action="/handle-speech",
-        action=build_action_url(next_path, caller_phone),
+        action=action_url,
         method="POST",
         speech_timeout="auto",
         language="tr-TR",
@@ -205,6 +211,78 @@ async def get_current_personel_user(user: User = Depends(fastapi_users.current_u
             detail="Bu sayfaya erişim yetkiniz bulunmamaktadır."
         )
     return user
+
+def _get_clinic_cfg_by_slug(slug: Optional[str]) -> Optional[Dict[str, Any]]:
+    """
+    settings.CLINIC_CONFIGS içinden slug bulur (opsiyonel).
+    Tanımlı değilse None döner.
+    """
+    cfgs = getattr(settings, "CLINIC_CONFIGS", None)
+    if not cfgs or not slug:
+        return None
+    return cfgs.get(slug)
+
+def _resolve_slug_by_phone(to_number: Optional[str]) -> Optional[str]:
+    """
+    settings.CLINIC_PHONE_MAP içinden telefon -> slug map (opsiyonel).
+    """
+    mp = getattr(settings, "CLINIC_PHONE_MAP", None)
+    if not mp or not to_number:
+        return None
+    return mp.get(to_number)
+
+def _clinic_from_cfg(slug: str, cfg: Dict[str, Any]) -> ClinicCtx:
+    """
+    Bir konfig dict'inden ClinicCtx üretir.
+    """
+    return ClinicCtx(
+        id=slug,
+        calendar_id=cfg.get("calendar_id"),
+        timezone=cfg.get("timezone", getattr(settings, "CALENDAR_TIMEZONE", "Europe/Istanbul")),
+        working_hours_start=int(cfg.get("working_hours_start", settings.WORKING_HOURS_START)),
+        working_hours_end=int(cfg.get("working_hours_end", settings.WORKING_HOURS_END)),
+        slot_minutes=int(cfg.get("slot_minutes", getattr(settings, "DEFAULT_SLOT_MINUTES", 30))),
+    )
+
+async def get_clinic_ctx_from_request(request: Request, db: AsyncSession) -> ClinicCtx:
+    """
+    Çözüm sırası:
+      1) URL path param: {clinic_slug}
+      2) Query/Header: ?clinic_id= veya X-Clinic-ID
+      3) (Twilio) aranan numara (To) -> slug
+      4) Fallback: default_clinic_ctx()
+    """
+    clinic_model: Optional[ClinicCtx] = None
+    # 1) path param
+    slug = request.path_params.get("clinic_slug")
+    if slug:
+        clinic_model = await find_clinic_by_slug(db, slug)
+
+    # 2. Adım: Twilio 'To' numarasından bulmayı dene (Sesli aramalar için)
+    if not clinic_model:
+        try:
+            form_data = await request.form()
+            to_number = form_data.get("To")
+            if to_number:
+                clinic_model = await find_clinic_by_twilio_number(db, to_number)
+        except Exception:
+            pass  # Form verisi yoksa (örn: GET isteği) devam et
+
+    # 3. Adım: Eğer veritabanından bir klinik bulunduysa, onun bilgilerinden Ctx oluştur
+    if clinic_model:
+        logger.info(f"Klinik bağlamı veritabanından bulundu: {clinic_model.name}")
+        return ClinicCtx(
+            id=str(clinic_model.id),  # ID'yi string'e çevirmek daha güvenli
+            calendar_id=clinic_model.google_calendar_id,
+            timezone=clinic_model.timezone,
+            working_hours_start=clinic_model.working_hours_start.hour,
+            working_hours_end=clinic_model.working_hours_end.hour,
+            slot_minutes=clinic_model.appointment_duration_minutes,
+        )
+
+    # 4. Adım: Hiçbir şey bulunamazsa, son çare olarak varsayılanı kullan (settings'ten)
+    logger.warning("Klinik bağlamı bulunamadı, varsayılan (default) kullanılıyor.")
+    return default_clinic_ctx()
 
 # Örnek korumalı endpoint (sadece giriş yapanlar erişebilir)
 @app.get("/dashboard", response_class=HTMLResponse)
@@ -256,11 +334,13 @@ async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_s
     """
     await verify_twilio(request)
     form_data = await request.form()
-    call_sid = form_data.get("CallSid")
+    to_number = form_data.get("To")  # aranan numara
     caller_phone_number = form_data.get("From")  # Twilio'dan gelen arayan numara
+    call_sid = form_data.get("CallSid")
+    clinic = await get_clinic_ctx_from_request(request, db=db)
     logger.info(f"Gelen arama: {caller_phone_number}")
 
-    greeting_message = "Merhaba, ben Veti. Size nasıl yardımcı olabilirim?"
+    greeting_message = f"Merhaba, {clinic.id} kliniğine hoş geldiniz . Size nasıl yardımcı olabilirim?"
 
     try:
         # get_async_session dependency generator, FastAPI içinde yield eder;
@@ -280,7 +360,7 @@ async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_s
 
     vr = VoiceResponse()
     #vr.append(build_gather_verb(greeting_message))  # action = "/handle-speech"
-    vr.append(build_gather_verb(say_text=greeting_message, caller_phone=caller_phone_number))
+    vr.append(build_gather_verb(say_text=greeting_message, caller_phone=caller_phone_number, clinic_id=clinic.id))
     return Response(content=str(vr), media_type="application/xml")
 
 
@@ -295,6 +375,7 @@ async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_s
 
     await verify_twilio(request)
     caller_phone = request.query_params.get("caller_phone")
+    clinic_id = request.query_params.get("clinic_id")
     form = await request.form()
     if not caller_phone:
         caller_phone = form.get("From")
@@ -310,7 +391,7 @@ async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_s
         vr.say("Onayınız alındı, randevunuzu oluşturuyorum.", language="tr-TR")
 
         cache_set_speech(call_sid, user_text)  # stage2 kullanacak
-        redirect_url = build_action_url("/confirm-stage2", caller_phone)
+        redirect_url = build_action_url("/confirm-stage2", caller_phone, clinic_id)
         join = "&" if "?" in redirect_url else "?"
         redirect_url = f"{redirect_url}{join}call_sid={quote_plus(call_sid)}"
         vr.redirect(redirect_url, method="POST")
@@ -323,7 +404,7 @@ async def handle_speech(request: Request, db: AsyncSession = Depends(get_async_s
     vr.say("Bir saniye, kontrol ediyorum...", language="tr-TR")
 
     # stage2'ye geç – state'i taşı
-    redirect_url = build_action_url("/handle-speech-stage2", caller_phone)
+    redirect_url = build_action_url("/handle-speech-stage2", caller_phone, clinic_id)
     # CallSid'i de ekle ki stage2 cache'ten çeksin
     join = "&" if "?" in redirect_url else "?"
     redirect_url = f"{redirect_url}{join}call_sid={quote_plus(call_sid)}"
@@ -339,6 +420,7 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
     q = request.query_params
     form = await request.form()
     caller_phone = _normalize_caller_phone(q.get("caller_phone"), fallback=form.get("From"))
+    clinic = await get_clinic_ctx_from_request(request=request, db=db)  # Bu fonksiyon clinic_id'yi query'den bulacaktır.
     call_sid = q.get("call_sid")  # stage1'de geçtik
     user_text = cache_get_speech(call_sid) if call_sid else None
     logger.info("stage2 user_text: %r", user_text)
@@ -362,9 +444,9 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
         logger.warning(f"user_context hazırlanırken hata: {e}")
 
     try:
-        result = await agent.run(user_input=user_text or "", user_context=user_context)
+        result = await agent.run(user_input=user_text or "", user_context=user_context, clinic=clinic)
         agent_reply = (result or {}).get("output") or "Devam etmek ister misiniz?"
-        logger.info(f"<- Agent cevabı: '{agent_reply}'")
+        logger.info(f"<- Agent cevabı: '{agent_reply}' (Klinik: {clinic.id})")
     except Exception as e:
         logger.error(f"❌ Agent stage2 hata: {e}", exc_info=True)
         agent_reply = "Şu an yanıt veremiyorum, birazdan tekrar deneyelim mi?"
@@ -374,6 +456,7 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
         build_gather_verb(
             say_text=agent_reply,
             caller_phone=caller_phone,
+            clinic_id=clinic.id,
             next_path="/handle-speech",  # bir tur daha
             speech_timeout="auto",
         )
@@ -390,7 +473,7 @@ async def confirm_stage2(request: Request, db: AsyncSession = Depends(get_async_
     """
     await verify_twilio(request)
     form = await request.form()
-
+    clinic = await get_clinic_ctx_from_request(request)
     caller_phone = form.get("From")
     call_sid = form.get("CallSid", "unknown")
     user_text = form.get("SpeechResult", "")
@@ -404,7 +487,7 @@ async def confirm_stage2(request: Request, db: AsyncSession = Depends(get_async_
     # Randevu oluşturmayı arka plana at
     async def background_finalize():
         try:
-            result = await agent.run(user_input=user_text, user_context="finalize")
+            result = await agent.run(user_input=user_text, user_context="finalize", clinic=clinic)
             logger.info(f"Finalize sonucu: {result}")
         except Exception as e:
             logger.error(f"❌ Finalize sırasında hata: {e}", exc_info=True)
@@ -416,5 +499,20 @@ async def confirm_stage2(request: Request, db: AsyncSession = Depends(get_async_
     vr.say("Randevunuzu oluşturuyorum, birazdan SMS ile bilgilendirileceksiniz.", language="tr-TR")
     vr.append(build_gather_verb("Başka bir konuda yardımcı olabilir miyim?"))
     return Response(content=str(vr), media_type="application/xml")
+
+@router.get("/{clinic_slug}/slots", summary="Belirli bir gün için müsait slotları listeler")
+async def list_available_slots(request: Request, day: str, db: AsyncSession = Depends(get_async_session)):
+    """
+    Bir kliniğin belirtilen gündeki tüm müsait randevu saatlerini döndürür.
+    Tarih formatı: YYYY-MM-DD
+    """
+    clinic = await get_clinic_ctx_from_request(request, db=db)
+    slots = await fetch_available_slots(clinic, day)
+    return {"clinic_id": clinic.id, "day": day, "available_slots": slots}
+
+# ... (Mevcut /api/v1/appointments endpoint'inizi de bu yeni router'a taşıyıp {clinic_slug} ekleyebilirsiniz) ...
+
+# FastAPI uygulamasına yeni router'ı ekle
+app.include_router(router)
 
 

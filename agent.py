@@ -5,6 +5,8 @@ from langchain.agents import AgentExecutor, create_openai_tools_agent
 
 from langchain.memory import ConversationBufferMemory
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from functools import partial
+from appointment_service import ClinicCtx
 from tools.appointments import create_appointment, list_appointments, modify_appointment, confirm_cancellation, find_and_confirm_cancellation
 from tools.pricing import query_price
 from tools.nlp import get_zemberek
@@ -62,18 +64,28 @@ class LangChainAgent:
         # Ajan'ı ve Yürütücüyü oluştur
         # verbose=True, Ajan'ın "düşünce zincirini" terminalde görmemizi sağlar. Çok faydalıdır.
         self.agent = create_openai_tools_agent(self.llm, self.tools, self.prompt)
-        self.agent_executor = AgentExecutor(
+
+
+    async def run(self, user_input: str, clinic: ClinicCtx, user_context: str = "") -> dict:
+        """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
+        today_str = datetime.date.today().isoformat()
+
+        bound_tools = []
+        for tool_func in self.tools:
+            # LangChain'in @tool dekoratörü `args` adında bir dict ekler
+            if hasattr(tool_func, 'args') and 'clinic' in tool_func.args:
+                bound_tools.append(partial(tool_func, clinic))
+            else:
+                bound_tools.append(tool_func)
+
+        agent_executor = AgentExecutor(
             agent=self.agent,
-            tools=self.tools,
+            tools=bound_tools,
             memory=self.memory,
             return_intermediate_steps=True,
             verbose=True
         )
-
-    async def run(self, user_input: str, user_context: str = "") -> dict:
-        """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
-        today_str = datetime.date.today().isoformat()
-        response = await self.agent_executor.ainvoke({
+        response = await agent_executor.ainvoke({
             "input": user_input,
             "today_date": today_str,
             "user_context": user_context

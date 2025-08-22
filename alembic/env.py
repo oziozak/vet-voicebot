@@ -1,13 +1,14 @@
 import asyncio
 from logging.config import fileConfig
-
+import sys
+import os
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
-
 from alembic import context
-
+sys.path.insert(0, os.path.realpath(os.path.join(os.path.dirname(__file__), '..')))
+from settings import settings
 # --- KENDİ MODELLERİMİZİ VE VERİTABANI YOLUNU İÇERİ AKTARMA ---
-from database import Base, DATABASE_URL
+from database import Base
 target_metadata = Base.metadata
 # ------------------------------------
 
@@ -17,7 +18,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # Alembic'in config dosyasına, gerçek veritabanı URL'mizi ekliyoruz
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
 
 
 def run_migrations_offline() -> None:

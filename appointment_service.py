@@ -1,11 +1,14 @@
 import asyncio
 import datetime
+from typing import List
+
 import pytz
 import json
-
+import os
 from settings import settings
+from dataclasses import dataclass
 from openai import AsyncOpenAI
-from typing_extensions import Optional
+from typing_extensions import Optional, Tuple
 from googleapiclient.errors import HttpError
 import logging
 from google.oauth2 import service_account
@@ -42,6 +45,37 @@ stop=stop_after_attempt(settings.RETRY_MAX_ATTEMPTS),
 
 calendar_service = build("calendar", "v3", credentials=credentials)
 
+@dataclass(frozen=True)
+class ClinicCtx:
+    """
+    Servis katmanında klinik bağlamını taşımak için hafif DTO.
+    Veritabanı migrasyonundan önce 'default' ile de çalışır.
+    """
+    id: str
+    calendar_id: str | None
+    timezone: str
+    working_hours_start: int
+    working_hours_end: int
+    slot_minutes: int = 30
+
+def default_clinic_ctx() -> ClinicCtx:
+    """
+    DB migrasyonundan önce mevcut settings ile tek klinik modunda çalışmayı sürdürmek için.
+    İleride giriş noktaları (voice/web) gerçek klinik kaydından dolduracak.
+    """
+    tz = getattr(settings, "CALENDAR_TIMEZONE", os.getenv("CALENDAR_TIMEZONE", "Europe/Istanbul"))
+    slot_min = int(getattr(settings, "DEFAULT_SLOT_MINUTES", os.getenv("DEFAULT_SLOT_MINUTES", "30")))
+    cal_id = getattr(settings, "GOOGLE_CALENDAR_ID", None)
+    return ClinicCtx(
+        id="default",
+        calendar_id=cal_id,
+        timezone=tz,
+        working_hours_start=settings.WORKING_HOURS_START,
+        working_hours_end=settings.WORKING_HOURS_END,
+        slot_minutes=slot_min,
+    )
+
+
 def _http_status(err:(Exception))-> int|None:
     return getattr(getattr(err, "resp", None), "status", None)
 
@@ -62,7 +96,17 @@ def _email_from_event(event: dict) -> Optional[str]:
     m = _EMAIL_RE.search(desc)
     return m.group(1) if m else None
 
-async def create_calendar_event(summary: str, description: str, start_date: datetime.datetime,
+# "Meşgul Zaman Aralığı" için bir tip tanımı
+Busy = Tuple[datetime.datetime, datetime.datetime]  # (start, end)
+
+def _overlaps(s1: datetime.datetime, e1: datetime.datetime, busy: List[Tuple[datetime.datetime, datetime.datetime]]) -> bool:
+    """Verilen [s1, e1) aralığının, meşgul aralık listesindeki herhangi bir aralıkla kesişip kesişmediğini kontrol eder."""
+    for bs, be in busy:
+        if not (e1 <= bs or be <= s1):
+            return True
+    return False
+
+async def create_calendar_event(clinic: ClinicCtx, summary: str, description: str, start_date: datetime.datetime,
                           end_date: datetime.datetime, attendees: list = None):
     """
        Creates a Google Calendar event.
@@ -102,68 +146,13 @@ async def create_calendar_event(summary: str, description: str, start_date: date
     #if attendees:
         #event['attendees'] = attendees
 
-    created_event = await _insert_event_async(event)
+    created_event = await _insert_event_async(calendar_id=clinic.calendar_id, body=event)
 
     logger.info(f"✅ Event created: {created_event.get('htmlLink')}")
     return created_event
 
-async def extract_data_from_text(user_text: str):
-    """
-    Uses GPT to parse free-form user text into structured appointment details:
-    'appointment_date' (YYYY-MM-DD), 'appointment_time' (HH:MM),
-    optional 'duration_minutes', 'service', and 'owner_email'.
-    Returns a dict (or empty if parsing fails).
-    """
 
-    today_str = datetime.date.today().isoformat()
-    client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
-
-    system_prompt = f"""
-    Sen, veteriner kliniği asistanı konuşmalarını analiz eden bir yapay zekasın.
-    Kullanıcının Türkçe metnini analiz ederek, isteğinin 'niyetini' ve ilgili 'detayları' içeren bir JSON objesi döndür.
-    Bugünün tarihi: {today_str}.
-
-    JSON Şeması:
-    {{
-      "intent": "Kullanıcının niyeti (yukarıdaki listeden biri)",
-      "details": {{
-        "full_name": "Kullanıcının adı (varsa)",
-        "pet_name": "Hayvanın adı (varsa)",
-        "species": "Hayvanın türü (kedi, köpek vb. varsa)",
-        "service": "İstenen hizmet (muayene, kontrol, aşı vb.)",
-        "appointment_date": "YYYY-AA-GG formatında randevu tarihi (göreceli ifadeleri çevir)",
-        "appointment_time": "HH:MM formatında 24 saatlik randevu saati (göreceli ifadeleri çevir)",
-        "owner_email": "Sahibin e-posta adresi (varsa, 'et' ve 'nokta' gibi kelimeleri çevir)"
-        }}
-    }}
-
-    Kurallar:
-     - Eğer metinde bir niyet veya detay yoksa, ilgili alanı boş string "" olarak ata.
-    - Fiyat sorma niyetini ('price_query') doğru tespit et. Örn: "kedi muayenesi ne kadar?" -> "intent": "price_query".
-    - Veda etme niyetini ('exit') doğru tespit et. Örn: "görüşürüz" -> "intent": "exit".
-    - Diğer tüm kurallar (tarih, saat, e-posta çevirimi) geçerlidir.
-    """
-
-
-    response = await client.chat.completions.create(
-        model=settings.OPENAI_MODEL,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_text}
-        ],
-        response_format={"type": "json_object"}
-    )
-
-    try:
-        content = response.choices[0].message.content
-        logger.debug(f"DEBUG: GPT JSON Response: {content}")  # GPT'nin ne döndürdüğünü görelim
-        extracted = json.loads(content)
-        return extracted
-    except json.JSONDecodeError:
-        logger.error("❌ JSON parsing failed: %s", response.choices[0].message.content)
-        return None
-
-async def schedule_event(user_id: uuid.UUID, pet_id: int, details: dict) -> dict:
+async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, details: dict) -> dict:
     """
     SADECE takvimle ilgili işlemleri yapar. Kullanıcı ve hayvan bilgilerinin
     önceden oluşturulduğunu varsayar.
@@ -204,11 +193,11 @@ async def schedule_event(user_id: uuid.UUID, pet_id: int, details: dict) -> dict
                 logger.info("⏭️ Duplicate create suppressed (key=%s)", key)
                 return {"status": "success", "details": details}
 
-        if await check_availability(start, end):
-            event = await create_calendar_event(summary, description, start, end, attendees=[{'email': owner_email}])
+        if await check_availability(clinic, start, end):
+            event = await create_calendar_event(clinic, summary, description, start, end, attendees=[{'email': owner_email}])
             day_str = start.strftime("%Y-%m-%d")
             time_str = start.strftime("%H:%M")
-            drop_slot(day_str, time_str)
+            drop_slot(clinic.id,day_str, time_str)
             human = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
             service_label = (service or "randevu").strip().capitalize()
             owner = full_name or "Değerli müşterimiz"
@@ -216,7 +205,7 @@ async def schedule_event(user_id: uuid.UUID, pet_id: int, details: dict) -> dict
             await _sms_to_owner(owner_email, sms_body)
             return {"status": "success", "event_link": event.get("htmlLink"), "details": details}
         else:
-            suggestion = await find_next_available_slot(start=start, duration_minutes=duration_minutes)
+            suggestion = await find_next_available_slot(clinic, start=start, duration_minutes=duration_minutes)
             if suggestion:
                 suggested_start_time, suggested_end_time = suggestion
                 return {"status": "suggestion", "suggested_slot": {"start": suggested_start_time.isoformat(),
@@ -228,7 +217,7 @@ async def schedule_event(user_id: uuid.UUID, pet_id: int, details: dict) -> dict
         logger.error(f"❌ Randevu oluşturma sırasında kritik hata: {e}", exc_info=True)
         return {"status": "error", "message": "Bir hata oluştu."}
 
-async def check_availability(start: datetime.datetime, end: datetime.datetime, verbose=True) -> bool:
+async def check_availability(clinic: ClinicCtx, start: datetime.datetime, end: datetime.datetime, verbose=True) -> bool:
 
     """
     returns True if the slot wanted by the user is available false otherwise
@@ -237,23 +226,24 @@ async def check_availability(start: datetime.datetime, end: datetime.datetime, v
     if settings.SLOT_CACHE_ENABLED:
         day_str = start.strftime("%Y-%m-%d")
         time_str = start.strftime("%H:%M")
-        cached_slots = get_cached_slots(day_str)
-        if cached_slots is not None:
-            is_available = time_str in cached_slots
-            logger.info(
-                f"ℹ️ Slot durumu önbellekten kontrol edildi: {day_str} {time_str} -> {'müsait' if is_available else 'dolu'}")
-            return is_available
+        available_slots = await fetch_available_slots(clinic, day_str)
+        is_available = time_str in available_slots
+        if verbose:
+            logger.info(f"ℹ️ Müsaitlik kontrolü: {day_str} {time_str} -> {'müsait' if is_available else 'dolu'}")
+
+        return is_available
 
     logger.info("ℹ️ Önbellekte veri bulunamadı, Google Calendar'a soruluyor...")
 
     try:
-        tz = pytz.timezone(settings.CALENDAR_TIMEZONE) # RFC3339 format (required by google calendar api)
+        tz = pytz.timezone(clinic.timezone) # RFC3339 format (required by google calendar api)
         if start.tzinfo is None:
             start = tz.localize(start)
         if end.tzinfo is None:
             end = tz.localize(end)
 
         all_events =  await _list_events_async(
+                calendar_id=clinic.calendar_id,
                 timeMin=start.isoformat(),
                 timeMax=end.isoformat(),
                 singleEvents=True,
@@ -278,25 +268,25 @@ async def check_availability(start: datetime.datetime, end: datetime.datetime, v
         logger.error(f"❌ Availability check failed: {e}", exc_info=True)
         return False
 
-async def find_next_available_slot(start: datetime.datetime, duration_minutes: int = settings.DEFAULT_APPOINTMENT_DURATION_MINUTES, max_hours_ahead: int = settings.APPOINTMENT_SEARCH_HOURS_AHEAD):
+async def find_next_available_slot(clinic: ClinicCtx, start: datetime.datetime, duration_minutes: int = settings.DEFAULT_APPOINTMENT_DURATION_MINUTES, max_hours_ahead: int = settings.APPOINTMENT_SEARCH_HOURS_AHEAD):
 
     """
     finds the next available slot, tries 30 minute intervals (intervals can be changed)
     """
 
-    tz = pytz.timezone(settings.CALENDAR_TIMEZONE)
+    tz = pytz.timezone(clinic.timezone)
     start = tz.localize(start) if start.tzinfo is None else start
     step = datetime.timedelta(minutes=duration_minutes)
 
     for i in range(int((60 * max_hours_ahead) / duration_minutes)):
         end = start + step
-        if await check_availability(start, end, verbose=False):
-            return(start, end)
+        if await check_availability(clinic, start, end, verbose=False):
+            return (start, end)
         start += step
 
     return None
 
-async def confirm_suggested_event(suggestion: dict) -> dict:
+async def confirm_suggested_event(clinic: ClinicCtx, suggestion: dict) -> dict:
 
     try:
 
@@ -308,7 +298,7 @@ async def confirm_suggested_event(suggestion: dict) -> dict:
         description = f"{details['service']} randevusu, sahibinin e-postası {details['owner_email']}"
 
         # Domain-Wide Delegation'a geçince attendees parametresi tekrar eklenecek.
-        event = await create_calendar_event(summary, description, suggested_start_time, suggested_end_time)
+        event = await create_calendar_event(clinic, summary, description, suggested_start_time, suggested_end_time)
         logger.info("✅ Randevu oluşturuldu: %s", event.get("htmlLink"))
 
         return {
@@ -324,20 +314,25 @@ async def confirm_suggested_event(suggestion: dict) -> dict:
         }
 
 
-async def handle_appointment_request(user_id: uuid.UUID, pet_id: int, details: dict) -> dict:
+async def handle_appointment_request(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, details: dict) -> dict:
     """
     Ana yönlendirici. Gerekli ID'leri ve detayları alıp schedule_event'i çağırır.
     """
     # E-POSTA KONTROLÜ MANTIĞI ARTIK AGENT'TA OLDUĞU İÇİN BURADAN SİLİNDİ
-    return await schedule_event(user_id, pet_id, details)
+    return await schedule_event(clinic, user_id, pet_id, details)
 
 
-async def delete_calendar_event(event_id: str) -> bool:
+async def delete_calendar_event(clinic: ClinicCtx, event_id: str) -> bool:
     """Verilen event_id'ye sahip takvim etkinliğini siler."""
     try:
-        old_event = await _delete_event_async(event_id)
-        await _delete_event_async(event_id)
+        old_event = await _get_event_async(calendar_id=clinic.calendar_id, event_id=event_id)
+        if not old_event:
+            logger.warning(f"ℹ️ Event {event_id} not found (already deleted).")
+            return True
+
+        await _delete_event_async(calendar_id=clinic.calendar_id, event_id=event_id)
         logger.info(f"✅ Event with ID: {event_id} successfully deleted.")
+
         try:
             owner_email = _email_from_event(old_event)
             start_iso = (old_event or {}).get("start", {}).get("dateTime")
@@ -359,7 +354,7 @@ async def delete_calendar_event(event_id: str) -> bool:
         logger.error(f"❌ Unexpected delete error for {event_id}: {e}", exc_info=True)
         return False
 
-async def find_future_events(user_email: Optional[str] = None, keywords: list = None, target_date: str = None, target_time: str = None) -> list:
+async def find_future_events(clinic: ClinicCtx, user_email: Optional[str] = None, target_date: str = None, target_time: str = None) -> list:
     """
     Gelecekteki takvim etkinliklerini arar.
     Eğer user_email verilirse, sadece o kullanıcıya ait etkinlikleri filtreler.
@@ -367,12 +362,13 @@ async def find_future_events(user_email: Optional[str] = None, keywords: list = 
     Tarih veya saat verilirse, sonuçları bunlara göre daha da filtreler.
     """
 
-    tz = pytz.timezone(settings.CALENDAR_TIMEZONE)
+    tz = pytz.timezone(clinic.timezone)
     now = datetime.datetime.now(tz)
 
     try:
         # Takvimdeki tüm gelecekteki etkinlikleri listele
         events_result = await _list_events_async(
+            calendar_id=clinic.calendar_id,
             timeMin=now.isoformat(),
             singleEvents=True,
             orderBy='startTime'
@@ -412,11 +408,11 @@ async def find_future_events(user_email: Optional[str] = None, keywords: list = 
         logger.error(f"❌ Gelecekteki etkinlikleri ararken hata oluştu: {e}")
         return []
 
-async def get_event_details(event_id: str) -> Optional[dict]:
+async def get_event_details(clinic: ClinicCtx, event_id: str) -> Optional[dict]:
     """Verilen event_id'ye sahip takvim etkinliğinin detaylarını getirir."""
 
     try:
-        event = await _get_event_async(event_id)
+        event = await _get_event_async(calendar_id=clinic.calendar_id, event_id=event_id)
         return event
     except HttpError as e:
         status = _http_status(e)
@@ -429,7 +425,7 @@ async def get_event_details(event_id: str) -> Optional[dict]:
         logger.error(f"❌ Unexpected get_event_details error for {event_id}: {e}", exc_info=True)
         return None
 
-async def update_calendar_event(event_id: str, new_start_time: datetime.datetime, new_end_time: datetime.datetime) -> dict|None:
+async def update_calendar_event(clinic: ClinicCtx, event_id: str, new_start_time: datetime.datetime, new_end_time: datetime.datetime) -> dict|None:
     """
     Mevcut bir takvim etkinliğinin başlangıç ve bitiş zamanını günceller.
     """
@@ -437,13 +433,13 @@ async def update_calendar_event(event_id: str, new_start_time: datetime.datetime
     # Sadece değiştirilecek alanları içeren bir 'body' oluşturuyoruz.
 
     try:
-        old_event = await get_event_details(event_id)
+        old_event = await get_event_details(clinic, event_id)
         new_event_body = {
             'start': {'dateTime': new_start_time.isoformat(), 'timeZone': settings.CALENDAR_TIMEZONE},
             'end': {'dateTime': new_end_time.isoformat(), 'timeZone': settings.CALENDAR_TIMEZONE},
         }
 
-        updated_event = await _patch_event_async(event_id, new_event_body)
+        updated_event = await _patch_event_async(clinic.calendar_id, event_id, new_event_body)
         logger.info(f"✅ Etkinlik başarıyla güncellendi: {updated_event.get('htmlLink')}")
 
         try:
@@ -470,96 +466,133 @@ async def update_calendar_event(event_id: str, new_start_time: datetime.datetime
         logger.error(f"❌ Unexpected error on update event {event_id}: {e}", exc_info=True)
         return None
 
-
-async def refresh_available_slots_for_day(target_day: str) -> None:
+async def list_busy_intervals(calendar_id: str, start: datetime.datetime, end: datetime.datetime) -> List[Tuple[datetime.datetime, datetime.datetime]]:
     """
-    Belirli bir gün için tüm müsait slotları hesaplar ve bunları önbelleğe yazar.
-    Ayarları settings.py dosyasından okur.
+    Verilen bir takvim ve zaman aralığı için dolu (meşgul) olan tüm zaman aralıklarını döndürür.
+    Bu fonksiyon, `find_future_events`'ten daha verimlidir çünkü sadece zaman bilgisi çeker.
     """
-    if not settings.SLOT_CACHE_ENABLED:
-        return
-
-    logger.info(f"Müsait slotlar hesaplanıyor ve önbelleğe alınıyor: {target_day}")
     try:
-        # 1. O günkü tüm potansiyel slotları settings'e göre oluştur
-        all_possible_slots = set()
-        start_hour = settings.WORKING_HOURS_START
-        end_hour = settings.WORKING_HOURS_END
-        duration = settings.DEFAULT_APPOINTMENT_DURATION_MINUTES
+        resp = await _freebusy_query_async(calendar_id, start, end)
+        windows = resp.get("calendars", {}).get(calendar_id, {}).get("busy", [])
 
-        current_time = datetime.datetime.strptime(f"{start_hour:02d}:00", "%H:%M")
-        end_time = datetime.datetime.strptime(f"{end_hour:02d}:00", "%H:%M")
-
-        while current_time < end_time:
-            all_possible_slots.add(current_time.strftime("%H:%M"))
-            current_time += datetime.timedelta(minutes=duration)
-
-        # 2. O günkü dolu randevuları (event) çek
-        booked_events = await find_future_events(target_date=target_day)
-
-        # 3. Dolu slotları saat formatına çevir
-        booked_slots = set()
-        for event in booked_events:
-            start_iso = event.get('start', {}).get('dateTime', '')
-            if start_iso:
-                booked_time = datetime.datetime.fromisoformat(start_iso).strftime("%H:%M")
-                booked_slots.add(booked_time)
-
-        # 4. Müsait slotları hesapla ve önbelleğe yaz
-        available_slots = sorted(list(all_possible_slots - booked_slots))
-        set_cached_slots(target_day, available_slots)
-        logger.info(f"✅ {target_day} için {len(available_slots)} adet müsait slot önbelleğe alındı.")
-
+        busy_intervals: List[Busy] = []
+        for w in windows:
+            bs = datetime.datetime.fromisoformat(w["start"])
+            be = datetime.datetime.fromisoformat(w["end"])
+            busy_intervals.append((bs, be))
+        return busy_intervals
     except Exception as e:
-        logger.error(f"❌ Slot önbelleği yenilenirken hata: {e}", exc_info=True)
+        logger.error(f"❌ Google FreeBusy sorgusu başarısız oldu: {e}", exc_info=True)
+        # Hata durumunda, sanki tüm gün doluymuş gibi davranmak en güvenlisidir.
+        # Bu, hatalı bir durumda yanlışlıkla randevu verilmesini önler.
+        return [(start, end)]
 
 
+async def fetch_available_slots(clinic: ClinicCtx, day_iso: str) -> List[str]:
+    """
+    Bir klinik ve gün için müsait olan tüm randevu saatlerini hesaplar, önbelleğe alır ve döndürür.
+    Bu fonksiyon, sistemdeki "müsaitlik için tek doğru kaynak"tır.
+    """
+    # 1. Adım: Önbelleği kontrol et
+    cached = get_cached_slots(clinic.id, day_iso)
+    if cached is not None:
+        logger.info(f"✅ Slotlar önbellekten okundu: clinic={clinic.id}, day={day_iso}")
+        return cached
+
+    logger.info(f"⏳ Önbellekte veri yok, slotlar hesaplanıyor: clinic={clinic.id}, day={day_iso}")
+
+    # 2. Adım: O gün için başlangıç ve bitiş zamanlarını kliniğin saat dilimine göre oluştur
+    try:
+        tz = pytz.timezone(clinic.timezone)
+        day = datetime.datetime.strptime(day_iso, "%Y-%m-%d").date()
+        start_of_day = tz.localize(datetime.datetime.combine(day, datetime.time(hour=clinic.working_hours_start)))
+        end_of_day = tz.localize(datetime.datetime.combine(day, datetime.time(hour=clinic.working_hours_end)))
+    except Exception as e:
+        logger.error(f"Hatalı tarih/saat dilimi: {e}")
+        return []
+
+    # 3. Adım: Google Calendar'dan o günkü dolu zaman aralıklarını çek
+    busy_intervals = await list_busy_intervals(clinic.calendar_id, start_of_day, end_of_day)
+
+    # 4. Adım: Tüm potansiyel slotları üret ve dolu olanlarla karşılaştırarak filtrele
+    available_slots: List[str] = []
+    step = datetime.timedelta(minutes=clinic.slot_minutes)
+    current_slot_start = start_of_day
+
+    while current_slot_start + step <= end_of_day:
+        current_slot_end = current_slot_start + step
+        if not _overlaps(current_slot_start, current_slot_end, busy_intervals):
+            available_slots.append(current_slot_start.strftime("%H:%M"))
+        current_slot_start = current_slot_end
+
+    # 5. Adım: Hesaplanan müsait slotları önbelleğe yaz ve döndür
+    set_cached_slots(clinic.id, day_iso, available_slots)
+    logger.info(
+        f"✅ {len(available_slots)} adet müsait slot hesaplandı ve önbelleğe yazıldı: clinic={clinic.id}, day={day_iso}")
+
+    return available_slots
 
 @retry_google
-async def _insert_event_async(body: dict):
+async def _insert_event_async(calendar_id: str, body: dict):
+
     return await asyncio.wait_for(
         asyncio.to_thread(
-            calendar_service.events().insert(calendarId=settings.GOOGLE_CALENDAR_ID, body=body).execute
+            calendar_service.events().insert(calendarId=calendar_id, body=body).execute
         ),
         timeout=settings.GOOGLE_TIMEOUT,
     )
 
 @retry_google
-async def _patch_event_async(event_id: str, body: dict):
+async def _patch_event_async(calendar_id: str, event_id: str, body: dict):
     return await asyncio.wait_for(
         asyncio.to_thread(
-            calendar_service.events().patch(calendarId=settings.GOOGLE_CALENDAR_ID, eventId=event_id, body=body).execute
+            calendar_service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute
         ),
         timeout=settings.GOOGLE_TIMEOUT,
     )
 
 @retry_google
-async def _delete_event_async(event_id: str):
+async def _delete_event_async(calendar_id: str, event_id: str):
     return await asyncio.wait_for(
         asyncio.to_thread(
-            calendar_service.events().delete(calendarId=settings.GOOGLE_CALENDAR_ID, eventId=event_id).execute
+            calendar_service.events().delete(calendarId=calendar_id, eventId=event_id).execute
         ),
         timeout=settings.GOOGLE_TIMEOUT,
     )
 
 @retry_google
-async def _get_event_async(event_id: str):
+async def _get_event_async(calendar_id: str, event_id: str):
     return await asyncio.wait_for(
         asyncio.to_thread(
             calendar_service.events()
-            .get(calendarId=settings.GOOGLE_CALENDAR_ID, eventId=event_id)
+            .get(calendarId=calendar_id, eventId=event_id)
             .execute
         ),
         timeout=settings.GOOGLE_TIMEOUT,
     )
 
 @retry_google
-async def _list_events_async(**params):
+async def _list_events_async(calendar_id:str, **params):
     return await asyncio.wait_for(
         asyncio.to_thread(
-            calendar_service.events().list(calendarId=settings.GOOGLE_CALENDAR_ID, **params).execute
+            calendar_service.events().list(calendarId=calendar_id, **params).execute
         ),
         timeout=settings.GOOGLE_TIMEOUT,
     )
+
+@retry_google
+async def _freebusy_query_async(calendar_id: str, start: datetime.datetime, end: datetime.datetime) -> dict:
+    """Google Calendar FreeBusy API'sine asenkron bir çağrı yapar."""
+    body = {
+        "timeMin": start.isoformat(),
+        "timeMax": end.isoformat(),
+        "items": [{"id": calendar_id}],
+        "timeZone": str(start.tzinfo)
+    }
+    return await asyncio.to_thread(
+        calendar_service.freebusy().query(body=body).execute
+    )
+
+
 
 

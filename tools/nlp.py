@@ -1,4 +1,8 @@
 import logging
+import datetime
+import json
+from openai import AsyncOpenAI
+from settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -47,3 +51,43 @@ def reset_zemberek():
     """
     global zemberek_morphology
     zemberek_morphology = None
+
+
+async def extract_data_from_text(user_text: str) -> dict | None:
+    """
+    GPT kullanarak serbest metinden yapısal randevu detayları çıkarır.
+    """
+    today_str = datetime.date.today().isoformat()
+    client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+
+    system_prompt = f"""
+    Sen, veteriner kliniği asistanı konuşmalarını analiz eden bir yapay zekasın.
+    Kullanıcının Türkçe metnini analiz ederek, isteğinin 'niyetini' ve ilgili 'detayları' içeren bir JSON objesi döndür.
+    Bugünün tarihi: {today_str}.
+
+    JSON Şeması:
+    {{
+      "intent": "...",
+      "details": {{ ... }}
+    }}
+
+    Kurallar:
+     - ...
+    """
+
+    response = await client.chat.completions.create(
+        model=settings.OPENAI_MODEL,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_text}
+        ],
+        response_format={"type": "json_object"}
+    )
+
+    try:
+        content = response.choices[0].message.content
+        logger.debug(f"DEBUG: GPT JSON Response: {content}")
+        return json.loads(content)
+    except (json.JSONDecodeError, TypeError, IndexError):
+        logger.error("❌ JSON parsing failed: %s", response.choices[0].message.content)
+        return None

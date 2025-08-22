@@ -6,20 +6,26 @@ import types
 import pytest
 
 import appointment_service as svc
+from appointment_service import ClinicCtx
 import notifications
 
 from googleapiclient.errors import HttpError
 
+@pytest.fixture
+def clinic_context() -> ClinicCtx:
+    """Testler için standart bir klinik bağlamı objesi oluşturur."""
+    return ClinicCtx(id="test", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9, working_hours_end=18)
+
 
 @pytest.mark.asyncio
-async def test_schedule_event_idempotency(monkeypatch):
+async def test_schedule_event_idempotency(monkeypatch, clinic_context):
     """
     1) İlk create: ensure_idempotent=True => Calendar insert çağrılır, event_link döner
     2) İkinci create (aynı slot): ensure_idempotent=False => Calendar insert çağrılmaz, event_link dönmez
     """
     calls = {"insert": 0, "idempotent": 0}
 
-    async def fake_insert_event_async(body):
+    async def fake_insert_event_async(calendar_id: str, body: str):
         calls["insert"] += 1
         return {"htmlLink": "https://calendar.google.com/event/abc123"}
 
@@ -32,7 +38,7 @@ async def test_schedule_event_idempotency(monkeypatch):
 
     monkeypatch.setattr(svc, "ensure_idempotent", fake_ensure_idempotent) # <-- Yeni mock'u kullan
     monkeypatch.setattr(svc, "_insert_event_async", fake_insert_event_async)
-    #monkeypatch.setattr(svc, "check_availability", lambda start, end, verbose=True: asyncio.sleep(0) or True)
+    monkeypatch.setattr(svc, "check_availability", lambda *a, **k: asyncio.sleep(0, result=True))
 
     user_id = uuid.uuid4()
     pet_id = 1
@@ -46,14 +52,14 @@ async def test_schedule_event_idempotency(monkeypatch):
     }
 
     # İlk create
-    r1 = await svc.schedule_event(user_id, pet_id, details)
+    r1 = await svc.schedule_event(clinic_context, user_id, pet_id, details)
     assert r1.get("status") == "success"
     assert r1.get("event_link") is not None
     assert calls["insert"] == 1
     assert calls["idempotent"] == 1
 
     # Aynı slot için tekrar create
-    r2 = await svc.schedule_event(user_id, pet_id, details)
+    r2 = await svc.schedule_event(clinic_context,user_id, pet_id, details)
     assert r2.get("status") == "success"
     assert r2.get("event_link") is None  # Artık bu assertion doğru çalışacak
     assert calls["insert"] == 1  # ikinci insert olmamalı
@@ -61,7 +67,7 @@ async def test_schedule_event_idempotency(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_calendar_retry_insert_recovers(monkeypatch):
+async def test_calendar_retry_insert_recovers(monkeypatch, clinic_context):
     """
     insert() ilk iki denemede HttpError(500) yükseltsin, 3. denemede başarı.
     _insert_event_async retry/backoff sayesinde toparlanmalı.
@@ -96,6 +102,7 @@ async def test_calendar_retry_insert_recovers(monkeypatch):
     monkeypatch.setattr(svc.settings, "RETRY_MAX", 0.0, raising=False)
 
     res = await svc.create_calendar_event(
+        clinic=clinic_context,
         summary="Pamuk - Kontrol",
         description="desc",
         start_date=svc.datetime.datetime(2025, 8, 10, 11, 0),
@@ -106,15 +113,15 @@ async def test_calendar_retry_insert_recovers(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_event_details_uses_single_get(monkeypatch):
+async def test_get_event_details_uses_single_get(monkeypatch, clinic_context):
     """ get_event_details doğrudan _get_event_async çağırmalı. """
     called = {"get": 0}
 
-    async def fake_get(event_id: str):
+    async def fake_get(calendar_id: str, event_id: str):
         called["get"] += 1
         return {"id": event_id, "summary": "X"}
 
     monkeypatch.setattr(svc, "_get_event_async", fake_get)
-    res = await svc.get_event_details("evt-123")
+    res = await svc.get_event_details(clinic_context, "evt-123")
     assert res["id"] == "evt-123"
     assert called["get"] == 1

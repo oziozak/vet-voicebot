@@ -1,7 +1,7 @@
 # settings.py
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Any
 import os
 
 
@@ -68,4 +68,24 @@ class Settings(BaseSettings):
     WORKING_HOURS_START: int = 9
     WORKING_HOURS_END: int = 18
 
+    CLINIC_CONFIGS: Dict[str, Any] = {}
+    CLINIC_PHONE_MAP: Dict[str, Optional[str]] = {}
+
 settings = Settings()
+
+
+settings.CLINIC_CONFIGS = {
+    "default": {
+        "calendar_id": settings.GOOGLE_CALENDAR_ID,
+        "timezone": settings.CALENDAR_TIMEZONE,
+        "working_hours_start": settings.WORKING_HOURS_START,
+        "working_hours_end": settings.WORKING_HOURS_END,
+        "slot_minutes": settings.DEFAULT_APPOINTMENT_DURATION_MINUTES,
+    },
+    # "ankara-klinik": { ... }
+}
+
+settings.CLINIC_PHONE_MAP = {
+    settings.TWILIO_PHONE_NUMBER: "default",
+    # "+905551112233": "ankara-klinik",
+}

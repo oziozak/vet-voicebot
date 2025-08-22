@@ -1,15 +1,14 @@
-
 from dotenv import load_dotenv
 from fastapi import Depends
 import re
 import sqlalchemy as sa
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select, MetaData, text, insert, Table, DateTime
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, func, select, MetaData, text, insert, Table, DateTime, Time
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Mapped, mapped_column
 from typing import List, Optional
 from settings import settings
 import logging
 import asyncio
-
+import datetime
 from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyBaseOAuthAccountTableUUID
 from fastapi_users.db import SQLAlchemyUserDatabase
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -28,13 +27,30 @@ Base = declarative_base() # Modellerimizin miras alacağı temel sınıf
 metadata = MetaData()
 
 idempotency = Table(
-    "idempotency_keys", metadata,
+    "idempotency_keys", Base.metadata,
     Column("key", String, primary_key=True),
     Column("created_at", DateTime, server_default=text("CURRENT_TIMESTAMP"))
 )
 
 class OAuthAccount(SQLAlchemyBaseOAuthAccountTableUUID, Base):
     user = relationship("User", back_populates="oauth_accounts") # fastapi-users bu tabloyu Google, etc. hesaplarını saklamak için kullanır
+
+
+class Clinic(Base):
+    __tablename__ = "clinics"
+    id = Column(Integer, primary_key=True)
+    slug = Column(String, unique=True, index=True, nullable=False)
+    name = Column(String, nullable=False, unique=True)
+    google_calendar_id = Column(String, nullable=False, unique=True)
+    twilio_phone_number = Column(String, nullable=False, unique=True)
+    timezone = Column(String, nullable=False, default="Europe/Istanbul")
+    working_hours_start = Column(Time, nullable=False, default=datetime.time(9, 0))
+    working_hours_end = Column(Time, nullable=False, default=datetime.time(18, 0))
+    appointment_duration_minutes = Column(Integer, nullable=False, default=30)
+
+    # İlişki: Bu kliniğe bağlı kullanıcılar (personel)
+    users = relationship("User", back_populates="clinic")
+
 
 class User(SQLAlchemyBaseUserTableUUID, Base):
     email: Mapped[str] = mapped_column(
@@ -57,6 +73,8 @@ class User(SQLAlchemyBaseUserTableUUID, Base):
     full_name = Column(String, nullable=True)
     phone_number = Column(String, nullable=True, unique=True, index=True)
     role = Column(String, nullable=False, default="personel")
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=True)
+    clinic = relationship("Clinic", back_populates="users")
     # İlişkiler
     pets = relationship("Pet", back_populates="owner", cascade="all, delete-orphan")
     oauth_accounts = relationship("OAuthAccount", back_populates="user", cascade="all, delete-orphan")
@@ -84,7 +102,6 @@ class Service(Base):
 async def create_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(metadata.create_all)
 
 async def get_async_session() -> AsyncSession:
     async with SessionLocal() as session:
@@ -237,6 +254,27 @@ async def ensure_idempotent(db: AsyncSession, key: str) -> bool:
     except Exception:
         await db.rollback()
         return False
+
+async def find_clinic_by_twilio_number(db: AsyncSession, phone_number: str) -> Optional[Clinic]:
+    if not phone_number: return None
+    result = await db.execute(select(Clinic).filter(Clinic.twilio_phone_number == phone_number))
+    return result.scalar_one_or_none()
+
+
+async def find_clinic_by_slug(db: AsyncSession, slug: str) -> Optional[Clinic]:
+    """
+    Verilen 'slug' (URL uyumlu kimlik) ile bir kliniği veritabanında arar.
+    """
+    if not slug:
+        return None
+
+    # 'clinics' tablosunda 'slug' sütununa göre sorgu yap
+    result = await db.execute(
+        select(Clinic).filter(Clinic.slug == slug)
+    )
+
+    # Tek bir sonuç döndür veya hiç sonuç yoksa None döndür
+    return result.scalar_one_or_none()
 
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.

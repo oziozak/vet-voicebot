@@ -1,58 +1,32 @@
 import pytest
+import pytest_asyncio
 import asyncio
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
-import pytest_asyncio
+from database import Base # Ana veritabanı modellerinizin Base'ini import edin
 
-# Testler için kullanılacak asenkron, hafıza içi veritabanı
-from database import Base
-
-TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
-
+# Testler için bellekte (in-memory) çalışan bir SQLite veritabanı motoru oluştur
+TEST_DATABASE_URL = "sqlite+aiosqlite:///./test.db"
+engine = create_async_engine(TEST_DATABASE_URL)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=AsyncSession)
 
 @pytest.fixture(scope="session")
 def event_loop():
-    """Her test oturumu için tek bir asyncio event loop oluşturur."""
+    """Tüm test oturumu için tek bir event loop oluşturur."""
     loop = asyncio.get_event_loop_policy().new_event_loop()
     yield loop
     loop.close()
 
-
-@pytest_asyncio.fixture(scope="session")
-async def db_engine():
-    """
-    Hafıza içi bir test veritabanı motoru oluşturur ve tüm tabloları kurar.
-    Bu fixture, tüm test oturumu boyunca sadece bir kez çalışır.
-    """
-    engine = create_async_engine(TEST_DB_URL)
-
-    # Veritabanı motoruyla bir bağlantı kur ve tüm tabloları oluştur
+@pytest_asyncio.fixture(scope="function")
+async def db_session() -> AsyncSession:
+    """Her test için temiz bir veritabanı oturumu ve tabloları oluşturur."""
     async with engine.begin() as conn:
+        # Tüm tabloları oluştur
         await conn.run_sync(Base.metadata.create_all)
 
-    yield engine
+    async with TestingSessionLocal() as session:
+        yield session # Testin çalışması için oturumu ver
 
-    await engine.dispose()
-
-
-@pytest_asyncio.fixture()
-async def db_session(db_engine):
-    """
-    Her bir test fonksiyonu için yeni, temiz bir veritabanı oturumu ve
-    'transaction' başlatır. Test bitince her şeyi geri alır (rollback).
-    """
-    async_session_maker = sessionmaker(
-        bind=db_engine, class_=AsyncSession, expire_on_commit=False
-    )
-
-    # Bir transaction başlat
-    connection = await db_engine.connect()
-    trans = await connection.begin()
-
-    # Teste bir session ver
-    async with async_session_maker(bind=connection) as session:
-        yield session
-
-    # Test bittikten sonra transaction'ı geri alarak veritabanını temizle
-    await trans.rollback()
-    await connection.close()
+    async with engine.begin() as conn:
+        # Test bittikten sonra tüm tabloları sil
+        await conn.run_sync(Base.metadata.drop_all)

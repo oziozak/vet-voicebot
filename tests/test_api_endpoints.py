@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from unittest.mock import AsyncMock
 
 # Test edilecek ana uygulama objesi
-from app import app
+from main import app
 
 # Test istemcisini oluştur
 client = TestClient(app)
@@ -14,9 +14,9 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def override_dependencies(mocker):
     """API testleri için bağımlılıkları (DB, Twilio doğrulaması vb.) mock'lar."""
-    mocker.patch('app.verify_twilio')  # Twilio imza doğrulamasını devre dışı bırak
-    mocker.patch('app.find_user_by_phone', new_callable=AsyncMock, return_value=None)
-    mocker.patch('app.get_clinic_ctx_from_request', new_callable=AsyncMock)
+    mocker.patch('api.routers.voice.verify_twilio')
+    mocker.patch('api.routers.voice.find_user_by_phone', new_callable=AsyncMock, return_value=None)
+    mocker.patch('api.dependencies.get_clinic_ctx_from_request', new_callable=AsyncMock)
 
 
 def test_voice_webhook_returns_correct_twiml_for_new_caller(mocker):
@@ -25,10 +25,10 @@ def test_voice_webhook_returns_correct_twiml_for_new_caller(mocker):
     """
     # ARRANGE (Hazırlık)
     # get_clinic_ctx_from_request'in ne döndüreceğini belirliyoruz
-    from appointment_service import ClinicCtx
+    from schemas import ClinicCtx
     mock_clinic = ClinicCtx(id="default", calendar_id="test", timezone="UTC", working_hours_start=9,
                             working_hours_end=18)
-    mocker.patch('app.get_clinic_ctx_from_request', return_value=mock_clinic)
+    mocker.patch('api.routers.voice.get_clinic_ctx_from_request', return_value=mock_clinic)
 
     # Twilio'nun göndereceği form verisini taklit ediyoruz
     twilio_form_data = {

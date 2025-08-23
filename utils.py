@@ -1,9 +1,16 @@
 import datetime
 import re
 import logging
-import logger_config
-from typing import Optional
+from settings import settings
+from typing import Optional, Tuple
 from zemberek import TurkishMorphology
+from database import SessionLocal, find_user_by_email_for_sms
+from notifications import send_sms
+
+_EMAIL_RE = re.compile(r"\(([^()@\s]+@[^()\s]+)\)")
+
+Busy = Tuple[datetime.datetime, datetime.datetime]  # (start, end)
+
 def format_datetime_for_speech(dt_iso_str: str) -> str:
     """ISO formatındaki tarihi '5 Temmuz Cuma, saat 15:00' gibi okunabilir bir formata çevirir."""
     try:
@@ -74,3 +81,23 @@ def initialize_zemberek():
     except Exception as e:
         logger.error(f"HATA: Zemberek başlatılamadı. Hata: {e}", exc_info=True)
         return None
+
+def _http_status(err:Exception)-> int|None:
+    return getattr(getattr(err, "resp", None), "status", None)
+
+def _email_from_event(event: dict) -> Optional[str]:
+    """Etkinlik açıklamasından (Sahip: İsim (mail)) e-postayı çek."""
+    desc = (event or {}).get("description") or ""
+    m = _EMAIL_RE.search(desc)
+    return m.group(1) if m else None
+
+async def _sms_to_owner(owner_email: Optional[str], body: str) -> None:
+    """Owner e-mail → DB’den telefon bul ve SMS yolla."""
+    if not settings.SEND_TRANSACTIONAL_SMS or not owner_email:
+        return
+    async with SessionLocal() as db:
+        user = await find_user_by_email_for_sms(db, owner_email)
+        if user and getattr(user, "phone_number", None):
+            await send_sms(to_number=user.phone_number, body=body, fire_and_forget=True)
+
+

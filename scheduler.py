@@ -10,9 +10,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy.future import select
 from settings import settings
 from database import get_async_session, User
-from appointment_service import default_clinic_ctx, fetch_available_slots, find_future_events, ClinicCtx
+from services.appointment_service import fetch_available_slots, find_future_events
 from notifications import send_sms
 from utils import format_datetime_for_speech
+from schemas import ClinicCtx, default_clinic_ctx # ClinicCtx ve default_clinic_ctx artık schemas'ta
 
 logger = logging.getLogger(__name__)
 _scheduler: AsyncIOScheduler | None = None
@@ -101,7 +102,7 @@ def _iter_all_clinic_ctxs() -> Iterable[ClinicCtx]:
 
 
 
-async def warm_cache_for_horizon():
+async def warm_cache_for_horizon(horizon_days: int):
     """
     Gelecek N gün için tüm aktif klinikler adına müsait slotları hesaplayıp önbelleği doldurur.
     """
@@ -109,10 +110,10 @@ async def warm_cache_for_horizon():
     # TODO: Bu kısım, veritabanından tüm aktif klinikleri çeken bir fonksiyonla değiştirilecek.
     # Şimdilik, sadece default kliniği kullanıyoruz.
 
-    horizon = int(getattr(settings, "SLOT_CACHE_HORIZON_DAYS", 7))
+    #horizon = int(getattr(settings, "SLOT_CACHE_HORIZON_DAYS", 7))
 
     for clinic in _iter_all_clinic_ctxs():
-        for day_iso in _iter_next_days(horizon, tz_name=clinic.timezone):
+        for day_iso in _iter_next_days(horizon_days, tz_name=clinic.timezone):
             try:
                 # Merkezi fonksiyonu çağırarak o güne ait slotları hesapla ve cache'e yaz
                 await fetch_available_slots(clinic, day_iso)
@@ -136,7 +137,7 @@ def initialize_scheduler():
             warm_cache_for_horizon,  # GÜNCELLENDİ
             "interval",
             hours=1,
-            kwargs={"n": settings.SLOT_CACHE_HORIZON_DAYS},
+            args=[settings.SLOT_CACHE_HORIZON_DAYS],
             id="slot_cache_refresh_hourly",
             replace_existing=True,
         )

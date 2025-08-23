@@ -1,3 +1,7 @@
+# Test veritabanları
+test.db
+vet_clinic.db
+
 # Python'a özgü genel dosyalar
 __pycache__/
 *.pyc

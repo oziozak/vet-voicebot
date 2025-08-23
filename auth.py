@@ -6,7 +6,8 @@ from typing import Optional, AsyncGenerator, Dict, Any
 import logging
 import logger_config
 from schemas import UserCreate
-from fastapi import Depends, Request
+from fastapi.responses import Response, RedirectResponse
+from fastapi import Depends, Request, status
 from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin
 from fastapi_users.authentication import (
     AuthenticationBackend,
@@ -23,6 +24,39 @@ from sqlalchemy.orm import selectinload
 logger_config.setup_logging()
 logger = logging.getLogger(__name__)
 
+cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
+
+def get_jwt_strategy() -> JWTStrategy:
+    return JWTStrategy(secret=settings.SECRET, lifetime_seconds=3600)
+
+auth_backend = AuthenticationBackend(
+    name="jwt",
+    transport=cookie_transport,
+    get_strategy=get_jwt_strategy,
+)
+
+class CustomAuthBackend(AuthenticationBackend):
+    async def login(self, strategy, user: User) -> Response:
+        # Bu, fastapi-users'ın oturum çerezini oluşturan standart login metodudur.
+        # Bize çerezi içeren bir Response nesnesi döndürür.
+        response = await super().login(strategy, user)
+
+        # Biz bu standart yanıtı alıp, üzerine yönlendirme bilgisi ekliyoruz.
+        # Bu sayede hem çerez ayarlanır hem de kullanıcı yönlendirilir.
+        response.status_code = status.HTTP_302_FOUND
+        response.headers["Location"] = "/dashboard"
+        return response
+
+    async def logout(self, strategy, user: User, request: Request) -> Response:
+        await super().logout(strategy, user, request)
+        # Çıkış yapıldıktan sonra ana sayfaya yönlendir.
+        return RedirectResponse(url="/", status_code=status.HTTP_302_FOUND)
+
+custom_auth_backend = CustomAuthBackend(
+    name="jwt",
+    transport=auth_backend.transport,
+    get_strategy=auth_backend.get_strategy,
+)
 
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
     reset_password_token_secret = settings.SECRET
@@ -115,22 +149,11 @@ async def get_user_manager(user_db: SQLAlchemyUserDatabase[User, uuid.UUID] = De
     yield UserManager(user_db)
 
 
-cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
-
-
-def get_jwt_strategy() -> JWTStrategy:
-    return JWTStrategy(secret=settings.SECRET, lifetime_seconds=3600)
-
-
-auth_backend = AuthenticationBackend(
-    name="jwt",
-    transport=cookie_transport,
-    get_strategy=get_jwt_strategy,
-)
-
 fastapi_users = FastAPIUsers[User, uuid.UUID](
     get_user_manager,
     [auth_backend],
 )
+
+
 
 google_oauth_client = GoogleOAuth2(settings.GOOGLE_CLIENT_ID, settings.GOOGLE_CLIENT_SECRET)

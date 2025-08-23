@@ -4,9 +4,9 @@ import asyncio
 import uuid
 import types
 import pytest
-
-import appointment_service as svc
-from appointment_service import ClinicCtx
+import services.google_calendar_client as google
+import services.appointment_service as svc
+from schemas import ClinicCtx
 import notifications
 
 from googleapiclient.errors import HttpError
@@ -37,7 +37,7 @@ async def test_schedule_event_idempotency(monkeypatch, clinic_context):
     # -------------------------
 
     monkeypatch.setattr(svc, "ensure_idempotent", fake_ensure_idempotent) # <-- Yeni mock'u kullan
-    monkeypatch.setattr(svc, "_insert_event_async", fake_insert_event_async)
+    monkeypatch.setattr(google, "_insert_event_async", fake_insert_event_async)
     monkeypatch.setattr(svc, "check_availability", lambda *a, **k: asyncio.sleep(0, result=True))
 
     user_id = uuid.uuid4()
@@ -95,13 +95,13 @@ async def test_calendar_retry_insert_recovers(monkeypatch, clinic_context):
     class FakeCalendar:
         def events(self): return FakeEvents()
 
-    monkeypatch.setattr(svc, "calendar_service", FakeCalendar())
+    monkeypatch.setattr(google, "calendar_service", FakeCalendar())
 
     # bekleme sürelerini sıfırla
     monkeypatch.setattr(svc.settings, "RETRY_MIN", 0.0, raising=False)
     monkeypatch.setattr(svc.settings, "RETRY_MAX", 0.0, raising=False)
 
-    res = await svc.create_calendar_event(
+    res = await google.create_calendar_event(
         clinic=clinic_context,
         summary="Pamuk - Kontrol",
         description="desc",
@@ -121,7 +121,7 @@ async def test_get_event_details_uses_single_get(monkeypatch, clinic_context):
         called["get"] += 1
         return {"id": event_id, "summary": "X"}
 
-    monkeypatch.setattr(svc, "_get_event_async", fake_get)
-    res = await svc.get_event_details(clinic_context, "evt-123")
+    monkeypatch.setattr(google, "_get_event_async", fake_get)
+    res = await google.get_event_details(clinic_context, "evt-123")
     assert res["id"] == "evt-123"
     assert called["get"] == 1

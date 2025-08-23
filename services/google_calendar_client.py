@@ -7,9 +7,9 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from tenacity import retry, stop_after_attempt, wait_random_exponential, retry_if_exception_type, before_sleep_log
-
+from notifications import sms_to_owner
 from settings import settings
-from utils import format_datetime_for_speech, _http_status, _email_from_event, _sms_to_owner, Busy
+from utils import format_datetime_for_speech, _http_status, _email_from_event, Busy
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ async def delete_calendar_event(clinic: ClinicCtx, event_id: str) -> bool:
             start_human = format_datetime_for_speech(start_iso) if start_iso else "ilgili tarih"
             summary = (old_event or {}).get("summary", "Randevu")
             sms_body = f"Bilgi: '{summary}' {start_human} tarihli randevunuz iptal edilmiştir."
-            await _sms_to_owner(owner_email, sms_body)
+            await sms_to_owner(owner_email, sms_body)
         except Exception:
             logger.warning("⚠️ SMS bilgilendirmesi gönderilemedi (delete).", exc_info=True)
         return True
@@ -209,7 +209,7 @@ async def update_calendar_event(clinic: ClinicCtx, event_id: str, new_start_time
             old_start_human = format_datetime_for_speech(old_start_iso) if old_start_iso else "eski tarih"
             new_start_human = format_datetime_for_speech(new_start_time.isoformat())
             sms_body = f"Bilgi: Randevunuz {old_start_human} tarihinden {new_start_human} tarihine güncellenmiştir."
-            await _sms_to_owner(owner_email, sms_body)
+            await sms_to_owner(owner_email, sms_body)
         except Exception:
             logger.warning("⚠️ SMS bilgilendirmesi gönderilemedi (update).", exc_info=True)
         return updated_event

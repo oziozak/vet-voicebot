@@ -3,7 +3,10 @@ from pydantic import ValidationError
 import database
 import re
 import logging
-import appointment_service as svc
+
+from schemas import ClinicCtx
+from services import appointment_service as svc
+from services import google_calendar_client as calendar_client
 import datetime
 from langchain.tools import tool
 from typing import Optional
@@ -25,13 +28,15 @@ from observability import (
 logger = logging.getLogger(__name__)
 
 @tool
-async def create_appointment(appointment_date: str,
+async def create_appointment(
+    clinic: ClinicCtx,
+    appointment_date: str,
     appointment_time: str,
     pet_name: str,
     service: str,
     owner_name: str | None = None,
     owner_email: str | None = None,
-    owner_phone: str | None = None, ) -> str:
+    owner_phone: str | None = None,  ) -> str:
     """
     Veteriner kliniği için yeni bir randevu oluşturur veya planlar.
     Eğer kullanıcı e-posta adresini belirtmemişse, BU ARACI YİNE DE ÇAĞIR.
@@ -108,7 +113,7 @@ async def create_appointment(appointment_date: str,
         }
 
         # Artık handle_appointment_request'e ID'leri de yolluyoruz.
-        result = await svc.handle_appointment_request(user_id=user_obj.id, pet_id=pet.id, details=details)
+        result = await svc.handle_appointment_request(clinic=clinic, user_id=user_obj.id, pet_id=pet.id, details=details)
 
         # 4. Adım: Sonucu kullanıcıya bildir. (Bu kısım büyük ölçüde aynı)
         status = result.get("status")
@@ -130,7 +135,7 @@ async def create_appointment(appointment_date: str,
 
 
 @tool
-async def find_and_confirm_cancellation( owner_email: str, appointment_date: Optional[str] = None, appointment_time: Optional[str] = None)-> str:
+async def find_and_confirm_cancellation(clinic: ClinicCtx, owner_email: str, appointment_date: Optional[str] = None, appointment_time: Optional[str] = None)-> str:
     """
     Bir müşterinin e-posta adresi, randevu tarihi ve/veya saatine göre mevcut randevusunu bulur.
     Randevu bulunursa, kullanıcıya iptal işlemi için bir onay sorusu yöneltir.
@@ -167,8 +172,8 @@ async def find_and_confirm_cancellation( owner_email: str, appointment_date: Opt
     logger.info(f"Tool 'find_and_confirm_cancellation' çağrıldı. Detaylar: tarih={appointment_date}, saat={appointment_time}, email={owner_email}")
 
     found_events = await svc.find_future_events(
+        clinic=clinic,
         user_email=owner_email,
-        keywords=[],
         target_date=appointment_date,
         target_time=appointment_time
 
@@ -207,7 +212,7 @@ async def find_and_confirm_cancellation( owner_email: str, appointment_date: Opt
     return agent_facing_instruction
 
 @tool
-async def confirm_cancellation(event_id: str, reason: str) -> str:
+async def confirm_cancellation(clinic: ClinicCtx, event_id: str, reason: str) -> str:
     """
     Kullanıcı bir randevuyu iptal etmeyi onayladıktan sonra, event_id kullanarak randevuyu takvimden kalıcı olarak silmek için kullanılır.
     'reason' parametresi kullanıcının onaylama ifadesidir (örneğin 'evet, onayla' veya 'evet, eminim').
@@ -230,7 +235,7 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
     if not event_id:
         return "Hata: İptal edilecek randevunun ID'si bulunamadı. Lütfen önce randevuyu belirtin."
 
-    event = await svc.get_event_details(event_id)
+    event = await calendar_client.get_event_details(clinic=clinic ,event_id=event_id)
     if not event:
         dur = (perf_counter() - _t0) * 1000
         observe_duration("tool_duration_ms", dur, {"tool": "confirm_cancellation", "status": "not_found"})
@@ -246,7 +251,7 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
     owner_email = email_match.group(1) if email_match else None
 
     dur = (perf_counter() - _t0) * 1000
-    if await svc.delete_calendar_event(event_id):
+    if await calendar_client.delete_calendar_event(clinic=clinic, event_id=event_id):
         observe_duration("tool_duration_ms", dur, {"tool": "confirm_cancellation", "status": "success"})
         log_tool_end("confirm_cancellation", status="success", duration_ms=dur, owner_email=(owner_email or ""))
         return "Randevunuz takvimden başarıyla silinmiştir. Başka bir konuda yardımcı olabilir miyim?"
@@ -256,7 +261,7 @@ async def confirm_cancellation(event_id: str, reason: str) -> str:
         return "Randevu silinirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
 
 @tool
-async def list_appointments(owner_email: str | None = None, owner_phone: str | None = None) -> str:
+async def list_appointments(clinic: ClinicCtx, owner_email: str | None = None, owner_phone: str | None = None) -> str:
     """
     Bir kullanıcının e-posta adresine göre gelecekteki tüm randevularını listelemek için kullanılır.
     Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim') sorduğunda bu aracı kullan.
@@ -290,7 +295,7 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
         if not cleaned_email:
             return f"'{owner_email}' geçerli bir e-posta değil. Lütfen doğru e-posta verin."
 
-        found_events = await svc.find_future_events(user_email=cleaned_email)
+        found_events = await svc.find_future_events(clinic=clinic, user_email=cleaned_email)
 
         if not found_events:
             dur = (perf_counter() - _t0) * 1000
@@ -311,7 +316,7 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
         return "Elbette, yaklaşan randevularınız:\n" + "\n".join(lines)
 
 @tool
-async def modify_appointment(owner_email: str, current_date: str, current_time: str, new_date: str, new_time: str) -> str:
+async def modify_appointment(clinic: ClinicCtx, owner_email: str, current_date: str, current_time: str, new_date: str, new_time: str) -> str:
     """
     Bir kullanıcının mevcut bir randevusunu farklı bir tarih ve saate taşımak için kullanılır.
     Kullanıcı 'randevumu ... tarihinden ... tarihine al' gibi bir ifade kullandığında bu aracı çağır.
@@ -340,7 +345,7 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
         return "Tarih/saat veya e-posta formatı hatalı. Lütfen kontrol edelim."
 
     # 1. Adım: Değiştirilecek olan mevcut randevuyu bul.
-    events_to_modify = await svc.find_future_events(user_email=owner_email, target_date=current_date, target_time=current_time)
+    events_to_modify = await svc.find_future_events(clinic=clinic, user_email=owner_email, target_date=current_date, target_time=current_time)
     if not events_to_modify:
         dur = (perf_counter() - _t0) * 1000
         observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "not_found"})
@@ -360,14 +365,14 @@ async def modify_appointment(owner_email: str, current_date: str, current_time: 
     new_start_dt = datetime.datetime.fromisoformat(f"{new_date}T{new_time}")
     new_end_dt = new_start_dt + duration
 
-    if not await svc.check_availability(new_start_dt, new_end_dt):
+    if not await svc.check_availability(clinic=clinic, start=new_start_dt, end=new_end_dt):
         dur = (perf_counter() - _t0) * 1000
         observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "unavailable"})
         log_tool_end("modify_appointment", status="unavailable", duration_ms=dur)
         return f"Üzgünüm, istediğiniz yeni zaman ({new_date} {new_time}) dolu. Lütfen başka bir zaman deneyin."
 
     # 3. Adım: Randevuyu yeni zamana güncelle.
-    updated_event = await svc.update_calendar_event(event_id, new_start_dt, new_end_dt)
+    updated_event = await calendar_client.update_calendar_event(clinic, event_id, new_start_dt, new_end_dt)
     if updated_event:
         dur = (perf_counter() - _t0) * 1000
         observe_duration("tool_duration_ms", dur, {"tool": "modify_appointment", "status": "success"})

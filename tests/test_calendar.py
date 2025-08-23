@@ -4,8 +4,9 @@ import types
 import pytest
 from googleapiclient.errors import HttpError
 from datetime import datetime, timedelta, timezone
-import appointment_service as mod
-from appointment_service import ClinicCtx
+import services.google_calendar_client as mod
+from services.appointment_service import check_availability
+from schemas import ClinicCtx
 
 
 # --------- Helpers (fake calendar service) ---------
@@ -153,7 +154,7 @@ async def test_check_availability_free(monkeypatch,clinic_context):
     monkeypatch.setattr(mod, "calendar_service", FakeCalendarService(ops))
     test_start_time = datetime(2025, 10, 27, 14, 0, tzinfo=timezone.utc)  # 27 Ekim 2025, 14:00
     test_end_time = test_start_time + timedelta(minutes=30)
-    ok = await mod.check_availability(clinic_context, test_start_time, test_end_time)
+    ok = await check_availability(clinic_context, test_start_time, test_end_time)
     assert ok is True
 
 @pytest.mark.asyncio
@@ -163,7 +164,7 @@ async def test_check_availability_busy(monkeypatch, clinic_context):
     monkeypatch.setattr(mod, "calendar_service", FakeCalendarService(ops))
     from datetime import datetime, timedelta, timezone
     now = datetime.now(timezone.utc)
-    ok = await mod.check_availability(clinic_context, now, now + timedelta(minutes=30))
+    ok = await check_availability(clinic_context, now, now + timedelta(minutes=30))
     assert ok is False
 
 @pytest.mark.asyncio
@@ -173,5 +174,5 @@ async def test_check_availability_http_error(monkeypatch, clinic_context):
     monkeypatch.setattr(mod, "calendar_service", FakeCalendarService(ops))
     from datetime import datetime, timedelta, timezone
     now = datetime.now(timezone.utc)
-    ok = await mod.check_availability(clinic_context,now, now + timedelta(minutes=30))
+    ok = await check_availability(clinic_context,now, now + timedelta(minutes=30))
     assert ok is False

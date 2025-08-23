@@ -1,11 +1,9 @@
 import datetime
 import re
 import logging
-from settings import settings
 from typing import Optional, Tuple
 from zemberek import TurkishMorphology
-from database import SessionLocal, find_user_by_email_for_sms
-from notifications import send_sms
+
 
 _EMAIL_RE = re.compile(r"\(([^()@\s]+@[^()\s]+)\)")
 
@@ -91,13 +89,18 @@ def _email_from_event(event: dict) -> Optional[str]:
     m = _EMAIL_RE.search(desc)
     return m.group(1) if m else None
 
-async def _sms_to_owner(owner_email: Optional[str], body: str) -> None:
-    """Owner e-mail → DB’den telefon bul ve SMS yolla."""
-    if not settings.SEND_TRANSACTIONAL_SMS or not owner_email:
-        return
-    async with SessionLocal() as db:
-        user = await find_user_by_email_for_sms(db, owner_email)
-        if user and getattr(user, "phone_number", None):
-            await send_sms(to_number=user.phone_number, body=body, fire_and_forget=True)
+def _normalize_e164(number: str) -> str:
+    if not number:
+        return number
+    n = number.strip().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+    if n.startswith("+"):
+        return n
+    if n.startswith("00"):
+        return "+" + n[2:]
+    if n.startswith("90"):
+        return "+{}".format(n)
+    if n.startswith("0") and len(n) == 11:
+        return "+90" + n[1:]
+    return "+" + n
 
 

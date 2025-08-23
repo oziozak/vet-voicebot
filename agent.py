@@ -6,7 +6,7 @@ from langchain.agents import AgentExecutor, create_openai_tools_agent
 from langchain.memory import ConversationBufferMemory
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from functools import partial
-from appointment_service import ClinicCtx
+from schemas import ClinicCtx
 from tools.appointments import create_appointment, list_appointments, modify_appointment, confirm_cancellation, find_and_confirm_cancellation
 from tools.pricing import query_price
 from tools.nlp import get_zemberek

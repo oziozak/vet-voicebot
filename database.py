@@ -9,10 +9,12 @@ from settings import settings
 import logging
 import asyncio
 import datetime
+from schemas import ClinicCtx
 from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyBaseOAuthAccountTableUUID
 from fastapi_users.db import SQLAlchemyUserDatabase
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.types import UUID
+from utils import _normalize_e164
 import uuid
 
 
@@ -47,7 +49,7 @@ class Clinic(Base):
     working_hours_start = Column(Time, nullable=False, default=datetime.time(9, 0))
     working_hours_end = Column(Time, nullable=False, default=datetime.time(18, 0))
     appointment_duration_minutes = Column(Integer, nullable=False, default=30)
-
+    emergency_phone_number = Column(String, nullable=True)  # Acil durumlar için
     # İlişki: Bu kliniğe bağlı kullanıcılar (personel)
     users = relationship("User", back_populates="clinic")
 
@@ -275,6 +277,40 @@ async def find_clinic_by_slug(db: AsyncSession, slug: str) -> Optional[Clinic]:
 
     # Tek bir sonuç döndür veya hiç sonuç yoksa None döndür
     return result.scalar_one_or_none()
+
+async def load_emergency_target(db: AsyncSession, clinic: 'ClinicCtx'):
+    """
+    Verilen ClinicCtx'e göre veritabanından bir kliniğin acil durum
+    iletişim bilgilerini (telefon veya SIP) yükler.
+    ID'nin sayısal veya metin (slug) olmasına göre akıllı sorgu yapar.
+    """
+    record = None
+
+    # 1. Gelen clinic.id'nin sayısal olup olmadığını kontrol et
+    if clinic.id.isdigit():
+        # Eğer sayısal ise, primary key olan 'id' sütununda ara
+        stmt = select(Clinic).where(Clinic.id == int(clinic.id))
+    else:
+        # Değilse (örn: "default"), 'slug' sütununda ara
+        stmt = select(Clinic).where(Clinic.slug == clinic.id)
+
+    result = await db.execute(stmt)
+    record = result.scalar_one_or_none()
+
+    phone = None
+    sip = None
+    if record:
+        phone = getattr(record, "emergency_phone_number", None)
+        sip   = getattr(record, "sip_uri", None) # Gelecekteki sip desteği için
+
+    # settings fallback
+    # Not: Bu fallback mekanizmasını da istersen kaldırabilirsin
+    conf = getattr(settings, "CLINIC_CONFIGS", {}).get(clinic.id, {})
+    phone = phone or conf.get("emergency_phone")
+    sip = sip or conf.get("sip_uri")
+
+    phone = _normalize_e164(phone) if phone else None
+    return phone, sip
 
 # Bu dosya doğrudan çalıştırıldığında (python database.py),
 # create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.

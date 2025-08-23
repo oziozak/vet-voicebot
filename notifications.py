@@ -4,6 +4,7 @@ from typing import Optional
 from twilio.rest import Client
 import logging
 from settings import settings
+from database import SessionLocal, find_user_by_email_for_sms
 from twilio.base.exceptions import TwilioRestException
 logger = logging.getLogger(__name__)
 
@@ -53,3 +54,12 @@ async def send_sms(to_number: str, body: str, *, fire_and_forget: bool = False) 
         sid = getattr(res, "sid", None)
         logger.info("📤 SMS gönderildi: to=%s sid=%s", to_number, sid)
         return res
+
+async def sms_to_owner(owner_email: Optional[str], body: str) -> None:
+    """Owner e-mail → DB’den telefon bul ve SMS yolla."""
+    if not settings.SEND_TRANSACTIONAL_SMS or not owner_email:
+        return
+    async with SessionLocal() as db:
+        user = await find_user_by_email_for_sms(db, owner_email)
+        if user and getattr(user, "phone_number", None):
+            await send_sms(to_number=user.phone_number, body=body, fire_and_forget=True)

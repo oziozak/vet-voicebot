@@ -4,13 +4,13 @@ import re
 import asyncio
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import Response
-from twilio.twiml.voice_response import VoiceResponse
+from twilio.twiml.voice_response import VoiceResponse, Dial
 from sqlalchemy.ext.asyncio import AsyncSession
 from urllib.parse import quote_plus
 
 # Kendi modüllerimiz
 from agent import LangChainAgent
-from database import get_async_session, find_user_by_phone, get_user_pets
+from database import get_async_session, find_user_by_phone, get_user_pets, load_emergency_target
 from app_utils import (  # app.py'deki yardımcıları taşıyacağımız varsayımsal dosya
     build_action_url,
     build_gather_verb,
@@ -119,12 +119,38 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
     try:
         result = await agent.run(user_input=user_text or "", user_context=user_context, clinic=clinic)
         agent_reply = (result or {}).get("output") or "Devam etmek ister misiniz?"
+        agent_status = result.get("status")
         logger.info(f"<- Agent cevabı: '{agent_reply}' (Klinik: {clinic.id})")
     except Exception as e:
         logger.error(f"❌ Agent stage2 hata: {e}", exc_info=True)
         agent_reply = "Şu an yanıt veremiyorum, birazdan tekrar deneyelim mi?"
+        agent_status = "error"
 
     vr = VoiceResponse()
+
+    if agent_status == "emergency":
+        phone, sip = await load_emergency_target(db, clinic)
+
+        if sip:
+            vr.say(agent_reply, language="tr-TR")
+            dial = Dial()
+            dial.sip(sip)  # <Sip>sip:...</Sip>
+            vr.append(dial)
+            logger.info(f"📞 Arama SIP'e yönlendiriliyor: {sip}")
+        elif phone:
+            vr.say(agent_reply, language="tr-TR")
+            vr.dial(phone)  # <Dial>+90...</Dial>
+            logger.info(f"📞 Arama PSTN'e yönlendiriliyor: {phone}")
+        else:
+            logger.error(f"❌ Acil numara/sip bulunamadı (clinic={clinic.id})")
+            vr.say(
+                "Acil durumunuzu anladım ancak sistemde kayıtlı acil hat yok. "
+                "Lütfen kliniğin acil hattını doğrudan arayınız.", language="tr-TR"
+            )
+            vr.hangup()
+
+        return Response(content=str(vr), media_type="application/xml")  # ✅ early return
+
     vr.append(
         build_gather_verb(
             say_text=agent_reply,

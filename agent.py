@@ -10,7 +10,7 @@ from schemas import ClinicCtx
 from tools.appointments import create_appointment, list_appointments, modify_appointment, confirm_cancellation, find_and_confirm_cancellation
 from tools.pricing import query_price
 from tools.nlp import get_zemberek
-from tools.misc import exit_conversation
+from tools.misc import exit_conversation, trigger_emergency_transfer
 import logging
 import logger_config
 from settings import settings
@@ -37,7 +37,7 @@ __all__ = ["create_appointment","list_appointments","modify_appointment","confir
 class LangChainAgent:
     def __init__(self):
         # Ajan'ın kullanabileceği tüm araçları listele
-        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation, list_appointments, modify_appointment]
+        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation, list_appointments, modify_appointment, trigger_emergency_transfer]
 
         # Ajan'a talimat veren Prompt'u oluştur
         self.prompt = ChatPromptTemplate.from_messages([
@@ -100,6 +100,9 @@ class LangChainAgent:
                 if hasattr(action, 'tool') and action.tool == 'exit_conversation':
                     exit_tool_called = True
                     break
+                if hasattr(action, 'tool') and action.tool == 'trigger_emergency_transfer':
+                    logger.warning(f"🚨 ACİL DURUM TESPİT EDİLDİ! Transfer başlatılıyor. Klinik: {clinic.id}")
+                    return {"output": "Sizi acil durumlar için hekimimize aktarıyorum.", "status": "emergency"}
 
         if exit_tool_called:
             return {"output": response.get("output"), "status": "exit"}

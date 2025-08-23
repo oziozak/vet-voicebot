@@ -30,7 +30,7 @@ def mock_dependencies(mocker):
     mocker.patch('services.google_calendar_client._get_event_async', new_callable=AsyncMock)
     mocker.patch('services.google_calendar_client._delete_event_async', new_callable=AsyncMock)
     mocker.patch('services.google_calendar_client._patch_event_async', new_callable=AsyncMock)
-    mocker.patch('services.google_calendar_client._sms_to_owner', new_callable=AsyncMock)
+    mocker.patch('services.google_calendar_client.sms_to_owner', new_callable=AsyncMock)
 
 
 async def test_delete_calendar_event_sends_sms_on_success(clinic_context):
@@ -57,8 +57,8 @@ async def test_delete_calendar_event_sends_sms_on_success(clinic_context):
     client._delete_event_async.assert_called_once_with(calendar_id=clinic_context.calendar_id, event_id="event_123")
 
     # SMS gönderme fonksiyonunun doğru parametrelerle çağrıldığından emin ol
-    client._sms_to_owner.assert_called_once()
-    call_args = client._sms_to_owner.call_args.args
+    client.sms_to_owner.assert_called_once()
+    call_args = client.sms_to_owner.call_args.args
     assert call_args[0] == "test@example.com"  # Doğru e-posta
     assert "iptal edilmiştir" in call_args[1]  # Doğru SMS içeriği
 
@@ -94,7 +94,7 @@ async def test_update_calendar_event_sends_sms_on_success(clinic_context):
     client._patch_event_async.assert_called_once()
 
     # SMS gönderme fonksiyonunun çağrıldığından emin ol
-    client._sms_to_owner.assert_called_once()
-    call_args = client._sms_to_owner.call_args.args
+    client.sms_to_owner.assert_called_once()
+    call_args = client.sms_to_owner.call_args.args
     assert call_args[0] == "test@example.com"
     assert "tarihine güncellenmiştir" in call_args[1]

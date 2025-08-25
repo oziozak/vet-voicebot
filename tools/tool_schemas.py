@@ -174,3 +174,4 @@ class PricingQueryInput(BaseModel):
         if not v:
             raise ValueError("boş olamaz")
         return v
+

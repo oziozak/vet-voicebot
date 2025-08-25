@@ -1,10 +1,7 @@
 from pydantic import ValidationError
-
 import database
 import re
 import logging
-
-from schemas import ClinicCtx
 from services import appointment_service as svc
 from services import google_calendar_client as calendar_client
 import datetime
@@ -24,12 +21,12 @@ from observability import (
     log_tool_start,
     log_tool_end,
 )
+from context import clinic_context
 
 logger = logging.getLogger(__name__)
 
 @tool
 async def create_appointment(
-    clinic: ClinicCtx,
     appointment_date: str,
     appointment_time: str,
     pet_name: str,
@@ -44,6 +41,7 @@ async def create_appointment(
     Eğer e-posta verilmezse, sistem önce isme göre veritabanını kontrol eder.
     Sadece sistem kullanıcıyı bulamazsa e-posta sormak gerekir.
     """
+    clinic = clinic_context.get()
 
     logger.info(f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}, Telefon: {owner_phone}")
     increment_metric("tool_calls", {"tool": "create_appointment"})
@@ -135,12 +133,13 @@ async def create_appointment(
 
 
 @tool
-async def find_and_confirm_cancellation(clinic: ClinicCtx, owner_email: str, appointment_date: Optional[str] = None, appointment_time: Optional[str] = None)-> str:
+async def find_and_confirm_cancellation(owner_email: str, appointment_date: Optional[str] = None, appointment_time: Optional[str] = None)-> str:
     """
     Bir müşterinin e-posta adresi, randevu tarihi ve/veya saatine göre mevcut randevusunu bulur.
     Randevu bulunursa, kullanıcıya iptal işlemi için bir onay sorusu yöneltir.
     Bu araç SİLMEZ, sadece bulur ve onay ister.
     """
+    clinic = clinic_context.get()
     increment_metric("tool_calls", {"tool": "find_and_confirm_cancellation"})
     log_tool_start(
         "find_and_confirm_cancellation",
@@ -212,12 +211,13 @@ async def find_and_confirm_cancellation(clinic: ClinicCtx, owner_email: str, app
     return agent_facing_instruction
 
 @tool
-async def confirm_cancellation(clinic: ClinicCtx, event_id: str, reason: str) -> str:
+async def confirm_cancellation( event_id: str, reason: str) -> str:
     """
     Kullanıcı bir randevuyu iptal etmeyi onayladıktan sonra, event_id kullanarak randevuyu takvimden kalıcı olarak silmek için kullanılır.
     'reason' parametresi kullanıcının onaylama ifadesidir (örneğin 'evet, onayla' veya 'evet, eminim').
     'event_id' parametresi, bir önceki adımdaki find_and_confirm_cancellation aracının bulduğu ID olmalıdır.
     """
+    clinic = clinic_context.get()
     increment_metric("tool_calls", {"tool": "confirm_cancellation"})
     log_tool_start("confirm_cancellation", event_id=(event_id or "")[:64])
     _t0 = perf_counter()
@@ -261,11 +261,12 @@ async def confirm_cancellation(clinic: ClinicCtx, event_id: str, reason: str) ->
         return "Randevu silinirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
 
 @tool
-async def list_appointments(clinic: ClinicCtx, owner_email: str | None = None, owner_phone: str | None = None) -> str:
+async def list_appointments(owner_email: str | None = None, owner_phone: str | None = None) -> str:
     """
     Bir kullanıcının e-posta adresine göre gelecekteki tüm randevularını listelemek için kullanılır.
     Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim') sorduğunda bu aracı kullan.
     """
+    clinic = clinic_context.get()
     increment_metric("tool_calls", {"tool": "list_appointments"})
     log_tool_start("list_appointments", owner_email=(owner_email or "")[:64])
     _t0 = perf_counter()
@@ -316,12 +317,13 @@ async def list_appointments(clinic: ClinicCtx, owner_email: str | None = None, o
         return "Elbette, yaklaşan randevularınız:\n" + "\n".join(lines)
 
 @tool
-async def modify_appointment(clinic: ClinicCtx, owner_email: str, current_date: str, current_time: str, new_date: str, new_time: str) -> str:
+async def modify_appointment(owner_email: str, current_date: str, current_time: str, new_date: str, new_time: str) -> str:
     """
     Bir kullanıcının mevcut bir randevusunu farklı bir tarih ve saate taşımak için kullanılır.
     Kullanıcı 'randevumu ... tarihinden ... tarihine al' gibi bir ifade kullandığında bu aracı çağır.
     Bu araç beş parametre alır: sahibin e-postası, mevcut randevunun tarihi ve saati, yeni istenen tarih ve saat.
     """
+    clinic = clinic_context.get()
     increment_metric("tool_calls", {"tool": "modify_appointment"})
     log_tool_start("modify_appointment", owner_email=(owner_email or "")[:64])
     _t0 = perf_counter()

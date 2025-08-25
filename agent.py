@@ -11,11 +11,13 @@ from tools.appointments import create_appointment, list_appointments, modify_app
 from tools.pricing import query_price
 from tools.nlp import get_zemberek
 from tools.misc import exit_conversation, trigger_emergency_transfer
+from tools.knowledge import query_knowledge_base
 import logging
 import logger_config
 from settings import settings
 from observability import configure_logging
 from prompts.agent_prompt import SYSTEM_PROMPT
+from context import clinic_context
 
 
 # --- ADIM 1: "ARAÇ" (TOOL) OLUŞTURMA ---
@@ -37,7 +39,8 @@ __all__ = ["create_appointment","list_appointments","modify_appointment","confir
 class LangChainAgent:
     def __init__(self):
         # Ajan'ın kullanabileceği tüm araçları listele
-        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation, list_appointments, modify_appointment, trigger_emergency_transfer]
+        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation,
+                      list_appointments, modify_appointment, trigger_emergency_transfer, query_knowledge_base]
 
         # Ajan'a talimat veren Prompt'u oluştur
         self.prompt = ChatPromptTemplate.from_messages([
@@ -59,37 +62,40 @@ class LangChainAgent:
         )
 
         # LLM'i tanımla
-        self.llm = ChatOpenAI(model=settings.OPENAI_MODEL, temperature=settings.OPENAI_TEMPERATURE, timeout=settings.OPENAI_TIMEOUT, max_retries=settings.OPENAI_MAX_RETRIES,)
+        self.llm = ChatOpenAI(model=settings.OPENAI_MODEL,
+                              temperature=settings.OPENAI_TEMPERATURE,
+                              timeout=settings.OPENAI_TIMEOUT,
+                              max_retries=settings.OPENAI_MAX_RETRIES,
+                              )
 
         # Ajan'ı ve Yürütücüyü oluştur
         # verbose=True, Ajan'ın "düşünce zincirini" terminalde görmemizi sağlar. Çok faydalıdır.
         self.agent = create_openai_tools_agent(self.llm, self.tools, self.prompt)
-
-
-    async def run(self, user_input: str, clinic: ClinicCtx, user_context: str = "") -> dict:
-        """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
-        today_str = datetime.date.today().isoformat()
-
-        bound_tools = []
-        for tool_func in self.tools:
-            # LangChain'in @tool dekoratörü `args` adında bir dict ekler
-            if hasattr(tool_func, 'args') and 'clinic' in tool_func.args:
-                bound_tools.append(partial(tool_func, clinic))
-            else:
-                bound_tools.append(tool_func)
-
-        agent_executor = AgentExecutor(
+        self.agent_executor = AgentExecutor(
             agent=self.agent,
-            tools=bound_tools,
+            tools=self.tools,
             memory=self.memory,
             return_intermediate_steps=True,
             verbose=True
         )
-        response = await agent_executor.ainvoke({
-            "input": user_input,
-            "today_date": today_str,
-            "user_context": user_context
-        })
+
+
+
+    async def run(self, user_input: str, clinic: ClinicCtx, user_context: str = "") -> dict:
+        """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
+        token = clinic_context.set(clinic)
+        today_str = datetime.date.today().isoformat()
+
+        try:
+            response = await self.agent_executor.ainvoke({
+                "input": user_input,
+                "today_date": today_str,
+                "user_context": user_context,
+                "clinic_name": clinic.id,
+            })
+        finally:
+            # 3. Görev bittiğinde bağlamı temizle ki başka aramaları etkilemesin
+            clinic_context.reset(token)
 
         # Eğer Ajan 'exit_conversation' aracını kullandıysa, özel bir durum döndür
         intermediate_steps = response.get('intermediate_steps', []) #tuple (action, observation)
@@ -114,32 +120,24 @@ class LangChainAgent:
 # --- ADIM 4: TEST ETME ---
 async def main():
     logger_config.setup_logging()
-    logging.info("--- LangChain Ajan Sınıfı Testi Başlatıldı ---")
+    logging.info("--- LangChain Agent Etkileşimli Test Modu ---")
     agent = LangChainAgent()
 
-    # Test senaryomuzu buraya ekliyoruz
-    test_diyalogu = [
-         # Senaryo 1: Başarılı sorgu
-        "Kediler için muayene ücreti ne kadar?",
+    # Test için şimdilik 'default' kliniğini kullanalım
+    from schemas import default_clinic_ctx
+    test_clinic_context = default_clinic_ctx()
+    print(f"Test Kliniği: {test_clinic_context.id}. Çıkmak için 'exit' yazın.")
 
-        # Senaryo 2: Farklı bir hayvan ve hizmet
-        "Köpek kısırlaştırma ücretini öğrenebilir miyim?",
-
-        # Senaryo 3: Hayvan türü belirtilmemiş
-        "Aşı ücreti ne kadar?",
-
-        # Senaryo 4: Veritabanında olmayan bir hizmet
-        "Köpekler için tırnak kesimi ne kadar?"
-    ]
-
-    for mesaj in test_diyalogu:
-        logging.info(f"---> Kullanıcı Mesajı: {mesaj}")
-        response_data = await agent.run(mesaj)
-        logging.info(f"<--- Ajanın Nihai Cevabı: {response_data['output']}")
-        print(f"DURUM: {response_data['status']}")
-        print("-" * 30)
-        if response_data['status'] == 'exit':
+    while True:
+        user_input = input("Siz: ")
+        if user_input.lower() == 'exit':
+            print("Görüşmek üzere!")
             break
+
+        response_data = await agent.run(user_input, clinic=test_clinic_context)
+        print(f"Agent: {response_data['output']}")
+        print("-" * 30)
+
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -73,15 +73,16 @@ async def query_price(user_query: str) -> str:
         # process.extractOne, en iyi eşleşmeyi ve skorunu döndürür.
         best_match = process.extractOne(clean_query, all_services_from_db, scorer=WRatio)
 
+        if not best_match or best_match[1] <= MATCH_THRESHOLD:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "ambiguous"})
+            log_tool_end("query_price", status="ambiguous", duration_ms=dur, reason="low_score")
+            return "Sorduğunuz hizmeti tam anlayamadım. Lütfen daha net belirtir misiniz? (Örn: 'Köpek karma aşı ücreti')"
+
         detected_service = best_match[0]  # Eşleşen hizmetin adı
         match_score = best_match[1]  # Benzerlik skoru (0-100)
         logger.info(f"Fuzzy matching sonucu: '{detected_service}' bulundu (Skor: {match_score})")
 
-        if not best_match or  match_score <= MATCH_THRESHOLD:
-            dur = (perf_counter() - _t0) * 1000
-            observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "ambiguous"})
-            log_tool_end("query_price", status="ambiguous", duration_ms=dur, reason="low_score")
-            return "Sorduğunuz hizmeti tam anlayamadım. Biraz daha net yazabilir misiniz? (Örn: 'Köpek karma aşı ücreti')"
 
         animal_column = settings.ANIMAL_COLUMN_MAP.get(detected_animal)
         price = await database.get_service_price(db, detected_service, animal_column)

@@ -54,22 +54,26 @@ async def create_appointment(
         # Önce isimle mevcut bir kullanıcı var mı diye bak.
         user_obj = None
 
-        # 1) Email -> 2) Phone -> 3) Name sırası
-        if owner_email:
-            user_obj = await database.find_or_create_user(db, email=owner_email, name=owner_name, phone=owner_phone)
-        if not user_obj and owner_phone:
-            user_obj = await database.find_user_by_phone(db, owner_phone)
-        if not user_obj and owner_name:
-            candidates = await database.find_user_by_name(db, owner_name)  # liste döner
+        # 1) Phone -> 2) Email -> 3) Name sırası
+        if owner_phone:
+            user_obj = await database.find_user_by_phone(db, phone_number=owner_phone)
+            if not user_obj:  # Telefonla kullanıcı bulunamazsa, yeni kullanıcı oluşturmak için e-posta sor.
+                return "Bu telefon numarasıyla kayıtlı bir kullanıcı bulamadım. Yeni randevu için e-posta adresinizi paylaşır mısınız?"
+
+        elif owner_email:
+            user_obj = await database.find_or_create_user(db=db, email=owner_email, name=owner_name, phone=owner_phone)
+
+        elif owner_name:
+            candidates = await database.find_user_by_name(db, owner_name)
             if not candidates:
-                return "Kayıtlı kullanıcı bulunamadı. E-posta veya telefon numarası paylaşır mısınız?"
+                return "Bu isimle kayıtlı kullanıcı bulunamadı. Lütfen e-posta veya telefon numaranızı belirtin."
             if len(candidates) > 1:
-                names = ", ".join(u.full_name or u.email for u in candidates[:5])
-                return f"Aynı isimde birden fazla kullanıcı var ({names}). Soyad veya e-posta adresini de söyler misiniz?"
+                return f"Aynı isimde birden fazla kullanıcı var. Lütfen randevuyu netleştirmek için e-posta veya telefon numaranızı belirtin."
             user_obj = candidates[0]
+            # Adım 4: Hiçbir bilgi verilmediyse veya bulunamadıysa.
 
         if not user_obj:
-            return "Yeni kayıt için en azından e-posta veya telefon gerekir. Hangisini paylaşabilirsiniz?"
+            return "Randevu oluşturabilmek için lütfen adınızı, e-postanızı veya telefon numaranızı belirtin."
 
         # Eksik metadata’yı dolduralım
         final_owner_email = user_obj.email or owner_email

@@ -1,10 +1,13 @@
 import asyncio
 import datetime
+import logging
+import logger_config
+
 from langchain_openai import ChatOpenAI
 from langchain.agents import AgentExecutor, create_openai_tools_agent
-
 from langchain.memory import ConversationBufferMemory
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+
 from functools import partial
 from schemas import ClinicCtx
 from tools.appointments import create_appointment, list_appointments, modify_appointment, confirm_cancellation, find_and_confirm_cancellation
@@ -12,8 +15,7 @@ from tools.pricing import query_price
 from tools.nlp import get_zemberek
 from tools.misc import exit_conversation, trigger_emergency_transfer
 from tools.knowledge import query_knowledge_base
-import logging
-import logger_config
+
 from settings import settings
 from observability import configure_logging
 from prompts.agent_prompt import SYSTEM_PROMPT

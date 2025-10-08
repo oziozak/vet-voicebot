@@ -1,13 +1,14 @@
 # settings.py
 import redis
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Dict, List, Optional, Any, ClassVar
+from pydantic import Field
+from typing import Dict, List, Optional
 import os
 
 
 class Settings(BaseSettings):
     # .env dosyasından okunacak ayarlar
-    DATABASE_URL: str = "sqlite+aiosqlite:///./vet_clinic.db"
+    DATABASE_URL: str = Field("sqlite+aiosqlite:///./vet_clinic.db", description="SQLAlchemy async URL")
     SECRET: str
     GOOGLE_CLIENT_ID: str
     GOOGLE_CLIENT_SECRET: str
@@ -15,9 +16,11 @@ class Settings(BaseSettings):
     GOOGLE_APPLICATION_CREDENTIALS: str
     GOOGLE_CALENDAR_ID: str
 
-    TWILIO_ACCOUNT_SID: Optional[str] | None = None
-    TWILIO_AUTH_TOKEN: Optional[str] | None = None
-    TWILIO_PHONE_NUMBER: Optional[str] | None = None
+    TWILIO_ACCOUNT_SID: Optional[str] = None
+    TWILIO_AUTH_TOKEN: Optional[str] = None
+    TWILIO_PHONE_NUMBER: Optional[str] = None
+    TWILIO_VERIFY_SIGNATURE: bool = False  # prod: 1
+    PUBLIC_BASE_URL: str = "http://localhost:8000"  # örn https://voice.example.com
 
     # Kod içinde varsayılan değeri olan veya .env'den okunabilecek ayarlar
 
@@ -81,6 +84,14 @@ class Settings(BaseSettings):
 settings = Settings()
 
 redis_client = redis.Redis(host='localhost', port=6739, db=0, decode_responses=True)
+    IDEMPOTENCY_ENABLED: bool = True # aynı randevunun iki kez yazılmaması için
+
+    RETRY_MAX_ATTEMPTS: int = 3
+    RETRY_MIN: float = 0.5
+    RETRY_MAX: float = 2.0
+    GOOGLE_TIMEOUT: float = 10
+    OPENAI_TIMEOUT: float = 12
+    OPENAI_MAX_RETRIES: int = 2
 
 settings.CLINIC_CONFIGS = {
     "default": {

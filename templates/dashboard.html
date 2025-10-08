@@ -18,17 +18,18 @@
             <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                 <div class="flex h-16 items-center justify-between">
                     <div class="flex items-center">
-                        <div class="flex-shrink-0">
-                            <!-- SVG Logo -->
-                            <svg class="h-8 w-8 text-indigo-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-                            </svg>
-                        </div>
+                        <a href="/dashboard">
+                            <div class="flex-shrink-0">
+                                <svg class="h-8 w-8 text-indigo-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+                                </svg>
+                            </div>
+                        </a>
                         <div class="hidden md:block">
                             <div class="ml-10 flex items-baseline space-x-4">
-                                <a href="#" class="bg-gray-900 text-white rounded-md px-3 py-2 text-sm font-medium" aria-current="page">Yönetim Paneli</a>
-                                <a href="#" class="text-gray-300 hover:bg-gray-700 hover:text-white rounded-md px-3 py-2 text-sm font-medium">Randevular</a>
-                                <a href="#" class="text-gray-300 hover:bg-gray-700 hover:text-white rounded-md px-3 py-2 text-sm font-medium">Hizmetler</a>
+                                <a href="/dashboard" class="bg-gray-900 text-white rounded-md px-3 py-2 text-sm font-medium" aria-current="page">Yönetim Paneli</a>
+                                <a href="/add-appointment" class="text-gray-300 hover:bg-gray-700 hover:text-white rounded-md px-3 py-2 text-sm font-medium">Randevular</a>
+                                <a href="/services" class="text-gray-300 hover:bg-gray-700 hover:text-white rounded-md px-3 py-2 text-sm font-medium">Hizmetler</a>
                             </div>
                         </div>
                     </div>
@@ -53,23 +54,119 @@
                 </div>
             </div>
         </nav>
-
         <header class="bg-white shadow">
             <div class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
                 <h1 class="text-3xl font-bold tracking-tight text-gray-900">Yönetim Paneli</h1>
+                <a href="/add-appointment" class="inline-flex justify-center py-2 px-4 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700">
+                    + Yeni Randevu Ekle
+                </a>
             </div>
         </header>
-        <main>
+       <main>
             <div class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8">
-                <div class="px-4 py-6 sm:px-0">
-                    <div class="relative h-96 overflow-hidden rounded-xl border border-dashed border-gray-400 opacity-75">
-                         <div class="absolute inset-0 flex items-center justify-center">
-                            <p class="text-gray-700 text-lg">İçerik buraya gelecek.</p>
-                        </div>
+                <div id="appointment-list-container">
                     </div>
-                </div>
             </div>
         </main>
     </div>
+<script>
+    // Bu fonksiyon, sayfa tamamen yüklendiğinde otomatik olarak çalışır.
+    document.addEventListener('DOMContentLoaded', function() {
+        // Backend'den randevuları çekip ekrana basan ana fonksiyonu çağırır.
+        fetchAppointments();
+    });
+
+    // Backend API'ından randevu verilerini çeken asenkron fonksiyon.
+    async function fetchAppointments() {
+        // HTML'de verilerin gösterileceği div'i ID'si ile buluruz.
+        const appointmentListDiv = document.getElementById('appointment-list-container');
+        appointmentListDiv.innerHTML = '<p class="text-center p-8">Randevular yükleniyor...</p>';
+
+        try {
+            // Backend'de oluşturduğumuz API endpoint'ine bir GET isteği atarız.
+            const response = await fetch('/api/v1/appointments');
+
+            // Eğer sunucudan hata dönerse (örn: 404, 500), bir hata fırlatırız.
+            if (!response.ok) {
+                throw new Error('Randevular yüklenirken bir sunucu hatası oluştu.');
+            }
+
+            // Sunucudan gelen JSON verisini JavaScript objesine çeviririz.
+            const appointments = await response.json();
+
+            // Eğer hiç randevu yoksa, kullanıcıya bilgi mesajı gösteririz.
+            if (appointments.length === 0) {
+                appointmentListDiv.innerHTML = '<p class="text-center p-8">Gelecekte planlanmış randevu bulunmamaktadır.</p>';
+                return;
+            }
+
+            // Randevu verilerini kullanarak dinamik bir HTML tablosu oluşturmaya başlarız.
+            let tableHTML = `
+                <div class="overflow-x-auto shadow-md rounded-lg">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tarih & Saat</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Hasta & Sahip</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Hizmet</th>
+                                <th class="relative px-6 py-3"><span class="sr-only">İşlemler</span></th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+            `;
+
+            // Her bir randevu objesi için döngüye girip bir tablo satırı (<tr>) oluştururuz.
+            appointments.forEach(app => {
+                tableHTML += `
+                    <tr id="event-row-${app.id}">
+                        <td class="px-6 py-4 whitespace-nowrap"><div class="text-sm font-medium text-gray-900">${app.date}</div><div class="text-sm text-gray-500">${app.time}</div></td>
+                        <td class="px-6 py-4 whitespace-nowrap"><div class="text-sm font-medium text-gray-900">${app.pet_name}</div><div class="text-sm text-gray-500">${app.owner_name}</div></td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">${app.service}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                            <button onclick="deleteAppointment('${app.id}')" class="text-red-600 hover:text-red-900">Sil</button>
+                        </td>
+                    </tr>
+                `;
+            });
+
+            tableHTML += '</tbody></table></div>';
+
+            // Oluşturduğumuz HTML'i sayfadaki div'in içine yerleştiririz.
+            appointmentListDiv.innerHTML = tableHTML;
+
+        } catch (error) {
+            // Bir hata olursa, hata mesajını kullanıcıya gösteririz.
+            appointmentListDiv.innerHTML = `<p class="text-center p-8 text-red-600">${error.message}</p>`;
+        }
+    }
+
+    // "Sil" butonuna tıklandığında çalışan fonksiyon.
+    async function deleteAppointment(eventId) {
+        // Kullanıcıya son bir onay sorusu sorarız.
+        if (!confirm('Bu randevuyu kalıcı olarak silmek istediğinizden emin misiniz?')) {
+            return;
+        }
+
+        try {
+            // Backend'deki silme API'ına eventId ile bir DELETE isteği atarız.
+            const response = await fetch('/api/v1/appointments/' + eventId, {
+                method: 'DELETE',
+            });
+
+            if (response.ok) {
+                // Başarılı olursa, ekrandaki ilgili satırı kaldırırız.
+                const rowToRemove = document.getElementById('event-row-' + eventId);
+                if(rowToRemove) rowToRemove.remove();
+
+            } else {
+                // Başarısız olursa hata fırlatırız.
+                const errorData = await response.json();
+                throw new Error(errorData.detail || 'Randevu silinirken bir hata oluştu.');
+            }
+        } catch (error) {
+            alert(error.message);
+        }
+    }
+</script>
 </body>
 </html>

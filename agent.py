@@ -16,6 +16,7 @@ from tools.nlp import get_zemberek
 from tools.misc import exit_conversation, trigger_emergency_transfer
 from tools.knowledge import query_knowledge_base
 
+
 from settings import settings
 from observability import configure_logging
 from prompts.agent_prompt import SYSTEM_PROMPT
@@ -81,8 +82,6 @@ class LangChainAgent:
             verbose=True
         )
 
-
-
     async def run(self, user_input: str, clinic: ClinicCtx, user_context: str = "") -> dict:
         """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
         token = clinic_context.set(clinic)
@@ -116,8 +115,6 @@ class LangChainAgent:
             return {"output": response.get("output"), "status": "exit"}
         else:
             return {"output": response.get("output"), "status": "continue"}
-
-
 
 # --- ADIM 4: TEST ETME ---
 async def main():

@@ -1,6 +1,7 @@
 import datetime
 import asyncio
 from typing import List
+from email_utils import send_confirmation_email
 from schemas import ClinicCtx, default_clinic_ctx
 from . import google_calendar_client as calendar
 import pytz
@@ -78,12 +79,22 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
             day_str = start.strftime("%Y-%m-%d")
             time_str = start.strftime("%H:%M")
             drop_slot(clinic.id,day_str, time_str)
-            human = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
-            service_label = (service or "randevu").strip().capitalize()
+            human_time = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
+            # E-POSTA GÖNDERİMİ
+            # event.get("htmlLink") takvime ekleme linkini içerir
+            if owner_email and event.get("htmlLink"):
+                send_confirmation_email(
+                    recipient_email=owner_email,
+                    summary=summary,
+                    start_time_str=human_time,
+                    event_link=event.get("htmlLink")
+                )
+
+            # SMS GÖNDERİMİ
             owner = full_name or "Değerli müşterimiz"
-            sms_body = f"Merhaba {owner}, {pet_name} için {human} tarihli {service_label} randevunuz oluşturuldu."
+            sms_body = f"Merhaba {owner}, {pet_name} için {human_time} tarihli {service} randevunuz oluşturuldu. VetiAsistan"
             await sms_to_owner(owner_email, sms_body)
-            return {"status": "success", "event_link": event.get("htmlLink"), "details": details}
+            return {"status": "success", "event_link": event.get("htmlLink"), "event_id": event.get("id"), "details": details}
         else:
             suggestion = await find_next_available_slot(clinic, start=start, duration_minutes=duration_minutes)
             if suggestion:

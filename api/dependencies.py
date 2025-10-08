@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from auth import fastapi_users
-from database import find_clinic_by_slug, find_clinic_by_twilio_number, User
+from database import find_clinic_by_slug, find_clinic_by_twilio_number, User, get_async_session
 from schemas import ClinicCtx, default_clinic_ctx
 from fastapi import Depends, HTTPException, status
 
@@ -11,7 +11,7 @@ from fastapi import Depends, HTTPException, status
 logger = logging.getLogger(__name__)
 
 
-async def get_clinic_ctx_from_request(request: Request, db: AsyncSession) -> ClinicCtx:
+async def get_clinic_ctx_from_request(request: Request, db: AsyncSession = Depends(get_async_session)) -> ClinicCtx:
     """
     Çözüm sırası:
       1) URL path param: {clinic_slug}

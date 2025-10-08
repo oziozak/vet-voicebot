@@ -36,5 +36,5 @@ async def test_find_or_create_user(db_session):
 
     # Veritabanında sadece BİR tane bu e-postaya sahip kullanıcı olduğundan emin ol
     result = await db_session.execute(select(User).filter_by(email=test_email))
-    users = result.scalars().all()
+    users = result.unique().scalars().all()
     assert len(users) == 1

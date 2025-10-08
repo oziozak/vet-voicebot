@@ -9,10 +9,11 @@ from fastapi.responses import HTMLResponse
 import logger_config
 from database import create_tables
 from scheduler import initialize_scheduler
-from api.routers import voice, clinics # DİKKAT: auth router'ını aşağıda ayrıca ekliyoruz
+from api.routers import voice, clinics, dashboard, services # DİKKAT: auth router'ını aşağıda ayrıca ekliyoruz
 from services.appointment_service import default_clinic_ctx, fetch_available_slots, find_future_events, ClinicCtx
 # auth.py içindeki router'ları da import et
 from api.routers.router_auth import router as auth_router
+
 
 # Kurulum
 logger_config.setup_logging()
@@ -37,8 +38,8 @@ app = FastAPI(
 app.include_router(voice.router)
 app.include_router(clinics.router)
 app.include_router(auth_router)
-
-
+app.include_router(dashboard.router)
+app.include_router(services.router)
 
 @app.get("/", response_class=HTMLResponse)
 def read_root():

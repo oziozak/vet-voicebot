@@ -1,4 +1,5 @@
 import time
+import json
 from urllib.parse import quote_plus
 from settings import settings
 from fastapi import Request, HTTPException
@@ -7,7 +8,7 @@ from twilio.request_validator import RequestValidator
 
 validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
 SPEECH_CACHE_TTL_SEC = 180
-SPEECH_CACHE: dict[str, dict] = {}
+
 
 def build_action_url(path: str, caller_phone: str | None, clinic_id: str|None) -> str:
 
@@ -24,33 +25,33 @@ def build_gather_verb(say_text: str | None = None,
                       caller_phone: str | None = None,
                       clinic_id: str|None = None,
                       next_path: str = "/handle-speech",
-                      speech_timeout: str = "auto",) -> Gather:
+                      speech_timeout: str = "auto",
+                      expect_email: bool = False) -> Gather:
     action_url = build_action_url(next_path, caller_phone, clinic_id)
+
+    # E-posta bekliyorsak, Twilio'ya ipucu verelim
+    hints = "hotmail.com, gmail.com, outlook.com, yahoo.com, mail.com" if expect_email else None
+
     g = Gather(
         input="speech",
-        #action="/handle-speech",
         action=action_url,
         method="POST",
         speech_timeout="auto",
         language="tr-TR",
-        barge_in=True
+        barge_in=True,
+        hints = hints
     )
     if say_text:
         g.say(say_text, language="tr-TR")
     return g
 
 
-def cache_set_speech(call_sid: str, text: str) -> str|None:
-    SPEECH_CACHE[call_sid] = {"text": text, "ts": time.time()}
+def cache_set_speech(call_sid: str, text: str) -> None:
+    cache_set_value(call_sid, "speech_text", text)
 
 def cache_get_speech(call_sid: str) -> str|None:
-    item = SPEECH_CACHE.get(call_sid)
-    if not item:
-        return None
-    if time.time() - item["ts"] > SPEECH_CACHE_TTL_SEC:
-        SPEECH_CACHE.pop(call_sid, None)
-        return None
-    return item["text"]
+    return cache_get_value(call_sid, "speech_text")
+
 
 def _normalize_caller_phone(s: str | None, fallback: str | None = None) -> str | None:
     """Query'den gelen '+' boşluğa dönüşebiliyor; formdaki From'u tercih et.
@@ -73,3 +74,38 @@ async def verify_twilio(request: Request) -> None:
     form = dict((await request.form()).items())
     if not validator.validate(url, form, signature):
         raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+
+
+def cache_set_value(call_sid: str, key: str, value: any):
+    """Belirli bir arama için Redis cache'ine anahtar-değer çifti ekler."""
+    # call_sid'yi ana anahtar, içindeki verileri bir sözlük olarak saklayacağız.
+    # Bu, tüm arama verilerini tek bir Redis anahtarında gruplamayı sağlar.
+    cache_key = f"cache:{call_sid}"
+
+    # Mevcut veriyi oku
+    try:
+        current_data_str = settings.redis_client.get(cache_key)
+        current_data = json.loads(current_data_str) if current_data_str else {}
+    except (json.JSONDecodeError, TypeError):
+        current_data = {}
+
+    # Yeni değeri ekle/güncelle
+    current_data[key] = value
+
+    # Güncellenmiş sözlüğü JSON formatında Redis'e yaz ve TTL ayarla
+    settings.redis_client.setex(cache_key, SPEECH_CACHE_TTL_SEC, json.dumps(current_data))
+
+
+def cache_get_value(call_sid: str, key: str) -> any:
+    """Belirli bir arama için Redis cache'den bir değeri okur."""
+    cache_key = f"cache:{call_sid}"
+
+    data_str = settings.redis_client.get(cache_key)
+    if not data_str:
+        return None
+
+    try:
+        data = json.loads(data_str)
+        return data.get(key)
+    except (json.JSONDecodeError, TypeError):
+        return None

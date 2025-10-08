@@ -1,7 +1,7 @@
 # settings.py
-
+import redis
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, ClassVar
 import os
 
 
@@ -61,6 +61,13 @@ class Settings(BaseSettings):
         "egzotik": "price_for_exotic_animals"
     }
 
+    redis_client: ClassVar[redis.Redis] = redis.Redis(
+        host='localhost',
+        port=6379,  # Port numarasını düzelttiğinizden emin olun!
+        db=0,
+        decode_responses=True
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -73,6 +80,7 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
+redis_client = redis.Redis(host='localhost', port=6739, db=0, decode_responses=True)
 
 settings.CLINIC_CONFIGS = {
     "default": {
@@ -89,3 +97,4 @@ settings.CLINIC_PHONE_MAP = {
     settings.TWILIO_PHONE_NUMBER: "default",
     # "+905551112233": "ankara-klinik",
 }
+

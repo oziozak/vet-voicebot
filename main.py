@@ -21,9 +21,9 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Uygulama başlangıç süreci (lifespan) başlıyor...")
-    await create_tables()
-    logger.info("Veritabanı tabloları kontrol edildi/oluşturuldu.")
+    #logger.info("Uygulama başlangıç süreci (lifespan) başlıyor...")
+    #await create_tables()
+    #logger.info("Veritabanı tabloları kontrol edildi/oluşturuldu.")
     initialize_scheduler()
     yield
     logger.info("Uygulama kapanış süreci (lifespan) tamamlandı.")

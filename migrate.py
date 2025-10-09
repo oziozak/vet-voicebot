@@ -21,11 +21,6 @@ async def run_migration():
     """
     print("SQLAlchemy asenkron veritabanı kurulumu başlatılıyor...")
 
-    # Adım 1: Tablo şemasını oluştur.
-    print("Tablo şeması kontrol ediliyor ve oluşturuluyor...")
-    await create_tables()
-    print("✅ Tablo şeması hazır.")
-
     # Adım 2: CSV'den 'services' tablosunu doldur.
     # Pandas to_sql asenkron çalışmadığı için, veriyi manuel olarak ekleyeceğiz.
     async with SessionLocal() as db:

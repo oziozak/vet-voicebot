@@ -29,11 +29,6 @@ cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
 def get_jwt_strategy() -> JWTStrategy:
     return JWTStrategy(secret=settings.SECRET, lifetime_seconds=3600)
 
-auth_backend = AuthenticationBackend(
-    name="jwt",
-    transport=cookie_transport,
-    get_strategy=get_jwt_strategy,
-)
 
 class CustomAuthBackend(AuthenticationBackend):
     async def login(self, strategy, user: User) -> Response:
@@ -54,8 +49,8 @@ class CustomAuthBackend(AuthenticationBackend):
 
 custom_auth_backend = CustomAuthBackend(
     name="jwt",
-    transport=auth_backend.transport,
-    get_strategy=auth_backend.get_strategy,
+    transport=cookie_transport,
+    get_strategy=get_jwt_strategy,
 )
 
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
@@ -151,7 +146,7 @@ async def get_user_manager(user_db: SQLAlchemyUserDatabase[User, uuid.UUID] = De
 
 fastapi_users = FastAPIUsers[User, uuid.UUID](
     get_user_manager,
-    [auth_backend],
+    [custom_auth_backend],
 )
 
 

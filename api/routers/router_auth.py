@@ -6,8 +6,10 @@ from auth import fastapi_users, google_oauth_client, custom_auth_backend
 from schemas import UserRead, UserUpdate
 from database import User
 from api.dependencies import get_current_personel_user
+import os
 
 router = APIRouter(tags=["Auth & Users"])
+EXTERNAL_URL = os.getenv("EXTERNAL_URL", "http://127.0.0.1:8000")
 templates = Jinja2Templates(directory="templates")
 
 # FastAPI Users'ın hazır router'larını dahil et
@@ -16,7 +18,12 @@ router.include_router(
 )
 
 router.include_router(
-    fastapi_users.get_oauth_router(google_oauth_client, custom_auth_backend, settings.SECRET),
+    fastapi_users.get_oauth_router(
+        google_oauth_client,
+        custom_auth_backend,      # kendi backend’in
+        settings.SECRET,
+        redirect_url=f"{settings.EXTERNAL_URL}/auth/google/callback",  # SABİTLE
+    ),
     prefix="/auth/google",
     tags=["auth"],
 )

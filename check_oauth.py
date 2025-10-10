@@ -1,23 +1,29 @@
+# check_oauth.py (Hardcoded Test Versiyonu)
 import httpx
 import os
 import sys
 from urllib.parse import unquote
 
-CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
-CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
+# --- DEĞİŞİKLİK BURADA ---
+# Değişkenleri doğrudan kodun içine yazıyoruz.
+# Lütfen tırnak işaretlerinin içinde kaldığından emin olun.
+
+CLIENT_ID = '772176391819-qrqk06q0s47lk1sh8nrh7nhi95oe517o.apps.googleusercontent.com'
+CLIENT_SECRET = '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'  # Bir önceki mesajda paylaştığınız YENİ secret
+
+# -------------------------
+
 REDIRECT_URI = "https://vet-voicebot.onrender.com/auth/google/callback"
 
 
 def get_token(auth_code: str):
-    print("--- Google Token Testi Başlatıldı (v2 - URL Decode) ---")
+    print("--- Google Token Testi Başlatıldı (v3 - Hardcoded) ---")
 
-    # Kodu, URL kodlamasından arındır (örn: %2F -> /)
     decoded_code = unquote(auth_code)
-    print(f"Orijinal Kod: {auth_code}")
     print(f"Temizlenmiş Kod: {decoded_code}")
 
     if not all([CLIENT_ID, CLIENT_SECRET, decoded_code]):
-        print("\n!!! HATA: Gerekli tüm bilgiler sağlanmadı.")
+        print("\n!!! HATA: Gerekli tüm bilgiler (CLIENT_ID, CLIENT_SECRET, auth_code) sağlanmadı.")
         return
 
     token_url = "https://oauth2.googleapis.com/token"

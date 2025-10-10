@@ -1,27 +1,28 @@
-# check_oauth.py
 import httpx
 import os
 import sys
+from urllib.parse import unquote
 
-# Render'dan gelen Environment Variable'ları oku
 CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
 REDIRECT_URI = "https://vet-voicebot.onrender.com/auth/google/callback"
 
 
 def get_token(auth_code: str):
-    """Verilen yetki kodu ile Google'dan access token almaya çalışır."""
-    print("--- Google Token Testi Başlatıldı ---")
-    print(f"CLIENT_ID kullanılıyor: ...{CLIENT_ID[-6:] if CLIENT_ID else 'YOK'}")
-    print(f"REDIRECT_URI kullanılıyor: {REDIRECT_URI}")
+    print("--- Google Token Testi Başlatıldı (v2 - URL Decode) ---")
 
-    if not all([CLIENT_ID, CLIENT_SECRET, auth_code]):
-        print("\n!!! HATA: Gerekli tüm bilgiler (CLIENT_ID, CLIENT_SECRET, auth_code) sağlanmadı.")
+    # Kodu, URL kodlamasından arındır (örn: %2F -> /)
+    decoded_code = unquote(auth_code)
+    print(f"Orijinal Kod: {auth_code}")
+    print(f"Temizlenmiş Kod: {decoded_code}")
+
+    if not all([CLIENT_ID, CLIENT_SECRET, decoded_code]):
+        print("\n!!! HATA: Gerekli tüm bilgiler sağlanmadı.")
         return
 
     token_url = "https://oauth2.googleapis.com/token"
     payload = {
-        "code": auth_code,
+        "code": decoded_code,
         "client_id": CLIENT_ID,
         "client_secret": CLIENT_SECRET,
         "redirect_uri": REDIRECT_URI,
@@ -33,7 +34,7 @@ def get_token(auth_code: str):
 
     try:
         response = httpx.post(token_url, data=payload)
-        response.raise_for_status()  # 4xx veya 5xx hatası varsa exception fırlatır
+        response.raise_for_status()
         print("\n✅ BAŞARILI! Google'dan token başarıyla alındı.")
         print("Gelen yanıt:")
         print(response.json())
@@ -42,7 +43,7 @@ def get_token(auth_code: str):
         print("Google'dan gelen detaylı hata mesajı:")
         print(e.response.text)
     except Exception as e:
-        print(f"\n❌ BEKLENMEDİK HATA: {e}")
+        print(f"❌ BEKLENMEDİK HATA: {e}")
 
 
 if __name__ == "__main__":

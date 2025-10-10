@@ -109,7 +109,6 @@ posthog==5.4.0
 propcache==0.3.2
 proto-plus==1.26.1
 protobuf==5.29.4
-psycopg2-binary==2.9.10
 pwdlib==0.2.1
 pyasn1==0.6.1
 pyasn1_modules==0.4.2

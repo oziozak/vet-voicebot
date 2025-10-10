@@ -1,4 +1,3 @@
-# migrate.py (TAMAMEN ASENKRON HALİ)
 import pathlib
 import pandas as pd
 import logging
@@ -66,7 +65,7 @@ async def run_migration():
 
             # Önce Ozan Özak kullanıcısı var mı diye kontrol et (yeni sorgu stili)
             result = await db.execute(select(User).filter(User.email == 'ozanozak@hotmail.com'))
-            test_user = result.scalar_one_or_none()
+            test_user = result.unique().scalar_one_or_none()
 
             if not test_user:
                 # Eğer kullanıcı yoksa, oluştur.
@@ -81,7 +80,7 @@ async def run_migration():
 
             # Bu kullanıcıya ait Pamuk adında bir hayvan var mı diye kontrol et
             result = await db.execute(select(Pet).filter(Pet.user_id == test_user.id, Pet.pet_name == 'Pamuk'))
-            test_pet = result.scalar_one_or_none()
+            test_pet = result.unique().scalar_one_or_none()
 
             if not test_pet:
                 # Eğer hayvan yoksa, oluştur.

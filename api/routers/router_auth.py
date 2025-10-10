@@ -1,4 +1,4 @@
-# api/routers/router_auth.py (NİHAİ VE DOĞRU HALİ)
+# api/routers/router_auth.py (SON VE DOĞRU HALİ)
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -7,6 +7,8 @@ from fastapi.templating import Jinja2Templates
 from settings import settings
 from auth import auth_backend, fastapi_users, google_oauth_client
 from database import User
+# DİKKAT: UserRead ve UserUpdate şemalarını tekrar import ediyoruz
+from schemas import UserRead, UserUpdate
 
 router = APIRouter()
 
@@ -20,7 +22,8 @@ router.include_router(
     tags=["auth"],
 )
 router.include_router(
-    fastapi_users.get_users_router(User.get_read_schema(), User.get_update_schema()),
+    # DİKKAT: Burada artık schemas.py'dan import ettiğimiz UserRead ve UserUpdate'i kullanıyoruz
+    fastapi_users.get_users_router(UserRead, UserUpdate),
     prefix="/users",
     tags=["users"],
 )
@@ -49,3 +52,6 @@ async def get_services_page(request: Request, user: User = Depends(fastapi_users
 @router.get("/add-appointment", response_class=HTMLResponse)
 async def get_add_appointment_page(request: Request, user: User = Depends(fastapi_users.current_user(active=True))):
     return templates.TemplateResponse("appointment.html", {"request": request, "user": user})
+
+# Not: Önceki versiyondaki /login endpoint'i ana sayfada olduğu için kaldırıldı.
+# Ana sayfa linki main.py'de tanımlı.

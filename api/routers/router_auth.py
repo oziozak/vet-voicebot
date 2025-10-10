@@ -41,7 +41,6 @@ async def get_add_appointment_page(request: Request, user: User = Depends(get_cu
     """Randevu Ekleme sayfasını render eder."""
     return templates.TemplateResponse("appointment.html", {"request": request, "user": user})
 
-
 @router.get("/auth/google/login", name="auth:google.login")
 async def google_login_redirect():
     """

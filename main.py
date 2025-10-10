@@ -50,7 +50,7 @@ def read_root():
                 <div class="text-center">
                     <h1 class="text-4xl font-bold text-gray-800 mb-4">Veteriner Asistanı API</h1>
                     <p class="text-gray-600 mb-8">Devam etmek için lütfen giriş yapın.</p>
-                    <a href="/auth/google/authorize" class="bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition duration-300">
+                    <a href="/auth/google/login" class="bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition duration-300">
                         Google ile Giriş Yap
                     </a>
                 </div>

@@ -1,16 +1,11 @@
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.future import select
-import asyncio
 from settings import settings
-from auth import auth_backend, fastapi_users, google_oauth_client, custom_auth_backend
+from auth import fastapi_users, google_oauth_client, custom_auth_backend
 from schemas import UserRead, UserUpdate
-from database import User, Clinic, get_async_session
+from database import User
 from api.dependencies import get_current_personel_user
-from services.appointment_service import find_future_events
-from schemas import ClinicCtx
 
 router = APIRouter(tags=["Auth & Users"])
 templates = Jinja2Templates(directory="templates")
@@ -45,3 +40,21 @@ async def get_services_page(request: Request, user: User = Depends(get_current_p
 async def get_add_appointment_page(request: Request, user: User = Depends(get_current_personel_user)):
     """Randevu Ekleme sayfasını render eder."""
     return templates.TemplateResponse("appointment.html", {"request": request, "user": user})
+
+
+@router.get("/auth/google/login", name="auth:google.login")
+async def google_login_redirect():
+    """
+    Kullanıcıyı doğrudan Google'ın yetkilendirme sayfasına yönlendirir.
+    """
+    # Bu URL, Google Cloud Console'a girdiğimiz callback URL ile aynı olmalı
+    redirect_uri = f"{settings.PUBLIC_BASE_URL}/auth/google/callback"
+
+    # httpx-oauth kütüphanesini kullanarak Google'ın yetkilendirme linkini oluştur
+    authorization_url = await google_oauth_client.get_authorization_url(
+        redirect_uri=redirect_uri,
+        scope=["email", "profile"],  # Kullanıcıdan hangi bilgileri istediğimiz
+    )
+
+    # Kullanıcının tarayıcısını bu linke yönlendir
+    return RedirectResponse(authorization_url)

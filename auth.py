@@ -1,9 +1,10 @@
-# auth.py (NİHAİ VE DOĞRU HALİ)
+# auth.py (SON VE UYUMLU HALİ)
 
 import uuid
 from typing import Optional, AsyncGenerator
 
-from fastapi import Depends, Request
+from fastapi import Depends, Request, Response, status
+from fastapi.responses import RedirectResponse
 from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin
 from fastapi_users.authentication import (
     AuthenticationBackend,
@@ -20,7 +21,6 @@ import logging
 logger = logging.getLogger(__name__)
 SECRET = settings.SECRET
 
-# Standart UserManager'ı kullanıyoruz, karmaşık override'lara gerek yok.
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
     reset_password_token_secret = SECRET
     verification_token_secret = SECRET
@@ -31,25 +31,29 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
 async def get_user_manager(user_db: SQLAlchemyUserDatabase = Depends(get_user_db)):
     yield UserManager(user_db)
 
-# Standart Cookie Transport'u tanımlıyoruz.
 cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
 
-# Standart JWT Stratejisini tanımlıyoruz.
 def get_jwt_strategy() -> JWTStrategy:
     return JWTStrategy(secret=SECRET, lifetime_seconds=3600)
 
-# Karmaşık CustomBackend yerine, standart AuthenticationBackend'i kullanıyoruz.
-# Yönlendirme gibi işlemler artık router_auth.py'de yönetilecek.
-auth_backend = AuthenticationBackend(
+# GİRİŞ SONRASI YÖNLENDİRME İÇİN CUSTOM BACKEND'İ GERİ GETİRİYORUZ
+class CustomAuthBackend(AuthenticationBackend):
+    async def login(self, strategy, user: User) -> Response:
+        # Önce standart login işlemini yap
+        response = await super().login(strategy, user)
+        # Sonra kullanıcıyı dashboard'a yönlendir
+        response.status_code = status.HTTP_302_FOUND
+        response.headers["Location"] = "/dashboard"
+        return response
+
+custom_auth_backend = CustomAuthBackend(
     name="jwt",
     transport=cookie_transport,
     get_strategy=get_jwt_strategy,
 )
 
-# Tüm parçaları birleştiren ana FastAPIUsers nesnesi.
-fastapi_users = FastAPIUsers[User, uuid.UUID](get_user_manager, [auth_backend])
+fastapi_users = FastAPIUsers[User, uuid.UUID](get_user_manager, [custom_auth_backend])
 
-# Google ile konuşacak olan istemci.
 google_oauth_client = GoogleOAuth2(
     settings.GOOGLE_CLIENT_ID,
     settings.GOOGLE_CLIENT_SECRET,

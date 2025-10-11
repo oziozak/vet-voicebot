@@ -7,7 +7,6 @@ import logger_config
 from scheduler import initialize_scheduler
 from api.routers import voice, clinics, dashboard, services # DİKKAT: auth router'ını aşağıda ayrıca ekliyoruz
 from api.routers.router_auth import router as auth_router
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 
 
@@ -29,7 +28,7 @@ app = FastAPI(
     title="Veteriner Kliniği AI Asistanı API",
     lifespan=lifespan
 )
-app.add_middleware(ProxyHeadersMiddleware)
+
 
 # --- Router'ları Ana Uygulamaya Dahil Et ---
 app.include_router(voice.router)

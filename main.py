@@ -1,56 +1,64 @@
-# main.py
+# DOSYA: main.py (voice_router OLMADAN SON HALİ)
+
 import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Depends
+from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from fastapi.responses import HTMLResponse
-import logger_config
+
+# Kendi modüllerimiz
 from scheduler import initialize_scheduler
-from api.routers import voice, clinics, dashboard, services # DİKKAT: auth router'ını aşağıda ayrıca ekliyoruz
-from api.routers.router_auth import router as auth_router
+from observability import configure_logging
+from database import create_tables, engine, Base
+from api.routers import router_auth, dashboard, services, clinics
+from settings import settings
 
-
-
-# Kurulum
-logger_config.setup_logging()
+# Logging'i en başta yapılandır
+configure_logging()
 logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    #logger.info("Uygulama başlangıç süreci (lifespan) başlıyor...")
-    #await create_tables()
-    #logger.info("Veritabanı tabloları kontrol edildi/oluşturuldu.")
+    # Uygulama başlangıcında çalışacak kod
+    logger.info("Uygulama başlangıç süreci (lifespan) başlıyor...")
+    # Zamanlayıcıyı başlat
     initialize_scheduler()
     yield
+    # Uygulama kapanışında çalışacak kod
     logger.info("Uygulama kapanış süreci (lifespan) tamamlandı.")
 
-# --- FastAPI Kurulumu ---
 app = FastAPI(
-    title="Veteriner Kliniği AI Asistanı API",
+    title="Vet Sesli Asistan API",
+    description="Veteriner klinikleri için sesli asistan ve randevu yönetim sistemi.",
+    version="1.0.0",
     lifespan=lifespan
 )
 
+# CORS (Cross-Origin Resource Sharing) ayarları
+origins = [
+    "http://localhost",
+    "http://localhost:8080",
+    "http://localhost:3000",
+    settings.PUBLIC_BASE_URL,
+]
 
-# --- Router'ları Ana Uygulamaya Dahil Et ---
-app.include_router(voice.router)
-app.include_router(clinics.router)
-app.include_router(auth_router)
-app.include_router(dashboard.router)
-app.include_router(services.router)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-@app.get("/", response_class=HTMLResponse)
-def read_root():
-    html_content = """
-        <html>
-            <head><title>Veti Asistan</title><script src="https://cdn.tailwindcss.com"></script></head>
-            <body class="bg-gray-100 flex items-center justify-center h-screen">
-                <div class="text-center">
-                    <h1 class="text-4xl font-bold text-gray-800 mb-4">Veteriner Asistanı API</h1>
-                    <p class="text-gray-600 mb-8">Devam etmek için lütfen giriş yapın.</p>
-                    <a href="/auth/google/login" class="bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-indigo-700 transition duration-300">
-                        Google ile Giriş Yap
-                    </a>
-                </div>
-            </body>
-        </html>
-        """
-    return HTMLResponse(content=html_content)
+# Auth router'ını anasayfada çalışacak şekilde prefix olmadan ekliyoruz.
+app.include_router(router_auth.router, prefix="", tags=["Authentication and Pages"])
+
+# API endpoint'lerini /api/v1 prefix'i ile ekliyoruz
+app.include_router(dashboard.router, prefix="/api/v1", tags=["Dashboard API"])
+app.include_router(services.router, prefix="/api/v1", tags=["Services API"])
+app.include_router(clinics.router, prefix="/api/v1", tags=["Clinic API"])
+
+# voice_router ile ilgili satır buradan tamamen kaldırıldı.
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

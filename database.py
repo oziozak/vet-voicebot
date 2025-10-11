@@ -3,10 +3,10 @@ from fastapi import Depends
 import re
 import sqlalchemy as sa
 from sqlalchemy import (
-    create_engine, Column, Integer, String, ForeignKey,
-    func, select, MetaData, text, insert, Table, DateTime, Time
+    Column, Integer, String, ForeignKey,
+    select, MetaData, text, insert, Table, DateTime, Time
 )
-from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Mapped, mapped_column, selectinload
+from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Mapped, mapped_column
 from typing import List, Optional, Dict, Any
 from settings import settings
 import logging
@@ -134,7 +134,7 @@ async def get_async_session() -> AsyncSession:
         yield session
 
 async def get_user_db(session: AsyncSession = Depends(get_async_session)):
-    yield SQLAlchemyUserDatabase(session, User, OAuthAccount)
+    yield CustomSQLAlchemyUserDatabase(session, User, OAuthAccount)
 
 
 async def get_service_price(db: AsyncSession, service_name: str, animal_column: str) -> Optional[str]:

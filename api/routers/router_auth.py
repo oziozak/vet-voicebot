@@ -40,9 +40,10 @@ async def get_add_appointment_page(request: Request, user: User = Depends(get_cu
 
 @router.get("/auth/google/login", name="auth:google.login")
 async def google_login_redirect():
-    redirect_uri = f"{settings.PUBLIC_BASE_URL}/auth/google/callback"
-    authorization_url = await google_oauth_client.get_authorization_url(
-        redirect_uri=redirect_uri,
-        scope=["email", "profile"],
-    )
-    return RedirectResponse(authorization_url)
+    #redirect_uri = f"{settings.PUBLIC_BASE_URL}/auth/google/callback"
+    #authorization_url = await google_oauth_client.get_authorization_url(
+        #redirect_uri=redirect_uri,
+        #scope=["email", "profile"],
+    #)
+    #return RedirectResponse(authorization_url)
+    return RedirectResponse(url="/auth/google/authorize")

@@ -1,18 +1,14 @@
 # main.py
-
 import logging
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
 from fastapi.responses import HTMLResponse
-
-# Kendi modüllerimiz
 import logger_config
-from database import create_tables
 from scheduler import initialize_scheduler
 from api.routers import voice, clinics, dashboard, services # DİKKAT: auth router'ını aşağıda ayrıca ekliyoruz
-from services.appointment_service import default_clinic_ctx, fetch_available_slots, find_future_events, ClinicCtx
-# auth.py içindeki router'ları da import et
 from api.routers.router_auth import router as auth_router
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
 
 
 # Kurulum
@@ -33,6 +29,7 @@ app = FastAPI(
     title="Veteriner Kliniği AI Asistanı API",
     lifespan=lifespan
 )
+app.add_middleware(ProxyHeadersMiddleware)
 
 # --- Router'ları Ana Uygulamaya Dahil Et ---
 app.include_router(voice.router)

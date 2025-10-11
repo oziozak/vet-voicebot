@@ -1,34 +1,54 @@
-# api/routers/router_auth.py (SON VE UYUMLU HALİ)
+# DOSYA: api/routers/router_auth.py (GÜNCELLENMİŞ HALİ)
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from settings import settings
-# Doğru backend'i import ediyoruz
 from auth import custom_auth_backend, fastapi_users, google_oauth_client
 from database import User
-from schemas import UserRead, UserUpdate
+# --- BU SATIRI EKLEYİN ---
+from schemas import UserRead, UserUpdate, UserCreate # UserCreate'i import ediyoruz
+# --- EKLEME BİTTİ ---
 from api.dependencies import get_current_personel_user
 
 router = APIRouter()
 
 GOOGLE_REDIRECT_URL = f"{settings.PUBLIC_BASE_URL}/auth/google/callback"
 
+# --- BU ROUTER'LARI EKLEYİN ---
+# Kullanıcıların e-posta/şifre ile YENİ HESAP OLUŞTURMASINI sağlar
+router.include_router(
+    fastapi_users.get_register_router(UserRead, UserCreate),
+    prefix="/auth",
+    tags=["auth"],
+)
+
+# Kullanıcıların şifrelerini sıfırlamasını sağlar
+router.include_router(
+    fastapi_users.get_reset_password_router(),
+    prefix="/auth",
+    tags=["auth"],
+)
+# --- EKLEME BİTTİ ---
+
+# Bu router zaten vardı, e-posta/şifre ile GİRİŞ YAPMAYI sağlar
 router.include_router(
     fastapi_users.get_auth_router(custom_auth_backend), prefix="/auth/jwt", tags=["auth"]
 )
+
+# Google OAuth router'ı şimdilik yerinde kalabilir, bir zararı yok
 router.include_router(
     fastapi_users.get_oauth_router(
         google_oauth_client,
-        custom_auth_backend, # Doğru backend'i kullanıyoruz
+        custom_auth_backend,
         settings.SECRET,
-        redirect_url=GOOGLE_REDIRECT_URL # Bu kritik düzeltme kalıyor
-        # after_auth parametresini buradan kaldırdık
+        redirect_url=GOOGLE_REDIRECT_URL
     ),
     prefix="/auth/google",
     tags=["auth"],
 )
+
 router.include_router(
     fastapi_users.get_users_router(UserRead, UserUpdate),
     prefix="/users",
@@ -45,6 +65,13 @@ async def google_login_redirect():
 
 templates = Jinja2Templates(directory="templates")
 
+# --- KULLANICILARI GİRİŞ SAYFASINA YÖNLENDİRELİM ---
+# Anasayfaya gelen kullanıcıyı doğrudan login sayfasına yönlendireceğiz
+@router.get("/", response_class=HTMLResponse, tags=["Pages"])
+async def root(request: Request):
+    return templates.TemplateResponse("login.html", {"request": request})
+
+# Mevcut dashboard ve diğer sayfa endpointleriniz aynı kalacak...
 @router.get("/dashboard", response_class=HTMLResponse)
 async def get_dashboard(request: Request, user: User = Depends(get_current_personel_user)):
     return templates.TemplateResponse("dashboard.html", {"request": request, "user": user})

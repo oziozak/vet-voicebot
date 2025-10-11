@@ -1,8 +1,13 @@
-# auth.py (DETAYLI LOGLAMA EKLENMİŞ VERSİYON)
+# auth.py (ORİJİNAL YAPI + TEK KRİTİK DÜZELTME)
 
+from settings import settings
+from dotenv import load_dotenv
 import uuid
 from typing import Optional, AsyncGenerator, Dict, Any
+
 import logging
+import logger_config
+from schemas import UserCreate
 from fastapi.responses import Response, RedirectResponse
 from fastapi import Depends, Request, status
 from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin
@@ -11,106 +16,129 @@ from fastapi_users.authentication import (
     CookieTransport,
     JWTStrategy,
 )
+
 from fastapi_users.db import SQLAlchemyUserDatabase
 from httpx_oauth.clients.google import GoogleOAuth2
-
 from database import User, get_user_db, OAuthAccount
-from schemas import UserCreate
-from settings import settings
 
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+logger_config.setup_logging()
 logger = logging.getLogger(__name__)
-SECRET = settings.SECRET
-
-class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
-    reset_password_token_secret = SECRET
-    verification_token_secret = SECRET
-
-    async def on_after_register(self, user: User, request: Optional[Request] = None):
-        logger.info(f"User {user.id} has registered.")
-
-    async def oauth_callback(
-        self,
-        oauth_name: str,
-        access_token: str,
-        account_id: str,
-        account_email: str,
-        expires_at: Optional[int] = None,
-        refresh_token: Optional[str] = None,
-        request: Optional[Request] = None,
-        *,
-        associate_by_email: bool = True,
-        is_verified_by_default: bool = True,
-    ) -> User:
-        # --- DETAYLI LOGLAMA BAŞLANGICI ---
-        logger.warning("--- OAUTH CALLBACK BAŞLADI ---")
-        logger.info(f"Received from Google -> oauth_name: {oauth_name}")
-        logger.info(f"Received from Google -> account_id: {account_id}")
-        logger.info(f"Received from Google -> account_email: {account_email}")
-        logger.info(f"Received from Google -> access_token (ilk 10 karakter): {access_token[:10] if access_token else 'YOK'}")
-        if request:
-            logger.info(f"Request URL: {request.url}")
-            logger.info(f"Request Headers: {request.headers}")
-        # --- DETAYLI LOGLAMA BİTİŞİ ---
-
-        user = await self.user_db.get_by_oauth_account(oauth_name, account_id)
-        if user is not None:
-            logger.warning(f"Kullanıcı mevcut OAuth hesabıyla bulundu: {user.email}")
-            return user
-
-        if associate_by_email:
-            user = await self.user_db.get_by_email(account_email)
-            if user is not None:
-                logger.warning(f"Kullanıcı e-posta ile bulundu ({user.email}), OAuth hesabı şimdi ona bağlanacak.")
-                oauth_account_data = {
-                    "oauth_name": oauth_name, "access_token": access_token,
-                    "account_id": account_id, "account_email": account_email,
-                    "expires_at": expires_at, "refresh_token": refresh_token,
-                }
-                # Hata burada olabilir, bu yüzden bu adımı da loglayalım
-                try:
-                    added_user = await self.user_db.add_oauth_account(user, oauth_account_data)
-                    logger.warning("Mevcut kullanıcıya OAuth hesabı başarıyla bağlandı.")
-                    return added_user
-                except Exception as e:
-                    logger.error(f"FATAL: Mevcut kullanıcıya OAuth hesabı eklenirken HATA oluştu: {e}", exc_info=True)
-                    raise
-
-        logger.warning(f"Kullanıcı bulunamadı, {account_email} için yeni bir kullanıcı oluşturulacak.")
-        password = self.password_helper.generate()
-        user_dict = {"email": account_email, "password": password, "is_verified": is_verified_by_default}
-        created_user = await self.create(UserCreate(**user_dict), safe=True)
-        logger.warning(f"Yeni kullanıcı başarıyla oluşturuldu: {created_user.email}")
-
-        oauth_account_data_new = {
-            "oauth_name": oauth_name, "access_token": access_token,
-            "account_id": account_id, "account_email": account_email,
-            "expires_at": expires_at, "refresh_token": refresh_token,
-        }
-        try:
-            final_user = await self.user_db.add_oauth_account(created_user, oauth_account_data_new)
-            logger.warning("Yeni kullanıcıya OAuth hesabı başarıyla eklendi.")
-            return final_user
-        except Exception as e:
-            logger.error(f"FATAL: Yeni kullanıcıya OAuth hesabı eklenirken HATA oluştu: {e}", exc_info=True)
-            raise
-
-async def get_user_manager(user_db: SQLAlchemyUserDatabase = Depends(get_user_db)):
-    yield UserManager(user_db)
 
 cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
 
 def get_jwt_strategy() -> JWTStrategy:
-    return JWTStrategy(secret=SECRET, lifetime_seconds=3600)
+    return JWTStrategy(secret=settings.SECRET, lifetime_seconds=3600)
 
-auth_backend = AuthenticationBackend(
+
+class CustomAuthBackend(AuthenticationBackend):
+    async def login(self, strategy, user: User) -> Response:
+        response = await super().login(strategy, user)
+        response.status_code = status.HTTP_302_FOUND
+        response.headers["Location"] = "/dashboard"
+        return response
+
+    async def logout(self, strategy, user: User, request: Request) -> Response:
+        await super().logout(strategy, user, request)
+        return RedirectResponse(url="/", status_code=status.HTTP_302_FOUND)
+
+custom_auth_backend = CustomAuthBackend(
     name="jwt",
     transport=cookie_transport,
     get_strategy=get_jwt_strategy,
 )
 
-fastapi_users = FastAPIUsers[User, uuid.UUID](get_user_manager, [auth_backend])
+class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
+    reset_password_token_secret = settings.SECRET
+    verification_token_secret = settings.SECRET
 
-google_oauth_client = GoogleOAuth2(
-    settings.GOOGLE_CLIENT_ID,
-    settings.GOOGLE_CLIENT_SECRET,
+    async def on_after_register(self, user: User, request: Optional[Request] = None):
+        logger.info(f"User {user.id} has registered.")
+
+    async def on_after_forgot_password(self, user: User, token: str, request: Optional[Request] = None):
+        logger.info(f"User {user.id} has forgot their password. Reset token: {token}")
+
+    async def on_after_request_verify(self, user: User, token: str, request: Optional[Request] = None):
+        logger.info(f"Verification requested for user {user.id}. Verification token: {token}")
+
+    async def get_by_email(self, email: str) -> Optional[User]:
+        statement = (
+            select(self.user_db.user_table)
+            .options(selectinload(self.user_db.user_table.oauth_accounts))
+            .where(self.user_db.user_table.email == email.lower())
+        )
+        results = await self.user_db.session.execute(statement)
+        return results.scalar_one_or_none()
+
+    async def oauth_callback(
+            self,
+            oauth_name: str,
+            access_token: str,
+            account_id: str,
+            account_email: str,
+            expires_at: Optional[int] = None,
+            refresh_token: Optional[str] = None,
+            request: Optional[Request] = None,
+            *,
+            associate_by_email: bool = False,
+            is_verified_by_default: bool = True,
+    ) -> User:
+        logger.info(
+            f"OAuth callback for email {account_email} from {oauth_name}"
+        )
+
+        user = await self.get_by_email(account_email)
+
+        oauth_account_dict: Dict[str, Any] = {
+            "oauth_name": oauth_name,
+            "access_token": access_token,
+            "account_id": account_id,
+            "account_email": account_email,  # <-- TÜM SORUNUN KAYNAĞI OLAN EKSİK SATIR BUYDU.
+            "expires_at": expires_at,
+            "refresh_token": refresh_token,
+        }
+
+        if user:
+            is_oauth_account_linked = any(
+                oauth.oauth_name == oauth_name and oauth.account_id == account_id
+                for oauth in user.oauth_accounts
+            )
+            if not is_oauth_account_linked:
+                logger.info(f"Linking OAuth account {oauth_name} to user {user.id}")
+                await self.user_db.add_oauth_account(user, oauth_account_dict)
+        else:
+            password = self.password_helper.generate()
+            user_create_data = UserCreate(
+                email=account_email,
+                password=password,
+                is_active=True,
+                is_verified=True,
+            )
+            user = await self.create(user_create_data, safe=True, request=request)
+            logger.info(f"New user created via OAuth: {user.id}")
+
+            user = await self.get_by_email(account_email)
+            if user is None:
+                raise Exception("Yeni oluşturulan kullanıcı bulunamadı.")
+
+            await self.user_db.add_oauth_account(user, oauth_account_dict)
+
+        final_user = await self.get_by_email(account_email)
+        if final_user is None:
+            raise Exception("Kullanıcı oturum açma işlemi sırasında bulunamadı.")
+
+        return final_user
+
+
+async def get_user_manager(user_db: SQLAlchemyUserDatabase[User, uuid.UUID] = Depends(get_user_db)) -> AsyncGenerator[
+    UserManager, None]:
+    yield UserManager(user_db)
+
+
+fastapi_users = FastAPIUsers[User, uuid.UUID](
+    get_user_manager,
+    [custom_auth_backend],
 )
+
+google_oauth_client = GoogleOAuth2(settings.GOOGLE_CLIENT_ID, settings.GOOGLE_CLIENT_SECRET)

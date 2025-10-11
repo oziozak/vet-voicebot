@@ -38,26 +38,11 @@ async def get_services_page(request: Request, user: User = Depends(get_current_p
 async def get_add_appointment_page(request: Request, user: User = Depends(get_current_personel_user)):
     return templates.TemplateResponse("appointment.html", {"request": request, "user": user})
 
-@router.get("/auth/google/login",response_class=HTMLResponse, name="auth:google.login")
+@router.get("/auth/google/login", name="auth:google.login")
 async def google_login_redirect():
-    #redirect_uri = f"{settings.PUBLIC_BASE_URL}/auth/google/callback"
-    #authorization_url = await google_oauth_client.get_authorization_url(
-        #redirect_uri=redirect_uri,
-        #scope=["email", "profile"],
-    #)
-    #return RedirectResponse(authorization_url)
-
-    html = """
-        <!doctype html>
-        <html><head><meta charset="utf-8"><title>Google ile giriş</title></head>
-        <body>
-          <p>Google'a yönlendiriliyor…</p>
-          <script>
-            fetch('/auth/google/authorize', { credentials: 'include' })
-              .then(r => r.json())
-              .then(d => { window.location.href = d.authorization_url; })
-              .catch(e => { console.error(e); window.location.href = '/login?error=oauth'; });
-          </script>
-        </body></html>
-        """
-    return HTMLResponse(html)
+    redirect_uri = f"{settings.PUBLIC_BASE_URL}/auth/google/callback"
+    authorization_url = await google_oauth_client.get_authorization_url(
+        redirect_uri=redirect_uri,
+        scope=["email", "profile"],
+    )
+    return RedirectResponse(authorization_url)

@@ -50,7 +50,7 @@ class ServiceRead(ServiceBase):
 # --- API Router ---
 
 router = APIRouter(
-    prefix="/api/v1",
+    #prefix="/api/v1",
     tags=["Services"],
     dependencies=[Depends(get_current_personel_user)]  # Bu endpoint'leri koru
 )

@@ -38,7 +38,7 @@ class AppointmentCreateRequest(BaseModel):
 
 logger = logging.getLogger(__name__)
 router = APIRouter(
-    prefix="/api/v1",
+    #prefix="/api/v1",
     tags=["Dashboard"],
     dependencies=[Depends(get_current_personel_user)]
 )

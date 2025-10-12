@@ -1,101 +1,92 @@
-import pathlib
+# migrate.py (NİHAİ VE EN SAĞLAM HALİ)
+
 import pandas as pd
 import logging
 import asyncio
-from sqlalchemy import insert
-from sqlalchemy.future import select
+from sqlalchemy import insert, text, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-# database.py'dan ASENKRON bileşenleri import ediyoruz
-from database import SessionLocal, engine, Base, User, Pet, Service, create_tables
+from database import SessionLocal, Service, User, Pet
 
 logger = logging.getLogger(__name__)
 
 
+async def set_admin_user(db: AsyncSession, email: str):
+    """Belirtilen e-postaya sahip kullanıcının rolünü 'admin' yapar."""
+    print(f"\nKullanıcı rolü güncelleniyor: {email}")
+    result = await db.execute(select(User).filter(User.email == email))
+    user_to_admin = result.unique().scalar_one_or_none()
+
+    if user_to_admin:
+        if user_to_admin.role != "admin":
+            user_to_admin.role = "admin"
+            await db.commit()
+            print(f"✅ {email} kullanıcısının rolü 'admin' olarak güncellendi.")
+        else:
+            print(f"-> {email} kullanıcısı zaten 'admin' rolüne sahip.")
+    else:
+        print(f"⚠️ {email} e-postasına sahip kullanıcı bulunamadı.")
+
+
 async def run_migration():
-    """
-    Veritabanını SQLAlchemy kullanarak tam olarak kurar (ASENKRON):
-    1. Tüm tabloların şemasını oluşturur.
-    2. CSV'den hizmet ve fiyat bilgilerini 'services' tablosuna aktarır.
-    3. Testler için örnek kullanıcı ve hayvan verisi ekler.
-    """
     print("SQLAlchemy asenkron veritabanı kurulumu başlatılıyor...")
 
-    # Adım 2: CSV'den 'services' tablosunu doldur.
-    # Pandas to_sql asenkron çalışmadığı için, veriyi manuel olarak ekleyeceğiz.
+    # --- HİZMETLERİ CSV'DEN YÜKLEME ---
     async with SessionLocal() as db:
         try:
             print("\nCSV dosyasından hizmet verileri okunuyor...")
-
-            CSV_PATH = "muayene.csv"  # Bu yolun doğru olduğundan emin olun
+            CSV_PATH = "muayene.csv"
             df = pd.read_csv(CSV_PATH)
-            df.columns = [c.strip().lower().replace(' ', '_') for c in df.columns]
 
-            df.rename(columns={
-                'service': 'service_name',
-                'price_for_cat': 'price_for_cats',
-                'price_for_dog': 'price_for_dogs',
-                'price_for_bird': 'price_for_birds',
-                'price_for_rep': 'price_for_reptilians',
-                'price_for_rod': 'price_for_rodents',
-                'price_for_exotic_animals': 'price_for_exotic_animals'
-            }, inplace=True)
-            # DataFrame'i veritabanına eklenecek bir formata çevir
-            services_to_insert = df.to_dict(orient='records')
+            if df.empty:
+                print("⚠️ CSV dosyası boş, hizmetler tablosu atlanıyor.")
+            else:
+                # --- NİHAİ DÜZELTME BAŞLANGICI ---
+                # DataFrame'deki mevcut sütun adlarını bir liste olarak al
+                cols = df.columns.tolist()
+                print(f"--> Orijinal CSV sütunları: {cols}")
 
-            # Önce mevcut hizmetleri temizle (isteğe bağlı, temiz bir başlangıç için)
-            await db.execute(Service.__table__.delete())
+                # Önce BÜTÜN sütun adlarını temizleyelim (boşluk, küçük harf vb.)
+                df.columns = [c.strip().lower().replace(' ', '_') for c in df.columns]
 
-            # Toplu ekleme işlemi
-            if services_to_insert:
-                await db.execute(insert(Service), services_to_insert)
+                # Şimdi temizlenmiş sütun listesini alalım
+                cleaned_cols = df.columns.tolist()
 
-            await db.commit()
-            print("✅ Hizmet verileri CSV'den veritabanına başarıyla aktarıldı.")
+                # Temizlenmiş ilk sütunun adını 'service_name' olarak yeniden adlandıralım
+                rename_map = {
+                    cleaned_cols[0]: 'service_name'
+                }
+                df.rename(columns=rename_map, inplace=True)
+
+                print(f"--> Veritabanına yazılacak sütunlar: {df.columns.tolist()}")
+                # --- NİHAİ DÜZELTME BİTİŞİ ---
+
+                services_to_insert = df.to_dict(orient='records')
+
+                print("--> Mevcut hizmetler tablosu temizleniyor...")
+                await db.execute(text("DELETE FROM services"))
+
+                if services_to_insert:
+                    # Sadece veritabanı modelinde olan sütunları ekle
+                    valid_records = [
+                        {k: v for k, v in record.items() if hasattr(Service, k)}
+                        for record in services_to_insert
+                    ]
+                    await db.execute(insert(Service), valid_records)
+                    print(f"--> {len(valid_records)} adet hizmet veritabanına eklendi.")
+
+                await db.commit()
+                print("✅ Hizmet verileri CSV'den başarıyla aktarıldı.")
 
         except FileNotFoundError:
-            print(f"❌ HATA: Belirtilen CSV dosyası bulunamadı: {CSV_PATH}")
+            print(f"❌ HATA: 'muayene.csv' dosyası projenizin ana dizininde bulunamadı.")
         except Exception as e:
             print(f"❌ CSV verileri aktarılırken hata oluştu: {e}")
             await db.rollback()
 
-    # Adım 3: Testler için örnek kullanıcı ve hayvan verisi ekle.
+    # --- ADMİN KULLANICISINI AYARLAMA ---
     async with SessionLocal() as db:
-        try:
-            print("\nTest için örnek kullanıcı ve hayvan verisi ekleniyor...")
-
-            # Önce Ozan Özak kullanıcısı var mı diye kontrol et (yeni sorgu stili)
-            result = await db.execute(select(User).filter(User.email == 'ozanozak@hotmail.com'))
-            test_user = result.unique().scalar_one_or_none()
-
-            if not test_user:
-                # Eğer kullanıcı yoksa, oluştur.
-                test_user = User(full_name='Ozan Özak', email='ozanozak@hotmail.com',
-                                 hashed_password="")  # Şifre alanı zorunlu olabilir
-                db.add(test_user)
-                await db.commit()
-                await db.refresh(test_user)
-                print("-> Örnek kullanıcı 'Ozan Özak' eklendi.")
-            else:
-                print("-> Örnek kullanıcı 'Ozan Özak' zaten mevcut.")
-
-            # Bu kullanıcıya ait Pamuk adında bir hayvan var mı diye kontrol et
-            result = await db.execute(select(Pet).filter(Pet.user_id == test_user.id, Pet.pet_name == 'Pamuk'))
-            test_pet = result.unique().scalar_one_or_none()
-
-            if not test_pet:
-                # Eğer hayvan yoksa, oluştur.
-                new_pet = Pet(user_id=test_user.id, pet_name='Pamuk', species='kedi')
-                db.add(new_pet)
-                await db.commit()
-                print("-> Örnek hayvan 'Pamuk' eklendi.")
-            else:
-                print("-> Örnek hayvan 'Pamuk' zaten mevcut.")
-
-            print("✅ Örnek veriler başarıyla eklendi veya zaten mevcuttu.")
-
-        except Exception as e:
-            print(f"❌ Örnek veriler eklenirken hata oluştu: {e}")
-            await db.rollback()
+        await set_admin_user(db, "ozanozak@hotmail.com")  # Kendi e-postanızı buraya yazın
 
 
 if __name__ == "__main__":

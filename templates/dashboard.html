@@ -84,7 +84,7 @@
 
         try {
             // Backend'de oluşturduğumuz API endpoint'ine bir GET isteği atarız.
-            const response = await fetch('/api/v1/appointments');
+            const response = await fetch('/api/v1/appointments', { credentials: 'include' });
 
             // Eğer sunucudan hata dönerse (örn: 404, 500), bir hata fırlatırız.
             if (!response.ok) {

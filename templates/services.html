@@ -27,7 +27,7 @@
                             <div class="flex-shrink-0">
                                 <svg class="h-8 w-8 text-indigo-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-                            </svg>
+                                </svg>
                             </div>
                         </a>
                         <div class="hidden md:block">
@@ -78,7 +78,7 @@
                     <div class="bg-white px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
                         <h3 class="text-lg leading-6 font-medium text-gray-900" id="modal-title">Hizmet Bilgileri</h3>
                         <div class="mt-4 grid grid-cols-1 gap-y-6 sm:grid-cols-2 sm:gap-x-6">
-                            <input type="hidden" id="service-id" name="service_id">
+                            <input type="hidden" id="service-id" name="id">
                             <div class="sm:col-span-2">
                                 <label for="service_name" class="block text-sm font-medium text-gray-700">Hizmet Adı</label>
                                 <input type="text" name="service_name" id="service_name" required class="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
@@ -121,9 +121,14 @@
             const serviceListDiv = document.getElementById('service-list-container');
             serviceListDiv.innerHTML = '<p class="text-center p-8">Hizmetler yükleniyor...</p>';
             try {
-                const response = await fetch('/api/v1/services');
+                // --- ANA DEĞİŞİKLİK BURADA: YANLIŞ ADRES DÜZELTİLDİ ---
+                const response = await fetch('/api/v1/services', { credentials: 'include' });
+                // --- DEĞİŞİKLİK BİTTİ ---
+
                 if (!response.ok) throw new Error('Hizmetler yüklenirken bir hata oluştu.');
+
                 const services = await response.json();
+                // Gelen verinin `{"services": [...]}` yapısında olduğunu varsayıyoruz.
                 renderTable(services);
             } catch (error) {
                 serviceListDiv.innerHTML = `<p class="text-center p-8 text-red-600">${error.message}</p>`;
@@ -133,7 +138,7 @@
         // Gelen verilere göre HTML tablosunu ekrana basar
         function renderTable(services) {
             const serviceListDiv = document.getElementById('service-list-container');
-            if (services.length === 0) {
+            if (!services || services.length === 0) { // services'ın varlığını kontrol et
                 serviceListDiv.innerHTML = '<p class="text-center p-8">Kayıtlı hizmet bulunmamaktadır.</p>';
                 return;
             }
@@ -187,7 +192,6 @@
             serviceForm.reset();
             serviceIdInput.value = service.id;
             modalTitle.textContent = 'Hizmeti Düzenle';
-            // Formu mevcut verilerle doldur
             document.getElementById('service_name').value = service.service_name;
             document.getElementById('price_for_cats').value = service.price_for_cats || '';
             document.getElementById('price_for_dogs').value = service.price_for_dogs || '';
@@ -202,7 +206,6 @@
             const formData = new FormData(serviceForm);
             const data = Object.fromEntries(formData.entries());
 
-            // Boş fiyat alanlarını null yap ki backend'de sorun çıkmasın
             if (!data.price_for_cats) data.price_for_cats = null;
             if (!data.price_for_dogs) data.price_for_dogs = null;
 
@@ -237,7 +240,6 @@
                     const errorData = await response.json();
                     throw new Error(errorData.detail || 'Hizmet silinirken bir hata oluştu.');
                 }
-                // Sadece ekrandaki satırı kaldırarak daha hızlı bir deneyim sun
                 const rowToRemove = document.getElementById(`service-row-${serviceId}`);
                 if (rowToRemove) rowToRemove.remove();
             } catch (error) {

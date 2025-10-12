@@ -5,8 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Giriş Yap</title>
     <style>
+        /* Stil kodları aynı kalacak, değişiklik yok */
         body { font-family: sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; background-color: #f0f2f5; margin: 0; }
-        .container { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); display: flex; gap: 4rem; }
+        .container { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); display: flex; flex-wrap: wrap; gap: 4rem; }
         .form-section { width: 300px; }
         h2 { text-align: center; color: #333; }
         form { display: flex; flex-direction: column; }
@@ -16,6 +17,9 @@
         .divider { text-align: center; margin: 1rem 0; color: #aaa; }
         a.google-btn { display: block; text-align: center; padding: 0.8rem; border-radius: 4px; background-color: #db4437; color: white; text-decoration: none; }
         a.google-btn:hover { background-color: #c23321; }
+        .message { margin-top: 1rem; text-align: center; font-weight: bold; }
+        .success { color: green; }
+        .error { color: red; }
     </style>
 </head>
 <body>
@@ -33,12 +37,47 @@
 
         <div class="form-section">
             <h2>Yeni Hesap Oluştur</h2>
-            <form action="/auth/register" method="post">
+            <form id="register-form">
                 <input type="email" name="email" placeholder="E-posta Adresi" required>
                 <input type="password" name="password" placeholder="Şifre" required>
                 <button type="submit">Kayıt Ol</button>
             </form>
+            <div id="register-message" class="message"></div>
         </div>
     </div>
+
+    <script>
+        document.getElementById('register-form').addEventListener('submit', async function(event) {
+            event.preventDefault(); // Formun normal gönderimini engelle
+
+            const form = event.target;
+            const formData = new FormData(form);
+            const data = Object.fromEntries(formData.entries());
+            const messageDiv = document.getElementById('register-message');
+
+            try {
+                const response = await fetch('/auth/register', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(data),
+                });
+
+                if (response.ok) {
+                    messageDiv.textContent = 'Hesap başarıyla oluşturuldu! Şimdi giriş yapabilirsiniz.';
+                    messageDiv.className = 'message success';
+                    form.reset();
+                } else {
+                    const errorData = await response.json();
+                    messageDiv.textContent = `Hata: ${errorData.detail || 'Bir sorun oluştu.'}`;
+                    messageDiv.className = 'message error';
+                }
+            } catch (error) {
+                messageDiv.textContent = 'Bir ağ hatası oluştu. Lütfen tekrar deneyin.';
+                messageDiv.className = 'message error';
+            }
+        });
+    </script>
 </body>
 </html>

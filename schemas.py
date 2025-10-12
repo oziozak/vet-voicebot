@@ -4,6 +4,8 @@ from typing import Optional
 from fastapi_users import schemas
 from dataclasses import dataclass
 from settings import settings
+from pydantic import BaseModel
+from typing import List
 
 
 # Bir kullanıcı bilgisini okurken hangi alanların gösterileceğini tanımlar
@@ -19,6 +21,7 @@ class UserCreate(schemas.BaseUserCreate):
     full_name: Optional[str] = None
     phone_number: Optional[str] = None
     role: Optional[str] = "personel"
+    password: Optional[str] = None
 
 # Bir kullanıcıyı güncellerken hangi alanların değiştirilebileceğini belirtir
 class UserUpdate(schemas.BaseUserUpdate):

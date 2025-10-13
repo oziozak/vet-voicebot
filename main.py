@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from scheduler import initialize_scheduler
 from observability import configure_logging
 from database import create_tables, engine, Base
-from api.routers import router_auth, dashboard, services, clinics
+from api.routers import router_auth, dashboard, services, clinics, voice as voice_router
 from settings import settings
 
 # Logging'i en başta yapılandır
@@ -89,7 +89,7 @@ app.include_router(router_auth.router, prefix="", tags=["Authentication and Page
 app.include_router(dashboard.router, prefix="/api/v1", tags=["Dashboard API"])
 app.include_router(services.router, prefix="/api/v1", tags=["Services API"])
 app.include_router(clinics.router, prefix="/api/v1", tags=["Clinic API"])
-
+app.include_router(voice_router.router)
 # voice_router ile ilgili satır buradan tamamen kaldırıldı.
 
 if __name__ == "__main__":

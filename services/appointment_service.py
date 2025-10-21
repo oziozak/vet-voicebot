@@ -1,7 +1,7 @@
 import datetime
 import asyncio
 from typing import List
-from email_utils import send_confirmation_email
+from email_utils import send_appointment_email
 from schemas import ClinicCtx, default_clinic_ctx
 from . import google_calendar_client as calendar
 import pytz
@@ -13,7 +13,7 @@ from utils import format_datetime_for_speech, is_valid_email
 from notifications import sms_to_owner
 import uuid
 from dotenv import load_dotenv
-from database import ensure_idempotent, SessionLocal
+from database import ensure_idempotent, SessionLocal, Appointment, remove_idempotent_key
 
 from slot_cache import get_cached_slots, set_cached_slots, drop_slot
 
@@ -67,12 +67,24 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
         end = start + datetime.timedelta(minutes=duration_minutes)
 
         if settings.IDEMPOTENCY_ENABLED:
-            key = f"{user_id}:{pet_id}:{start.isoformat()}"
+            # Daha spesifik key: clinic_id, user_id, pet_id, service, start_time
+            key = f"{clinic.id}:{user_id}:{pet_id}:{service}:{start.isoformat()}"
             async with SessionLocal() as db:
                 is_new = await ensure_idempotent(db, key)
             if not is_new:
-                logger.info("⏭️ Duplicate create suppressed (key=%s)", key)
-                return {"status": "success", "details": details}
+                # İdempotency key'i var ama Google Calendar'da gerçekten randevu var mı kontrol et
+                logger.info("⏭️ İdempotency key bulundu, Google Calendar kontrolü yapılıyor...")
+                
+                # Google Calendar'da bu zaman diliminde randevu var mı kontrol et
+                if await check_availability(clinic, start, end, verbose=False):
+                    # Google Calendar'da randevu yok, idempotency key'i sil ve devam et
+                    logger.info("⚠️ Google Calendar'da randevu bulunamadı, idempotency key'i siliniyor ve yeni randevu oluşturuluyor...")
+                    async with SessionLocal() as db:
+                        await remove_idempotent_key(db, key)
+                else:
+                    # Google Calendar'da gerçekten randevu var, duplicate suppress
+                    logger.info("✅ Google Calendar'da randevu mevcut, duplicate suppress")
+                    return {"status": "duplicate", "details": details}
 
         if await check_availability(clinic, start, end):
             event = await calendar.create_calendar_event(clinic, summary, description, start, end, attendees=[{'email': owner_email}])
@@ -80,20 +92,61 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
             time_str = start.strftime("%H:%M")
             drop_slot(clinic.id,day_str, time_str)
             human_time = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
-            # E-POSTA GÖNDERİMİ
+            
+            # Veritabanına Appointment kaydı ekle
+            try:
+                # Kliniğin timezone'ını al
+                clinic_timezone = pytz.timezone(clinic.timezone)
+                if start.tzinfo is None:
+                    start_localized = clinic_timezone.localize(start)
+                else:
+                    start_localized = start
+                    
+                if end.tzinfo is None:
+                    end_localized = clinic_timezone.localize(end)
+                else:
+                    end_localized = end
+                
+                new_db_appointment = Appointment(
+                    google_calendar_event_id=event.get("id"),
+                    clinic_id=int(clinic.id),
+                    user_id=user_id,
+                    pet_id=pet_id,
+                    service_name=service,
+                    start_time=start_localized,
+                    end_time=end_localized,
+                    created_by_user_id=None  # Sesli asistan tarafından oluşturuldu
+                )
+                
+                async with SessionLocal() as db:
+                    db.add(new_db_appointment)
+                    await db.commit()
+                    logger.info(f"Randevu, {new_db_appointment.id} ID ile yerel veritabanına kaydedildi.")
+            except Exception as db_error:
+                # DB kaydı başarısız olursa logla, ama işlemi durdurma
+                if "UNIQUE constraint failed" in str(db_error):
+                    logger.warning(f"⚠️ Google Calendar event ID zaten veritabanında mevcut: {event.get('id')} - Randevu Google'da oluşturuldu, DB kaydı atlanıyor.")
+                else:
+                    logger.error(f"Google randevusu oluşturuldu (ID: {event.get('id')}) ANCAK veritabanına kayıtta hata oluştu: {db_error}")
+            
+            # E-POSTA GÖNDERİMİ (SendGrid ile arkaplanda)
             # event.get("htmlLink") takvime ekleme linkini içerir
             if owner_email and event.get("htmlLink"):
-                send_confirmation_email(
-                    recipient_email=owner_email,
-                    summary=summary,
-                    start_time_str=human_time,
-                    event_link=event.get("htmlLink")
+                # E-postayı arkaplanda gönder, ana akışı tıkamasın
+                asyncio.create_task(
+                    send_appointment_email(
+                        clinic=clinic,
+                        recipient_email=owner_email,
+                        summary=summary,
+                        start_time_str=human_time,
+                        event_link=event.get("htmlLink")
+                    )
                 )
 
             # SMS GÖNDERİMİ
             owner = full_name or "Değerli müşterimiz"
             sms_body = f"Merhaba {owner}, {pet_name} için {human_time} tarihli {service} randevunuz oluşturuldu. VetiAsistan"
-            await sms_to_owner(owner_email, sms_body)
+            await sms_to_owner(owner_email, sms_body, int(clinic.id))
             return {"status": "success", "event_link": event.get("htmlLink"), "event_id": event.get("id"), "details": details}
         else:
             suggestion = await find_next_available_slot(clinic, start=start, duration_minutes=duration_minutes)
@@ -114,18 +167,9 @@ async def check_availability(clinic: ClinicCtx, start: datetime.datetime, end: d
     returns True if the slot wanted by the user is available false otherwise
     """
 
-    if settings.SLOT_CACHE_ENABLED:
-        day_str = start.strftime("%Y-%m-%d")
-        time_str = start.strftime("%H:%M")
-        available_slots = await fetch_available_slots(clinic, day_str)
-        is_available = time_str in available_slots
-        if verbose:
-            logger.info(f"ℹ️ Müsaitlik kontrolü: {day_str} {time_str} -> {'müsait' if is_available else 'dolu'}")
-
-        return is_available
-
-    logger.info("ℹ️ Önbellekte veri bulunamadı, Google Calendar'a soruluyor...")
-
+    # Önce Google Calendar'dan doğrudan kontrol et (slot cache'i bypass et)
+    logger.info("ℹ️ Google Calendar'dan doğrudan müsaitlik kontrolü yapılıyor...")
+    
     try:
         tz = pytz.timezone(clinic.timezone) # RFC3339 format (required by google calendar api)
         if start.tzinfo is None:
@@ -145,11 +189,13 @@ async def check_availability(clinic: ClinicCtx, start: datetime.datetime, end: d
 
         if events:
             if verbose:
-                logger.info(f"Conflict with {len(events)} event(s)")
+                logger.info(f"❌ Google Calendar'da {len(events)} adet çakışan etkinlik bulundu")
+                for event in events:
+                    logger.info(f"   - {event.get('summary', 'Başlıksız')} ({event.get('start', {}).get('dateTime', 'Tarih yok')})")
             return False
         else:
             if verbose:
-                logger.info("Slot is yours")
+                logger.info(f"✅ Google Calendar'da çakışan etkinlik bulunamadı - Slot müsait")
             return True
 
     except HttpError as e:

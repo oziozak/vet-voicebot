@@ -1,18 +1,18 @@
-"""Initial models creation
+"""Initial database schema
 
-Revision ID: b79a79f6782e
+Revision ID: b58b3ce27d19
 Revises: 
-Create Date: 2025-10-11 15:41:16.691286
+Create Date: 2025-10-21 00:56:04.030926
 
 """
 from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
-import fastapi_users_db_sqlalchemy
+
 
 # revision identifiers, used by Alembic.
-revision: str = 'b79a79f6782e'
+revision: str = 'b58b3ce27d19'
 down_revision: Union[str, Sequence[str], None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -32,6 +32,10 @@ def upgrade() -> None:
     sa.Column('working_hours_end', sa.Time(), nullable=False),
     sa.Column('appointment_duration_minutes', sa.Integer(), nullable=False),
     sa.Column('emergency_phone_number', sa.String(), nullable=True),
+    sa.Column('email', sa.String(), nullable=True),
+    sa.Column('address', sa.String(), nullable=True),
+    sa.Column('is_active', sa.Boolean(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=True),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('google_calendar_id'),
     sa.UniqueConstraint('name'),
@@ -48,18 +52,29 @@ def upgrade() -> None:
     op.create_table('services',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('service_name', sa.String(), nullable=False),
-    sa.Column('price_for_cats', sa.String(), nullable=True),
-    sa.Column('price_for_dogs', sa.String(), nullable=True),
-    sa.Column('price_for_birds', sa.String(), nullable=True),
-    sa.Column('price_for_reptilians', sa.String(), nullable=True),
-    sa.Column('price_for_rodents', sa.String(), nullable=True),
-    sa.Column('price_for_exotic_animals', sa.String(), nullable=True),
+    sa.Column('category', sa.String(), nullable=True),
+    sa.Column('description', sa.String(), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
     with op.batch_alter_table('services', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_services_id'), ['id'], unique=False)
         batch_op.create_index(batch_op.f('ix_services_service_name'), ['service_name'], unique=True)
 
+    op.create_table('clinic_service_prices',
+    sa.Column('id', sa.Integer(), nullable=False),
+    sa.Column('clinic_id', sa.Integer(), nullable=False),
+    sa.Column('service_id', sa.Integer(), nullable=False),
+    sa.Column('price_for_cats', sa.String(), nullable=True),
+    sa.Column('price_for_dogs', sa.String(), nullable=True),
+    sa.Column('price_for_birds', sa.String(), nullable=True),
+    sa.Column('price_for_reptilians', sa.String(), nullable=True),
+    sa.Column('price_for_rodents', sa.String(), nullable=True),
+    sa.Column('price_for_exotic_animals', sa.String(), nullable=True),
+    sa.ForeignKeyConstraint(['clinic_id'], ['clinics.id'], ),
+    sa.ForeignKeyConstraint(['service_id'], ['services.id'], ),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('clinic_id', 'service_id', name='unique_clinic_service')
+    )
     op.create_table('users',
     sa.Column('email', sa.String(length=320), nullable=False),
     sa.Column('hashed_password', sa.String(length=1024), nullable=True),
@@ -70,17 +85,17 @@ def upgrade() -> None:
     sa.Column('phone_number', sa.String(), nullable=True),
     sa.Column('role', sa.String(), nullable=False),
     sa.Column('clinic_id', sa.Integer(), nullable=True),
-    sa.Column('id', fastapi_users_db_sqlalchemy.generics.GUID(), nullable=False),
+    sa.Column('id', sa.UUID(), nullable=False),
     sa.ForeignKeyConstraint(['clinic_id'], ['clinics.id'], ),
     sa.PrimaryKeyConstraint('id')
     )
     with op.batch_alter_table('users', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_users_email'), ['email'], unique=True)
-        batch_op.create_index(batch_op.f('ix_users_phone_number'), ['phone_number'], unique=True)
+        batch_op.create_index(batch_op.f('ix_users_phone_number'), ['phone_number'], unique=False)
 
     op.create_table('oauth_accounts',
     sa.Column('user_id', sa.UUID(), nullable=False),
-    sa.Column('id', fastapi_users_db_sqlalchemy.generics.GUID(), nullable=False),
+    sa.Column('id', sa.UUID(), nullable=False),
     sa.Column('oauth_name', sa.String(length=100), nullable=False),
     sa.Column('access_token', sa.String(length=1024), nullable=False),
     sa.Column('expires_at', sa.Integer(), nullable=True),
@@ -98,12 +113,38 @@ def upgrade() -> None:
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('pet_name', sa.String(), nullable=False),
     sa.Column('species', sa.String(), nullable=True),
+    sa.Column('breed', sa.String(), nullable=True),
+    sa.Column('age', sa.Integer(), nullable=True),
     sa.Column('user_id', sa.UUID(), nullable=True),
+    sa.Column('clinic_id', sa.Integer(), nullable=False),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=True),
+    sa.ForeignKeyConstraint(['clinic_id'], ['clinics.id'], ),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ),
     sa.PrimaryKeyConstraint('id')
     )
     with op.batch_alter_table('pets', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_pets_id'), ['id'], unique=False)
+
+    op.create_table('appointments',
+    sa.Column('id', sa.Integer(), nullable=False),
+    sa.Column('google_calendar_event_id', sa.String(), nullable=False),
+    sa.Column('clinic_id', sa.Integer(), nullable=False),
+    sa.Column('user_id', sa.UUID(), nullable=False),
+    sa.Column('pet_id', sa.Integer(), nullable=False),
+    sa.Column('service_name', sa.String(), nullable=True),
+    sa.Column('start_time', sa.DateTime(), nullable=False),
+    sa.Column('end_time', sa.DateTime(), nullable=False),
+    sa.Column('created_by_user_id', sa.UUID(), nullable=True),
+    sa.Column('created_at', sa.DateTime(), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=True),
+    sa.ForeignKeyConstraint(['clinic_id'], ['clinics.id'], ),
+    sa.ForeignKeyConstraint(['created_by_user_id'], ['users.id'], ),
+    sa.ForeignKeyConstraint(['pet_id'], ['pets.id'], ),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ),
+    sa.PrimaryKeyConstraint('id')
+    )
+    with op.batch_alter_table('appointments', schema=None) as batch_op:
+        batch_op.create_index(batch_op.f('ix_appointments_google_calendar_event_id'), ['google_calendar_event_id'], unique=True)
+        batch_op.create_index(batch_op.f('ix_appointments_id'), ['id'], unique=False)
 
     # ### end Alembic commands ###
 
@@ -111,6 +152,11 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     # ### commands auto generated by Alembic - please adjust! ###
+    with op.batch_alter_table('appointments', schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f('ix_appointments_id'))
+        batch_op.drop_index(batch_op.f('ix_appointments_google_calendar_event_id'))
+
+    op.drop_table('appointments')
     with op.batch_alter_table('pets', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_pets_id'))
 
@@ -125,6 +171,7 @@ def downgrade() -> None:
         batch_op.drop_index(batch_op.f('ix_users_email'))
 
     op.drop_table('users')
+    op.drop_table('clinic_service_prices')
     with op.batch_alter_table('services', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_services_service_name'))
         batch_op.drop_index(batch_op.f('ix_services_id'))

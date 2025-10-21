@@ -1,21 +1,25 @@
-# DOSYA: main.py (voice_router OLMADAN SON HALİ)
-
 import logging
-from fastapi import FastAPI, Request, Depends
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-import time
-from fastapi.responses import JSONResponse
+
 # Kendi modüllerimiz
 from scheduler import initialize_scheduler
 from observability import configure_logging
 from database import create_tables, engine, Base
-from api.routers import router_auth, dashboard, services, clinics, voice as voice_router
-from settings import settings
+from api.routers import router_auth, dashboard, services, clinics, superadmin, superadmin_templates
 
 # Logging'i en başta yapılandır
 configure_logging()
 logger = logging.getLogger(__name__)
+
+# Voice router'ını güvenli şekilde import et
+try:
+    from api.routers import voice as voice_router
+    logger.info("✅ Voice router başarıyla import edildi")
+except Exception as e:
+    logger.error(f"❌ Voice router import edilemedi: {e}")
+    voice_router = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -34,53 +38,14 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS (Cross-Origin Resource Sharing) ayarları
-origins = [
-    "http://localhost",
-    "http://localhost:8080",
-    "http://localhost:3000",
-    settings.PUBLIC_BASE_URL,
-]
-
+# CORS (Cross-Origin Resource Sharing) ayarları - Basit hal
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=["http://localhost:8000", "http://127.0.0.1:8000"],
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
-
-
-@app.middleware("http")
-async def log_requests(request: Request, call_next):
-    start_time = time.time()
-
-    # İstek detaylarını logla
-    logger.info(f"İstek başladı: {request.method} {request.url.path}")
-
-    try:
-        response = await call_next(request)
-        process_time = time.time() - start_time
-        # Yanıt detaylarını logla
-        logger.info(
-            f"İstek tamamlandı: {request.method} {request.url.path} - "
-            f"Status: {response.status_code} - Süre: {process_time:.4f}s"
-        )
-        return response
-    except Exception as e:
-        process_time = time.time() - start_time
-        # HATA DURUMUNU DETAYLI LOGLA
-        logger.exception(
-            f"İstekte HATA oluştu: {request.method} {request.url.path} - Süre: {process_time:.4f}s - Hata: {e}"
-        )
-        # 500 hatası için standart bir JSON yanıtı dönebilirsiniz
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Sunucuda beklenmedik bir hata oluştu."},
-        )
-
-
-# === LOGLAMA MIDDLEWARE'İ SONU ===
 
 # Auth router'ını anasayfada çalışacak şekilde prefix olmadan ekliyoruz.
 app.include_router(router_auth.router, prefix="", tags=["Authentication and Pages"])
@@ -89,7 +54,16 @@ app.include_router(router_auth.router, prefix="", tags=["Authentication and Page
 app.include_router(dashboard.router, prefix="/api/v1", tags=["Dashboard API"])
 app.include_router(services.router, prefix="/api/v1", tags=["Services API"])
 app.include_router(clinics.router, prefix="/api/v1", tags=["Clinic API"])
-app.include_router(voice_router.router)
+# Voice router'ını güvenli şekilde ekle
+if voice_router is not None:
+    app.include_router(voice_router.router)
+    logger.info("✅ Voice router başarıyla eklendi")
+else:
+    logger.error("❌ Voice router eklenemedi - import hatası")
+# Superadmin API - prefix ile ekliyoruz
+app.include_router(superadmin.router, prefix="/superadmin")
+# Superadmin Template routes - prefix ile ekliyoruz
+app.include_router(superadmin_templates.router, prefix="/superadmin")
 # voice_router ile ilgili satır buradan tamamen kaldırıldı.
 
 if __name__ == "__main__":

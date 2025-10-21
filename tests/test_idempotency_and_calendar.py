@@ -37,7 +37,7 @@ def mock_google_client(mocker):
 @pytest.fixture
 def clinic_context() -> ClinicCtx:
     """Testler için standart bir klinik bağlamı objesi oluşturur."""
-    return ClinicCtx(id="test", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9, working_hours_end=18)
+    return ClinicCtx(id="test", name="Test Clinic", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30)
 
 
 @pytest.mark.asyncio
@@ -81,11 +81,11 @@ async def test_schedule_event_idempotency(monkeypatch, clinic_context, db_sessio
     assert calls["insert"] == 1
     assert calls["idempotent"] == 1
 
-    # İkinci create
+    # İkinci create - artık Google Calendar kontrolü yapılacak ve müsaitse yeni randevu oluşturulacak
     r2 = await svc.schedule_event(clinic_context, user_id, pet_id, details)
-    assert r2.get("status") == "success"
-    assert r2.get("event_link") is None
-    assert calls["insert"] == 1
+    assert r2.get("status") == "success"  # Google Calendar müsait olduğu için yeni randevu oluşturuldu
+    assert r2.get("event_link") is not None
+    assert calls["insert"] == 2  # İkinci randevu da oluşturuldu
     assert calls["idempotent"] == 2
 
 
@@ -143,8 +143,8 @@ async def test_get_event_details_uses_single_get(monkeypatch, clinic_context):
 @pytest.mark.asyncio
 async def test_idempotency_per_clinic(monkeypatch):
     clear_all()
-    a = ClinicCtx(id="alpha", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, slot_minutes=30)
-    b = ClinicCtx(id="bravo", calendar_id="bravo@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, slot_minutes=30)
+    a = ClinicCtx(id="alpha", name="Alpha Clinic", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
+    b = ClinicCtx(id="bravo", name="Bravo Clinic", calendar_id="bravo@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
     details = {"appointment_date": "2025-08-24", "appointment_time": "10:00", "service": "muayene", "owner_email": "x@ex.com"}
 
     user_id = "00000000-0000-0000-0000-000000000001"
@@ -155,5 +155,5 @@ async def test_idempotency_per_clinic(monkeypatch):
     r3 = await schedule_event(b, user_id, pet_id, details)
 
     assert r1["status"] in ("success", "suggestion")
-    assert r2["status"] in ("success", "suggestion")  # ikinci çağrı idempotent: duplicate suppress
+    assert r2["status"] in ("success", "suggestion")  # ikinci çağrı Google Calendar kontrolü yapacak
     assert r3["status"] in ("success", "suggestion")  # B kliniğinde izin verilmeli

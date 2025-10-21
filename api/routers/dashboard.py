@@ -3,17 +3,24 @@
 import logging
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy.orm import joinedload
+from sqlalchemy import delete
 from typing import List
 from pydantic import BaseModel, EmailStr
 import re
+import datetime
+import pytz
 
-from database import get_async_session, find_or_create_user, find_or_create_pet
+from database import get_async_session, find_or_create_user, find_or_create_pet, Appointment, remove_idempotent_key, Clinic, User
+import database
 from api.dependencies import get_current_personel_user, get_clinic_ctx_from_request  # Güncellendi
 from services import appointment_service as svc
 from services import google_calendar_client as calendar_client
+from slot_cache import add_slot
 from context import clinic_context
 from schemas import ClinicCtx  # Eklendi
-from utils import format_datetime_for_speech
+from typing import Optional
 
 
 class DashboardAppointment(BaseModel):
@@ -34,6 +41,7 @@ class AppointmentCreateRequest(BaseModel):
     owner_name: str
     owner_email: EmailStr
     service: str
+    phone_number: Optional[str] = None
 
 
 logger = logging.getLogger(__name__)
@@ -44,61 +52,92 @@ router = APIRouter(
 )
 
 
-@router.get("/appointments", response_model=List[DashboardAppointment])
+@router.get("/{clinic_slug}/appointments", response_model=List[DashboardAppointment])
 async def get_all_appointments_for_dashboard(
+        clinic_slug: str,
         db: AsyncSession = Depends(get_async_session),
         clinic: ClinicCtx = Depends(get_clinic_ctx_from_request)  # <-- DEĞİŞİKLİK 1
 ):
     """
     Yönetim paneli için kliniğe ait gelecekteki tüm randevuları listeler.
     """
-    # clinic = clinic_context.get() # <-- BU SATIRI SİLİN
     logger.info(f"Dashboard için '{clinic.id}' kliniğinin randevuları listeleniyor.")
 
-    google_events = await svc.find_future_events(clinic=clinic)  # Fonksiyona 'clinic' objesini doğrudan veriyoruz
-    formatted_appointments: List[DashboardAppointment] = []
-    for event in google_events:
-        summary = event.get('summary', 'İsimsiz Randevu')
-        description = event.get('description', '')
-        start_datetime_str = event.get('start', {}).get('dateTime')
+    now = datetime.datetime.now(pytz.timezone(clinic.timezone))
 
-        parts = summary.split(' - ')
-        pet_name = parts[0] if len(parts) > 0 else "Bilinmiyor"
-        service = parts[1] if len(parts) > 1 else "Genel"
+    # Gelecekteki randevuları kendi veritabanımızdan çekiyoruz
+    from sqlalchemy.orm import joinedload
+    stmt = (
+        select(Appointment)
+        .where(
+            Appointment.clinic_id == int(clinic.id),
+            Appointment.start_time >= now
+        )
+        .options(
+            joinedload(Appointment.user), # Evcil hayvan sahibini almak için
+            joinedload(Appointment.pet)   # Evcil hayvanı almak için
+        )
+        .order_by(Appointment.start_time)
+    )
+    result = await db.execute(stmt)
+    db_appointments = result.unique().scalars().all()
 
-        owner_name_match = re.search(r"Sahip: (.*?)(?:\s\(|$)", description)
-        owner_name = owner_name_match.group(1) if owner_name_match else "Belirtilmemiş"
-
-        if start_datetime_str:
-            date_part, time_part = start_datetime_str.split('T')
-            time_part = time_part[:5]
-
-            appointment = DashboardAppointment(
-                id=event.get('id'),
-                date=date_part,
-                time=time_part,
-                pet_name=pet_name,
-                owner_name=owner_name,
-                service=service,
+    # Şimdi db_appointments listesini DashboardAppointment modeline dönüştür
+    appointment_list = []
+    for appt in db_appointments:
+        # User'ı manuel olarak yükle
+        user_result = await db.execute(select(User).where(User.id == appt.user_id))
+        user = user_result.unique().scalar_one_or_none()
+        
+        appointment_list.append(
+            DashboardAppointment(
+                id=appt.google_calendar_event_id, # ID olarak Google'ın ID'sini kullanıyoruz
+                date=appt.start_time.strftime("%Y-%m-%d"),
+                time=appt.start_time.strftime("%H:%M"),
+                pet_name=appt.pet.pet_name if appt.pet else "Bilinmiyor",
+                owner_name=user.full_name if user and user.full_name else "Bilinmiyor",
+                service=appt.service_name or "Belirtilmemiş",
+                vet="Atanmadı",
+                status="Yaklaşan"
             )
-            formatted_appointments.append(appointment)
+        )
+    return appointment_list
 
-    return formatted_appointments
 
-
-@router.post("/appointments", response_model=DashboardAppointment, status_code=status.HTTP_201_CREATED)
+@router.post("/{clinic_slug}/appointments", response_model=DashboardAppointment, status_code=status.HTTP_201_CREATED)
 async def create_manual_appointment(
+        clinic_slug: str,
         request_data: AppointmentCreateRequest,
         db: AsyncSession = Depends(get_async_session),
-        clinic: ClinicCtx = Depends(get_clinic_ctx_from_request)  # <-- DEĞİŞİKLİK 2
+        clinic: ClinicCtx = Depends(get_clinic_ctx_from_request),  # <-- DEĞİŞİKLİK 2
+        current_user = Depends(get_current_personel_user)
 ):
     """Dashboard'dan gelen form verisiyle manuel olarak yeni bir randevu oluşturur."""
     # clinic = clinic_context.get() # <-- BU SATIRI SİLİN
     logger.info(f"Dashboard üzerinden manuel randevu ekleniyor: {request_data.owner_name} - {request_data.pet_name}")
 
     try:
-        user = await find_or_create_user(db, email=request_data.owner_email, name=request_data.owner_name)
-        pet = await find_or_create_pet(db, user_id=user.id, pet_name=request_data.pet_name, species="")
+        user = await find_or_create_user(
+            db,
+            email=request_data.owner_email,
+            clinic_id=int(clinic.id),  # 🔑 EKLENDI
+            name=request_data.owner_name,
+            phone=request_data.phone_number  # 🔑 Telefonu da buradan gönder
+        )
+
+        # Eğer formdan bir telefon numarası geldiyse ve bu numara kullanıcının
+        # mevcut numarasından farklıysa, veritabanında güncelle.
+        #if request_data.phone_number and user.phone_number != request_data.phone_number:
+            #logger.info(f"Kullanıcı {user.email} için telefon numarası güncelleniyor: {request_data.phone_number}")
+            #user.phone_number = request_data.phone_number
+            #db.add(user)  # Değişikliği session'a ekle
+            #await db.commit()  # Değişikliği veritabanına kaydet
+            #await db.refresh(user)  # user objesini en güncel haliyle tazele
+
+        pet = await find_or_create_pet(db, user_id=user.id,
+                                       clinic_id=int(clinic.id),
+                                       pet_name=request_data.pet_name,
+                                       species="")
 
         details = {
             "appointment_date": request_data.date,
@@ -118,8 +157,66 @@ async def create_manual_appointment(
 
         if result.get("status") == "success":
             new_event_info = result.get("details", {})
+            event_id = result.get("event_id", "unknown")
+            
+            # Eğer event_id "unknown" ise, bu duplicate key durumudur, veritabanına kayıt ekleme
+            if event_id == "unknown":
+                logger.info("Duplicate key durumu - veritabanına kayıt eklenmeyecek")
+                return DashboardAppointment(
+                    id="duplicate",
+                    date=new_event_info.get("appointment_date"),
+                    time=new_event_info.get("appointment_time"),
+                    pet_name=new_event_info.get("pet_name"),
+                    owner_name=new_event_info.get("full_name"),
+                    service=new_event_info.get("service")
+                )
+            '''
+            # Veritabanına Appointment kaydı ekle
+            try:
+                # Tarih ve saat bilgilerini datetime objesine çevir
+                import datetime
+                import pytz
+                
+                appointment_date = new_event_info.get("appointment_date")
+                appointment_time = new_event_info.get("appointment_time")
+                
+                # Tarih ve saati birleştir
+                datetime_str = f"{appointment_date}T{appointment_time}"
+                start_dt = datetime.datetime.fromisoformat(datetime_str)
+                
+                # Kliniğin timezone'ını al
+                clinic_timezone = pytz.timezone(clinic.timezone)
+                start_dt = clinic_timezone.localize(start_dt)
+                
+                # Randevu süresini ekle (varsayılan 30 dakika)
+                # ClinicCtx objesinde appointment_duration_minutes yok, veritabanından alalım
+                async with database.SessionLocal() as clinic_db:
+                    from sqlalchemy import select
+                    clinic_stmt = select(database.Clinic).where(database.Clinic.id == int(clinic.id))
+                    clinic_result = await clinic_db.execute(clinic_stmt)
+                    clinic_obj = clinic_result.scalar_one_or_none()
+                    duration_minutes = clinic_obj.appointment_duration_minutes if clinic_obj else 30
+                end_dt = start_dt + datetime.timedelta(minutes=duration_minutes)
+                
+                new_db_appointment = Appointment(
+                    google_calendar_event_id=event_id,
+                    clinic_id=int(clinic.id),
+                    user_id=user.id,
+                    pet_id=pet.id,
+                    service_name=request_data.service,
+                    start_time=start_dt,
+                    end_time=end_dt,
+                    created_by_user_id=current_user.id
+                )
+                db.add(new_db_appointment)
+                await db.commit()
+                logger.info(f"Randevu, {new_db_appointment.id} ID ile yerel veritabanına kaydedildi.")
+            except Exception as db_error:
+                # DB kaydı başarısız olursa logla, ama işlemi durdurma
+                logger.error(f"Google randevusu oluşturuldu (ID: {event_id}) ANCAK veritabanına kayıtta hata oluştu: {db_error}")
+            '''
             return DashboardAppointment(
-                id=result.get("event_id", "unknown"),
+                id=event_id,
                 date=new_event_info.get("appointment_date"),
                 time=new_event_info.get("appointment_time"),
                 pet_name=new_event_info.get("pet_name"),
@@ -140,20 +237,63 @@ async def create_manual_appointment(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
-@router.delete("/appointments/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{clinic_slug}/appointments/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_appointment_from_dashboard(
+        clinic_slug: str,
         event_id: str,
+        db: AsyncSession = Depends(get_async_session),
         clinic: ClinicCtx = Depends(get_clinic_ctx_from_request)  # <-- DEĞİŞİKLİK 3
 ):
     """Verilen event_id'ye göre randevuyu takvimden siler."""
-    # clinic = clinic_context.get() # <-- BU SATIRI SİLİN
     logger.info(f"Dashboard üzerinden '{event_id}' ID'li randevu siliniyor.")
 
-    success = await calendar_client.delete_calendar_event(clinic=clinic, event_id=event_id)
+    # Önce randevuyu bulup idempotency key'ini oluştur
+    appointment_stmt = select(Appointment).where(
+        Appointment.google_calendar_event_id == event_id,
+        Appointment.clinic_id == int(clinic.id)
+    )
+    appointment_result = await db.execute(appointment_stmt)
+    appointment = appointment_result.unique().scalar_one_or_none()
+    
+    if not appointment:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{event_id} ID'li randevu yerel veritabanında bulunamadı."
+        )
 
+    # 1. Google'dan sil
+    success = await calendar_client.delete_calendar_event(clinic=clinic, event_id=event_id)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"{event_id} ID'li randevu bulunamadı veya silinirken bir hata oluştu."
+            detail=f"{event_id} ID'li randevu Google Calendar'da bulunamadı."
         )
+
+    # 2. Kendi Veritabanımızdan Sil
+    try:
+        stmt = (
+            delete(Appointment)
+            .where(
+                Appointment.google_calendar_event_id == event_id,
+                Appointment.clinic_id == int(clinic.id)
+            )
+        )
+        await db.execute(stmt)
+        await db.commit()
+        logger.info(f"Randevu (Event ID: {event_id}) yerel veritabanından da silindi.")
+        
+        # 3. İdempotency key'ini de sil
+        idempotency_key = f"{clinic.id}:{appointment.user_id}:{appointment.pet_id}:{appointment.service_name}:{appointment.start_time.isoformat()}"
+        await remove_idempotent_key(db, idempotency_key)
+        logger.info(f"İdempotency key silindi: {idempotency_key}")
+        
+        # 4. Slot cache'e slot ekle (randevu silindi, slot müsait oldu)
+        slot_time = appointment.start_time.strftime("%H:%M")
+        day_iso = appointment.start_time.strftime("%Y-%m-%d")
+        add_slot(str(clinic.id), day_iso, slot_time)
+        
+    except Exception as e:
+        logger.error(f"Randevu Google'dan silindi ANCAK yerel DB'den silinemedi: {e}")
+        # Bu durumda admin'e bir uyarı göndermek iyi olabilir.
+
     return None

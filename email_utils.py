@@ -1,58 +1,65 @@
-import smtplib
-import os
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+# email_utils.py (YENİ HALİ - SendGrid ile)
+import logging
+import asyncio
+from sendgrid import SendGridAPIClient
+from sendgrid.helpers.mail import Mail
+from schemas import ClinicCtx
+from settings import settings
 
-def send_confirmation_email(recipient_email: str, summary: str, start_time_str: str, event_link: str):
-    """Kullanıcıya randevu onay e-postası gönderir."""
+logger = logging.getLogger(__name__)
 
-    sender_email = os.getenv("EMAIL_HOST_USER")
-    password = os.getenv("EMAIL_HOST_PASSWORD")
-
-    if not all ([sender_email, password]):
-        print("HATA: E-posta göndermek için .env dosyasında gerekli bilgiler eksik.")
+async def send_appointment_email(
+    clinic: ClinicCtx, 
+    recipient_email: str, 
+    summary: str, 
+    start_time_str: str, 
+    event_link: str
+):
+    """
+    SendGrid kullanarak dinamik, multi-tenant randevu e-postası gönderir.
+    """
+    if not settings.SENDGRID_API_KEY:
+        logger.error("HATA: SENDGRID_API_KEY .env dosyasında ayarlanmamış.")
         return
 
-    message = MIMEMultipart("alternative")
-    message["Subject"] = f"Randevu Onayı: {summary}"
-    message["From"] = sender_email
-    message["To"] = recipient_email
+    # 1. Kliniğe özel gönderici oluştur
+    # Kliniğin veritabanında kayıtlı bir 'email' alanı varsa onu kullan,
+    # yoksa varsayılan sistem e-postasını kullan.
+    sender_email = clinic.email if hasattr(clinic, 'email') and clinic.email else "randevu-asistani@vet-voicebot.com"
+    sender_name = f"{clinic.name} Randevu Sistemi"
 
-    #E-posta içeriği
-
-    text = f"""
-        Merhaba,
-        Randevunuz başarıyla oluşturulmuştur.
-        Detaylar:
-        - Konu: {summary}
-        - Zaman: {start_time_str}
-        - Takviminize eklemek için link: {event_link}
-        """
-
+    # 2. E-posta şablonunu doldur (templates/email_template.html'i kullan)
     try:
-        with open('email_template.html', 'r', encoding='utf-8') as f:
+        with open('templates/email_template.html', 'r', encoding='utf-8') as f:
             html_template = f.read()
     except FileNotFoundError:
-        print("HATA: email_template.html dosyası bulunamadı.")
-        return
+        logger.error("HATA: templates/email_template.html dosyası bulunamadı.")
+        # Fallback olarak düz metin kullan
+        html_template = f"<html><body><p>Merhaba, {summary} başlıklı randevunuz {start_time_str} için onaylanmıştır.</p><p><a href='{event_link}'>Takvime Ekle</a></p></body></html>"
 
-    html_body = html_template.format(
+    html_content = html_template.format(
         summary=summary,
         start_time_str=start_time_str,
         event_link=event_link,
     )
 
-    part = MIMEText(html_body, "html")
-    message.attach(part)
+    # 3. SendGrid Mail objesini oluştur
+    message = Mail(
+        from_email=(sender_email, sender_name),
+        to_emails=recipient_email,
+        subject=f"Randevu Onayı: {summary}",
+        html_content=html_content
+    )
 
+    # 4. API'yi kullanarak gönder
     try:
-        # Gmail SMTP sunucusuna bağlan
-        server = smtplib.SMTP(os.getenv("EMAIL_HOST"), int(os.getenv("EMAIL_PORT")))
-        server.starttls()  # Güvenli bağlantı için
-        server.login(sender_email, password)
-        server.sendmail(sender_email, recipient_email, message.as_string())
-        server.quit()
-        print(f"✅ Onay e-postası {recipient_email} adresine başarıyla gönderildi.")
+        sg = SendGridAPIClient(settings.SENDGRID_API_KEY)
+        # Senkron fonksiyonu asenkron çalıştır
+        response = await asyncio.to_thread(sg.send, message)
+        
+        if response.status_code in [200, 202]:
+            logger.info(f"✅ E-posta {recipient_email} adresine başarıyla gönderildi (Klinik: {clinic.name}).")
+        else:
+            logger.error(f"❌ E-posta gönderilemedi: {response.body}")
     except Exception as e:
-        print(f"❌ E-posta gönderilirken bir hata oluştu: {e}")
-
+        logger.error(f"❌ E-posta gönderilirken kritik hata: {e}", exc_info=True)

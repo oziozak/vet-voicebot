@@ -5,13 +5,13 @@ from fastapi_users.router.oauth import STATE_TOKEN_AUDIENCE
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-
+from sqlalchemy.ext.asyncio import AsyncSession
 from settings import settings
 # Doğru backend'leri ve şemaları import ediyoruz
-from auth import fastapi_users, google_oauth_client
-from database import User
-from schemas import UserRead, UserUpdate, UserCreate
-from api.dependencies import get_current_personel_user
+from auth import fastapi_users, google_oauth_client, custom_redirect_backend
+from database import User, get_async_session
+from schemas import UserRead, UserUpdate, UserCreate, ClinicCtx
+from api.dependencies import get_current_personel_user, get_clinic_ctx_from_request, verify_clinic_access, get_current_superadmin_user
 
 router = APIRouter()
 
@@ -50,7 +50,7 @@ async def google_login():
     # 2. Standart JWT kütüphanesini kullanarak token'ı imzalıyoruz.
     state_token = jwt.encode(
         payload,
-        settings.SECRET,
+        settings.SECRET_KEY,
         algorithm="HS256"
     )
 
@@ -74,12 +74,12 @@ async def google_login():
     return response
 
 # --- GOOGLE OAUTH CALLBACK ROUTER'I ---
-# Bu kısım da doğru, değişiklik yok.
+# Custom backend kullanarak OAuth callback'i override ediyoruz
 router.include_router(
     fastapi_users.get_oauth_router(
         google_oauth_client,
-        fastapi_users.authenticator.backends[0],
-        settings.SECRET,
+        custom_redirect_backend,  # 👈 Custom backend'i kullan
+        settings.SECRET_KEY,
     ),
     prefix="/auth/google",
     tags=["auth"],
@@ -93,14 +93,61 @@ templates = Jinja2Templates(directory="templates")
 async def root(request: Request):
     return templates.TemplateResponse("login.html", {"request": request})
 
-@router.get("/dashboard", response_class=HTMLResponse)
-async def get_dashboard(request: Request, user: User = Depends(get_current_personel_user)):
-    return templates.TemplateResponse("dashboard.html", {"request": request, "user": user})
 
-@router.get("/services", response_class=HTMLResponse)
-async def get_services_page(request: Request, user: User = Depends(get_current_personel_user)):
-    return templates.TemplateResponse("services.html", {"request": request, "user": user})
+@router.get("/clinic/{clinic_slug}/dashboard", response_class=HTMLResponse)
+async def get_dashboard(
+        clinic_slug: str,
+        request: Request,
+        user: User = Depends(get_current_personel_user),
+        clinic: ClinicCtx = Depends(get_clinic_ctx_from_request),
+        db: AsyncSession = Depends(get_async_session)
+):
+    # Erişim kontrolü
+    verify_clinic_access(user, int(clinic.id))
 
-@router.get("/add-appointment", response_class=HTMLResponse)
-async def get_add_appointment_page(request: Request, user: User = Depends(get_current_personel_user)):
-    return templates.TemplateResponse("appointment.html", {"request": request, "user": user})
+    return templates.TemplateResponse("dashboard.html", {
+        "request": request,
+        "user": user,
+        "clinic_slug": clinic_slug  # 👈 Template'e gönder
+    })
+
+
+@router.get("/superadmin", response_class=HTMLResponse, tags=["Pages"])  # Protected page
+async def superadmin_page(request: Request, user: User = Depends(get_current_superadmin_user)):
+    return templates.TemplateResponse("superadmin.html", {"request": request, "user": user})
+
+
+@router.get("/clinic/{clinic_slug}/services", response_class=HTMLResponse)
+async def get_services_page(
+        clinic_slug: str,
+        request: Request,
+        user: User = Depends(get_current_personel_user),
+        clinic: ClinicCtx = Depends(get_clinic_ctx_from_request),
+        db: AsyncSession = Depends(get_async_session)
+):
+    # Erişim kontrolü
+    verify_clinic_access(user, int(clinic.id))
+
+    return templates.TemplateResponse("services.html", {
+        "request": request,
+        "user": user,
+        "clinic_slug": clinic_slug  # 👈 Template'e gönder
+    })
+
+
+@router.get("/clinic/{clinic_slug}/add-appointment", response_class=HTMLResponse)
+async def get_add_appointment_page(
+        clinic_slug: str,
+        request: Request,
+        user: User = Depends(get_current_personel_user),
+        clinic: ClinicCtx = Depends(get_clinic_ctx_from_request),
+        db: AsyncSession = Depends(get_async_session)
+):
+    # Erişim kontrolü
+    verify_clinic_access(user, int(clinic.id))
+
+    return templates.TemplateResponse("appointment.html", {
+        "request": request,
+        "user": user,
+        "clinic_slug": clinic_slug  # 👈 Template'e gönder
+    })

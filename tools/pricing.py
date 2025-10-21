@@ -1,5 +1,8 @@
 from langchain.tools import tool
 from .nlp import get_zemberek
+from context import clinic_context
+
+
 try:
     from rapidfuzz import process  # alias'ı 'process' olarak koruyoruz
     from rapidfuzz.fuzz import WRatio
@@ -31,6 +34,16 @@ async def query_price(user_query: str) -> str:
         observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "invalid"})
         log_tool_end("query_price", status="invalid", duration_ms=dur, reason="blank_query")
         return "Ne hakkında fiyat bilgisi istediğinizi anlayamadım."
+
+    clinic = clinic_context.get()
+    if not clinic:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "error"})
+        log_tool_end("query_price", status="error", duration_ms=dur, reason="no_clinic_context")
+        return "Klinik bilgisi bulunamadı. Lütfen tekrar deneyin."
+
+    # Default clinic için clinic_id'yi None olarak geç
+    clinic_id = None if clinic.id == 'default' else int(clinic.id)
 
     # nlp_eski.py'deki _process_price fonksiyonunun mantığını buraya taşıyoruz
     async with database.SessionLocal() as db:
@@ -85,7 +98,7 @@ async def query_price(user_query: str) -> str:
 
 
         animal_column = settings.ANIMAL_COLUMN_MAP.get(detected_animal)
-        price = await database.get_service_price(db, detected_service, animal_column)
+        price = await database.get_service_price_for_clinic(db, clinic_id=clinic_id, service_name=detected_service, animal_column=animal_column)
         if not price:
             dur = (perf_counter() - _t0) * 1000
             observe_duration("tool_duration_ms", dur, {"tool": "query_price", "status": "not_found"})

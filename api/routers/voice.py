@@ -1,7 +1,6 @@
 import logging
 import json
 import re
-import asyncio
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import Response
 from twilio.twiml.voice_response import VoiceResponse, Dial
@@ -10,77 +9,177 @@ from urllib.parse import quote_plus
 
 # Kendi modüllerimiz
 from agent import LangChainAgent
-from database import get_async_session, find_user_by_phone, get_user_pets, load_emergency_target
-from app_utils import (  # app.py'deki yardımcıları taşıyacağımız varsayımsal dosya
+from database import (
+    get_async_session, 
+    find_user_by_phone, 
+    get_user_pets, 
+    load_emergency_target,
+    find_clinic_by_twilio_number,
+    Clinic
+)
+from app_utils import (
     build_action_url,
     build_gather_verb,
     cache_set_speech,
     cache_get_speech,
-    _normalize_caller_phone,
-    verify_twilio
+    _normalize_caller_phone
 )
-from api.dependencies import get_clinic_ctx_from_request
 from context import user_call_context
+from settings import settings
+from schemas import ClinicCtx
+from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Twilio Voice"])
-agent = LangChainAgent()
+
+# Agent'ı lazy loading ile yükle
+try:
+    agent = LangChainAgent()
+    logger.info("✅ LangChainAgent başarıyla yüklendi")
+except Exception as e:
+    logger.error(f"❌ LangChainAgent yüklenemedi: {e}")
+    agent = None
 
 ONAY_RE = re.compile(r"\b(evet|onaylıyorum|onay veriyorum|tamamdır)\b", re.I)
 
 
+@router.get("/voice/test")
+async def voice_test():
+    """Test endpoint - Twilio webhook'unun çalışıp çalışmadığını kontrol etmek için"""
+    vr = VoiceResponse()
+    vr.say("Test başarılı! Sesli asistan çalışıyor.", language="tr-TR")
+    return Response(content=str(vr), media_type="application/xml")
+
+
 @router.post("/voice")
 async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_session)):
-    await verify_twilio(request)
-    form_data = await request.form()
-    caller_phone_number = form_data.get("From")
-    clinic = await get_clinic_ctx_from_request(request, db=db)
-    logger.info(f"Gelen arama: {caller_phone_number} -> Klinik: {clinic.id}")
-
-    greeting_message = f"Merhaba, {clinic.id} kliniğine hoş geldiniz. Size nasıl yardımcı olabilirim?"
-
+    """
+    Twilio'dan gelen ilk webhook - Aramayı karşılar
+    """
+    logger.info("🚀 voice_webhook fonksiyonu başladı")
+    
+    vr = VoiceResponse()  # Hata durumları için VoiceResponse'u başta tanımla
+    
     try:
-        # get_async_session dependency generator, FastAPI içinde yield eder;
-        # burada explicit await/generate yerine request lifecycle’a güveniyoruz.
-        user = await find_user_by_phone(db, caller_phone_number) if caller_phone_number else None
-        if user and getattr(user, "full_name", None):
-            pets = await get_user_pets(db, user.id)
-            if not pets:
-                greeting_message = f"Merhaba {user.full_name}, hoş geldiniz! Size nasıl yardımcı olabilirim?"
-            elif len(pets) == 1:
-                greeting_message = f"Merhaba {user.full_name}. {pets[0].pet_name} için nasıl yardımcı olabilirim?"
-            elif len(pets) > 1:
-                names = ", ".join(p.pet_name for p in pets)
-                greeting_message = f"Merhaba {user.full_name}. Evcil dostlarınız {names}. Hangisi için yardımcı olayım?"
+        logger.info(f"🔧 DEBUG modu: {settings.DEBUG}")
+        
+        # Form verilerini al
+        try:
+            form_data = await request.form()
+            caller_phone_number = form_data.get("From")
+            called_number = form_data.get("To")
+            
+            logger.info(f"📞 Arayan: {caller_phone_number}")
+            logger.info(f"📞 Aranan: {called_number}")
+            logger.info(f"📝 Form data keys: {list(form_data.keys())}")
+            
+            if not called_number:
+                logger.error("❌ Called number (To) bulunamadı")
+                raise ValueError("Called number (To) bulunamadı")
+                
+        except Exception as e:
+            logger.error(f"❌ Form verileri okunamadı: {e}", exc_info=True)
+            vr.say("Üzgünüm, arama bilgilerinizi alamadım. Lütfen tekrar arayın.", language="tr-TR")
+            return Response(content=str(vr), media_type="application/xml")
+        
+        # Kliniği bul
+        clinic = None
+        try:
+            logger.info(f"🔍 Klinik aranıyor: {called_number}")
+            clinic_model = await find_clinic_by_twilio_number(db, called_number)
+            
+            if clinic_model:
+                clinic = ClinicCtx(
+                    id=str(clinic_model.id),
+                    name=clinic_model.name,
+                    working_hours_start=clinic_model.working_hours_start,
+                    working_hours_end=clinic_model.working_hours_end,
+                    appointment_duration_minutes=clinic_model.appointment_duration_minutes,
+                    timezone=clinic_model.timezone,
+                    calendar_id=clinic_model.google_calendar_id
+                )
+                logger.info(f"✅ Klinik bulundu: {clinic.name} (ID: {clinic.id})")
+            else:
+                logger.warning(f"⚠️ Klinik bulunamadı: {called_number}")
+                # Fallback: Default klinik kullan
+                from schemas import default_clinic_ctx
+                clinic = default_clinic_ctx()
+                logger.info(f"⚠️ FALLBACK: Default klinik kullanılıyor: {clinic.id}")
+                
+        except Exception as e:
+            logger.error(f"❌ Klinik bulma hatası: {e}", exc_info=True)
+            # Fallback
+            from schemas import default_clinic_ctx
+            clinic = default_clinic_ctx()
+            logger.warning(f"⚠️ FALLBACK (hata): Default klinik kullanılıyor: {clinic.id}")
+
+        # Karşılama mesajını hazırla
+        clinic_name = getattr(clinic, "name", None) or f"Klinik {clinic.id}"
+        greeting_message = f"Merhaba, {clinic_name}'e hoş geldiniz. Size nasıl yardımcı olabilirim?"
+
+        # Kullanıcıyı tanı ve mesajı kişiselleştir
+        try:
+            user = await find_user_by_phone(db=db, phone_number=caller_phone_number, clinic_id=int(clinic.id)) if caller_phone_number else None
+            
+            if user and getattr(user, "full_name", None):
+                pets = await get_user_pets(db=db, user_id=user.id, clinic_id=int(clinic.id))
+                
+                if not pets:
+                    greeting_message = f"Merhaba {user.full_name}, hoş geldiniz! Size nasıl yardımcı olabilirim?"
+                elif len(pets) == 1:
+                    greeting_message = f"Merhaba {user.full_name}. {pets[0].pet_name} için nasıl yardımcı olabilirim?"
+                elif len(pets) > 1:
+                    names = ", ".join(p.pet_name for p in pets)
+                    greeting_message = f"Merhaba {user.full_name}. Evcil dostlarınız {names}. Hangisi için yardımcı olayım?"
+                    
+                logger.info(f"👤 Kullanıcı tanındı: {user.full_name} ({pets} hayvan)")
+            else:
+                logger.info(f"👤 Yeni arayan: {caller_phone_number}")
+                
+        except Exception as e:
+            logger.warning(f"⚠️ Kişiselleştirme sırasında hata: {e}")
+
+        # Gather ile kullanıcıdan konuşma al
+        logger.info(f"📢 Karşılama mesajı: {greeting_message}...")
+        vr.append(build_gather_verb(
+            say_text=greeting_message, 
+            caller_phone=caller_phone_number, 
+            clinic_id=clinic.id
+        ))
+        
+        return Response(content=str(vr), media_type="application/xml")
+    
     except Exception as e:
-        logger.warning(f"Kişiselleştirme sırasında hata: {e}")
-
-    user = await find_user_by_phone(db, caller_phone_number) if caller_phone_number else None
-    if user and user.full_name:
-        greeting_message = f"Merhaba {user.full_name}, hoş geldiniz! Size nasıl yardımcı olabilirim?"
-
-    vr = VoiceResponse()
-    vr.append(build_gather_verb(say_text=greeting_message, caller_phone=caller_phone_number, clinic_id=clinic.id))
-    return Response(content=str(vr), media_type="application/xml")
+        logger.error(f"❌ Voice webhook genel hatası: {e}", exc_info=True)
+        vr = VoiceResponse()
+        vr.say("Üzgünüm, şu anda teknik bir sorun yaşıyorum. Lütfen daha sonra tekrar arayın.", language="tr-TR")
+        return Response(content=str(vr), media_type="application/xml")
 
 
 @router.post("/handle-speech")
 async def handle_speech(request: Request):
-    await verify_twilio(request)
+    """
+    Kullanıcının konuşmasını alır ve stage2'ye yönlendirir
+    """
+    logger.info("📝 handle-speech çağrıldı")
+    
+    # Form verilerini al
+    form_data = await request.form()
+    
     caller_phone = request.query_params.get("caller_phone")
     clinic_id = request.query_params.get("clinic_id")
-    form = await request.form()
     if not caller_phone:
-        caller_phone = form.get("From")
+        caller_phone = form_data.get("From")
 
-    call_sid = form.get("CallSid", "unknown")
-    user_text: str | None = form.get("SpeechResult")
+    call_sid = form_data.get("CallSid", "unknown")
+    user_text: str | None = form_data.get("SpeechResult")
+
+    logger.info(f"🗣️ Kullanıcı: '{user_text}'")
 
     if user_text:
         cache_set_speech(call_sid, user_text)
 
     vr = VoiceResponse()
-    #vr.say("Bir saniye, kontrol ediyorum...", language="tr-TR")
     redirect_url = build_action_url("/handle-speech-stage2", caller_phone, clinic_id)
     joiner = "&" if "?" in redirect_url else "?"
     redirect_url = f"{redirect_url}{joiner}call_sid={quote_plus(call_sid)}"
@@ -90,19 +189,67 @@ async def handle_speech(request: Request):
 
 @router.post("/handle-speech-stage2")
 async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_async_session)):
-    await verify_twilio(request)
+    """
+    Agent'ı çalıştırır ve yanıt verir
+    """
+    logger.info("🤖 handle-speech-stage2 çağrıldı")
+    
+    # Form verilerini al
+    form_data = await request.form()
+    
     q = request.query_params
-    form = await request.form()
-    caller_phone = _normalize_caller_phone(q.get("caller_phone"), fallback=form.get("From"))
-    clinic = await get_clinic_ctx_from_request(request=request, db=db)
+    caller_phone = _normalize_caller_phone(q.get("caller_phone"), fallback=form_data.get("From"))
+    
+    # Clinic ID'yi query'den al
+    clinic_id_str = q.get("clinic_id")
+    if not clinic_id_str:
+        logger.error("❌ clinic_id query parametresi eksik!")
+        vr = VoiceResponse()
+        vr.say("Üzgünüm, klinik bilgisi bulunamadı.", language="tr-TR")
+        return Response(content=str(vr), media_type="application/xml")
+    
+    # Clinic bilgilerini DB'den yükle
+    try:
+        # Eğer clinic_id_str 'default' ise, direkt default clinic'i kullan
+        if clinic_id_str == 'default':
+            from schemas import default_clinic_ctx
+            clinic = default_clinic_ctx()
+            logger.info(f"✅ Default clinic kullanılıyor: {clinic.id}")
+        else:
+            # Numeric clinic_id için DB'den yükle
+            result = await db.execute(select(Clinic).filter(Clinic.id == int(clinic_id_str)))
+            clinic_model = result.scalar_one_or_none()
+            
+            if not clinic_model:
+                raise ValueError(f"Clinic ID {clinic_id_str} bulunamadı")
+            
+            clinic = ClinicCtx(
+                id=str(clinic_model.id),
+                name=clinic_model.name,
+                phone_number=clinic_model.twilio_phone_number,
+                working_hours_start=clinic_model.working_hours_start,
+                working_hours_end=clinic_model.working_hours_end,
+                appointment_duration_minutes=clinic_model.appointment_duration_minutes,
+                timezone=clinic_model.timezone,
+                calendar_id=clinic_model.google_calendar_id
+            )
+            logger.info(f"✅ Clinic yüklendi: {clinic.name}")
+    except Exception as e:
+        logger.error(f"❌ Clinic yüklenirken hata: {e}")
+        from schemas import default_clinic_ctx
+        clinic = default_clinic_ctx()
+    
     call_sid = q.get("call_sid")
     user_text = cache_get_speech(call_sid) if call_sid else None
-    logger.info("stage2 user_text: %r", user_text)
+    logger.info(f"📝 Kullanıcı metni: '{user_text}'")
 
+    # User context hazırla
     user_context_str = ""
     try:
-        user = await find_user_by_phone(db, caller_phone) if caller_phone else None
-        pets = await get_user_pets(db, user.id) if user else []
+        # Default clinic için clinic_id'yi None olarak geç
+        clinic_id_for_user = None if clinic.id == 'default' else int(clinic.id)
+        user = await find_user_by_phone(db, caller_phone, clinic_id=clinic_id_for_user) if caller_phone else None
+        pets = await get_user_pets(db, user.id, clinic_id_for_user) if user else []
 
         user_context_data = {
             "owner": {
@@ -114,21 +261,26 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
             "is_known_customer": user is not None
         }
         user_context_str = json.dumps(user_context_data, ensure_ascii=False)
-        logger.info(f"Agent'a gönderilen user_context: {user_context_str}")
+        logger.info(f"👤 User context: {user_context_str}")
     except Exception as e:
         logger.warning(f"user_context hazırlanırken hata: {e}")
 
-    # Agent'ı çağırmadan önce arayanın telefon numarasını bağlama "yazıyoruz".
-    user_context_token = user_call_context.set({"caller_phone": caller_phone,
-                                                "call_sid": call_sid
-                                                })
+    # Agent'ı çağırmadan önce arayanın telefon numarasını bağlama "yazıyoruz"
+    user_context_token = user_call_context.set({
+        "caller_phone": caller_phone,
+        "call_sid": call_sid
+    })
 
     vr = VoiceResponse()
     try:
+        if agent is None:
+            raise Exception("LangChainAgent yüklenemedi")
+        
+        logger.info("🤖 Agent çalıştırılıyor...")
         result = await agent.run(user_input=user_text or "", user_context=user_context_str, clinic=clinic)
         agent_reply = (result or {}).get("output") or "Devam etmek ister misiniz?"
         agent_status = result.get("status")
-        logger.info(f"<- Agent cevabı: '{agent_reply}' (Klinik: {clinic.id})")
+        logger.info(f"🤖 Agent yanıtı: '{agent_reply[:100]}...' (status: {agent_status})")
 
         if agent_status == "emergency":
             phone, sip = await load_emergency_target(db, clinic)
@@ -148,24 +300,17 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
                     "Acil durumunuzu anladım ancak sistemde kayıtlı acil hat yok. Lütfen kliniğin acil hattını doğrudan arayınız.",
                     language="tr-TR")
                 vr.hangup()
-            # Not: Acil durum bloğu kendi içinde Response döndürdüğü için burada ekstra bir şey yapmaya gerek yok.
 
-        else:  # Acil durum değilse, normal akışa devam et
+        else:  # Normal akış
             vr.append(build_gather_verb(say_text=agent_reply, caller_phone=caller_phone, clinic_id=clinic.id))
 
     except Exception as e:
         logger.error(f"❌ Agent stage2 hata: {e}", exc_info=True)
         agent_reply = "Şu an yanıt veremiyorum, birazdan tekrar deneyelim mi?"
-        vr.append(build_gather_verb(say_text=agent_reply, caller_phone=caller_phone, clinic_id=clinic.id))
+        vr.append(build_gather_verb(say_text=agent_reply, caller_phone=caller_phone, clinic_id=clinic_id_str))
 
     finally:
-        # Bağlamı temizleyerek bir sonraki aramayı etkilememesini sağlıyoruz.
+        # Bağlamı temizle
         user_call_context.reset(user_context_token)
 
-    # Not: Fonksiyonun sonundaki mükerrer vr.append bloğu kaldırıldı.
-
     return Response(content=str(vr), media_type="application/xml")
-
-
-# Not: app.py içindeki diğer yardımcı fonksiyonları (build_gather_verb vb.)
-# app_utils.py gibi yeni bir dosyaya taşıyıp buradan import etmen en iyisi olur.

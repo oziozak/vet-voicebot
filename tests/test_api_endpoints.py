@@ -30,8 +30,8 @@ def test_voice_webhook_returns_correct_twiml_for_new_caller(mocker):
     # ARRANGE (Hazırlık)
     # get_clinic_ctx_from_request'in ne döndüreceğini belirliyoruz
     from schemas import ClinicCtx
-    mock_clinic = ClinicCtx(id="default", calendar_id="test", timezone="UTC", working_hours_start=9,
-                            working_hours_end=18)
+    mock_clinic = ClinicCtx(id="default", name="Default Clinic", calendar_id="test", timezone="UTC", working_hours_start=9,
+                            working_hours_end=18, appointment_duration_minutes=30)
     mocker.patch('api.routers.voice.get_clinic_ctx_from_request', return_value=mock_clinic)
 
     # Twilio'nun göndereceği form verisini taklit ediyoruz
@@ -75,7 +75,7 @@ async def test_handle_speech_stage2_emergency_transfer(mocker, db_session):
     # 2. Bağımlılıkları mock'la
     # get_clinic_ctx_from_request'in bu kliniğin bilgilerini döndürmesini sağla
     from schemas import ClinicCtx
-    mock_clinic_ctx = ClinicCtx(id="1", calendar_id="test", timezone="UTC", working_hours_start=9, working_hours_end=18)
+    mock_clinic_ctx = ClinicCtx(id="1", name="Test Clinic", calendar_id="test", timezone="UTC", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30)
     mocker.patch('api.routers.voice.get_clinic_ctx_from_request', return_value=mock_clinic_ctx)
 
     # agent.run'ın acil durum tespit ettiğini simüle et
@@ -132,8 +132,8 @@ async def test_emergency_dials(mocker, db_session):
 
     # 3. Mock the dependency to ensure our test uses the clinic we just created
     from schemas import ClinicCtx
-    mock_clinic_ctx = ClinicCtx(id="99", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9,
-                                working_hours_end=18)
+    mock_clinic_ctx = ClinicCtx(id="99", name="Test Clinic", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9,
+                                working_hours_end=18, appointment_duration_minutes=30)
     mocker.patch('api.routers.voice.get_clinic_ctx_from_request', return_value=mock_clinic_ctx)
 
     # ACT

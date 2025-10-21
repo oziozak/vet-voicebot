@@ -25,8 +25,8 @@ def mock_google_client(mocker):
 
 @pytest.mark.asyncio
 async def test_slot_isolation_and_invalidation(monkeypatch):
-    a = ClinicCtx(id="alpha", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, slot_minutes=30)
-    b = ClinicCtx(id="bravo", calendar_id="bravo@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=10, working_hours_end=20, slot_minutes=20)
+    a = ClinicCtx(id="alpha", name="Alpha Clinic", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
+    b = ClinicCtx(id="bravo", name="Bravo Clinic", calendar_id="bravo@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=10, working_hours_end=20, appointment_duration_minutes=20, slot_minutes=20)
     day = "2025-08-24"
 
     # Google çağrılarını minimal stub’la güvenli hale getir (gerekirse monkeypatch)
@@ -58,7 +58,7 @@ async def test_insert_uses_clinic_calendar_id(monkeypatch):
         return {"htmlLink": "http://ok"}
 
     monkeypatch.setattr(cal, "create_calendar_event", fake_insert)
-    clinic = ClinicCtx(id="alpha", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, slot_minutes=30)
+    clinic = ClinicCtx(id="alpha", name="Alpha Clinic", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
     await cal.create_calendar_event(clinic, "t", "d",
         datetime.datetime(2025,8,24,9,0),
         datetime.datetime(2025,8,24,9,30),

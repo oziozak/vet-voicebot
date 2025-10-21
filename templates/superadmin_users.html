@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="tr" class="h-full bg-gray-100">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kullanıcı Yönetimi - Superadmin</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style> body { font-family: 'Inter', sans-serif; } </style>
+</head>
+<body class="h-full">
+<div class="min-h-full">
+    <nav class="bg-indigo-600">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="flex h-16 items-center justify-between">
+                <div class="flex items-center">
+                    <span class="text-white font-semibold">Kullanıcı Yönetimi</span>
+                </div>
+                <div class="hidden md:block">
+                    <div class="ml-4 flex items-center md:ml-6">
+                        <button onclick="window.close()" class="rounded-full bg-indigo-700 p-1 text-indigo-200 hover:text-white" title="Kapat">✕ Kapat</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <main>
+        <div class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8 space-y-8">
+            <!-- Superadmin Management -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Superadmin Yönetimi</h2>
+                <form id="create-superadmin-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
+                    <input class="border rounded p-2" name="email" placeholder="Email" type="email" required>
+                    <input class="border rounded p-2" name="password" type="password" placeholder="Şifre" required>
+                    <input class="border rounded p-2" name="full_name" placeholder="Ad Soyad">
+                    <input class="border rounded p-2" name="phone_number" placeholder="Telefon">
+                    <button class="bg-red-600 text-white rounded px-4 py-2" type="submit">Superadmin Ekle</button>
+                </form>
+                
+                <div class="overflow-x-auto">
+                    <table id="superadmins-table" class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">E-posta</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ad Soyad</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Telefon</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Durum</th>
+                                <th class="px-6 py-3"></th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Clinic User Management -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Klinik Kullanıcı Yönetimi</h2>
+                
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Şehir Seçin</label>
+                        <select id="city-select" class="border rounded p-2 w-full">
+                            <option value="">Şehir seçin...</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Klinik Seçin</label>
+                        <select id="clinic-select" class="border rounded p-2 w-full" disabled>
+                            <option value="">Önce şehir seçin</option>
+                        </select>
+                    </div>
+                    <div class="flex items-end">
+                        <button id="load-clinic-users" class="bg-blue-600 text-white rounded px-4 py-2 w-full" disabled>
+                            Kullanıcıları Yükle
+                        </button>
+                    </div>
+                </div>
+
+                <div id="clinic-users-section" class="hidden">
+                    <div class="overflow-x-auto">
+                        <table id="clinic-users-table" class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-gray-50">
+                                <tr>
+                                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">E-posta</th>
+                                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Rol</th>
+                                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ad Soyad</th>
+                                    <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Durum</th>
+                                    <th class="px-6 py-3"></th>
+                                </tr>
+                            </thead>
+                            <tbody class="bg-white divide-y divide-gray-200"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+        </div>
+    </main>
+</div>
+
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        loadSuperadmins();
+        loadCities();
+        document.getElementById('create-superadmin-form').addEventListener('submit', onCreateSuperadminSubmit);
+        document.getElementById('city-select').addEventListener('change', onCityChange);
+        document.getElementById('clinic-select').addEventListener('change', onClinicChange);
+        document.getElementById('load-clinic-users').addEventListener('click', loadClinicUsers);
+    });
+
+    async function loadSuperadmins() {
+        const res = await fetch('/superadmin/api/v1/superadmin/users', { credentials: 'include' });
+        const tbody = document.querySelector('#superadmins-table tbody');
+        tbody.innerHTML = '';
+        if (!res.ok) { tbody.innerHTML = '<tr><td class="px-6 py-4" colspan="5">Superadminler yüklenemedi</td></tr>'; return; }
+        const items = await res.json();
+        const superadmins = items.filter(u => u.role === 'superadmin');
+        
+        for (const u of superadmins) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td class="px-6 py-4">${u.email}</td>
+                <td class="px-6 py-4">${u.full_name || '-'}</td>
+                <td class="px-6 py-4">${u.phone_number || '-'}</td>
+                <td class="px-6 py-4">${u.is_active ? 'Aktif' : 'Pasif'}${u.is_verified ? '' : ' (Doğrulanmamış)'}</td>
+                <td class="px-6 py-4 text-right">
+                    <button class="text-red-600" onclick="resetUserPassword('${u.id}')">Şifre Sıfırla</button>
+                    <button class="text-red-800 ml-2" onclick="deleteSuperadmin('${u.id}')">Sil</button>
+                </td>`;
+            tbody.appendChild(tr);
+        }
+    }
+
+    async function loadCities() {
+        const res = await fetch('/superadmin/api/v1/superadmin/clinics', { credentials: 'include' });
+        if (!res.ok) return;
+        const clinics = await res.json();
+        
+        // Extract unique cities from clinic names (assuming city is first part)
+        const cities = [...new Set(clinics.map(c => c.name.split(' ')[0]))].sort();
+        
+        const citySelect = document.getElementById('city-select');
+        citySelect.innerHTML = '<option value="">Şehir seçin...</option>';
+        cities.forEach(city => {
+            const option = document.createElement('option');
+            option.value = city;
+            option.textContent = city;
+            citySelect.appendChild(option);
+        });
+    }
+
+    function onCityChange() {
+        const citySelect = document.getElementById('city-select');
+        const clinicSelect = document.getElementById('clinic-select');
+        const loadBtn = document.getElementById('load-clinic-users');
+        
+        clinicSelect.innerHTML = '<option value="">Önce şehir seçin</option>';
+        clinicSelect.disabled = true;
+        loadBtn.disabled = true;
+        
+        if (citySelect.value) {
+            // Load clinics for selected city
+            fetch('/superadmin/api/v1/superadmin/clinics', { credentials: 'include' })
+                .then(res => res.json())
+                .then(clinics => {
+                    const cityClinics = clinics.filter(c => c.name.startsWith(citySelect.value));
+                    clinicSelect.innerHTML = '<option value="">Klinik seçin...</option>';
+                    cityClinics.forEach(clinic => {
+                        const option = document.createElement('option');
+                        option.value = clinic.id;
+                        option.textContent = clinic.name;
+                        clinicSelect.appendChild(option);
+                    });
+                    clinicSelect.disabled = false;
+                });
+        }
+    }
+
+    function onClinicChange() {
+        const clinicSelect = document.getElementById('clinic-select');
+        const loadBtn = document.getElementById('load-clinic-users');
+        loadBtn.disabled = !clinicSelect.value;
+    }
+
+    async function loadClinicUsers() {
+        const clinicId = document.getElementById('clinic-select').value;
+        if (!clinicId) return;
+        
+        const res = await fetch('/superadmin/api/v1/superadmin/users', { credentials: 'include' });
+        const tbody = document.querySelector('#clinic-users-table tbody');
+        const section = document.getElementById('clinic-users-section');
+        
+        tbody.innerHTML = '';
+        if (!res.ok) { 
+            tbody.innerHTML = '<tr><td class="px-6 py-4" colspan="5">Kullanıcılar yüklenemedi</td></tr>'; 
+            section.classList.remove('hidden');
+            return; 
+        }
+        
+        const items = await res.json();
+        const clinicUsers = items.filter(u => u.clinic_id == clinicId);
+        
+        for (const u of clinicUsers) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td class="px-6 py-4">${u.email}</td>
+                <td class="px-6 py-4">${u.role}</td>
+                <td class="px-6 py-4">${u.full_name || '-'}</td>
+                <td class="px-6 py-4">${u.is_active ? 'Aktif' : 'Pasif'}${u.is_verified ? '' : ' (Doğrulanmamış)'}</td>
+                <td class="px-6 py-4 text-right">
+                    <button class="text-red-600" onclick="resetUserPassword('${u.id}')">Şifre Sıfırla</button>
+                </td>`;
+            tbody.appendChild(tr);
+        }
+        
+        section.classList.remove('hidden');
+    }
+
+    async function resetUserPassword(userId) {
+        const newPass = prompt('Yeni şifreyi girin:');
+        if (!newPass) return;
+        const res = await fetch(`/superadmin/api/v1/superadmin/users/${userId}/reset-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ new_password: newPass })
+        });
+        if (res.ok) alert('Şifre güncellendi');
+        else alert('İşlem başarısız');
+    }
+
+    async function onCreateSuperadminSubmit(e) {
+        e.preventDefault();
+        const form = e.target;
+        const data = Object.fromEntries(new FormData(form).entries());
+        const res = await fetch('/superadmin/api/v1/superadmin/superadmins', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify(data)
+        });
+        if (res.ok) {
+            form.reset();
+            loadSuperadmins();
+            alert('Superadmin başarıyla oluşturuldu');
+        } else {
+            const error = await res.json();
+            alert('Hata: ' + (error.detail || 'Superadmin oluşturulamadı'));
+        }
+    }
+
+    async function deleteSuperadmin(userId) {
+        if (!confirm('Bu superadmin\'i kalıcı olarak silmek istediğinizden emin misiniz?')) return;
+        const res = await fetch(`/superadmin/api/v1/superadmin/superadmins/${userId}`, {
+            method: 'DELETE',
+            credentials: 'include'
+        });
+        if (res.ok) {
+            loadSuperadmins();
+            alert('Superadmin silindi');
+        } else {
+            alert('Silme işlemi başarısız');
+        }
+    }
+</script>
+</body>
+</html>

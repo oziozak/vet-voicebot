@@ -93,11 +93,15 @@ def _iter_all_clinic_ctxs() -> Iterable[ClinicCtx]:
     for slug, cfg in cfgs.items():
         yield ClinicCtx(
             id=slug,
+            name=cfg.get("name", slug),
             calendar_id=cfg.get("calendar_id"),
             timezone=cfg.get("timezone", getattr(settings, "CALENDAR_TIMEZONE", "Europe/Istanbul")),
             working_hours_start=int(cfg.get("working_hours_start", settings.WORKING_HOURS_START)),
             working_hours_end=int(cfg.get("working_hours_end", settings.WORKING_HOURS_END)),
+            appointment_duration_minutes=int(cfg.get("appointment_duration_minutes", settings.DEFAULT_APPOINTMENT_DURATION_MINUTES)),
             slot_minutes=int(cfg.get("slot_minutes", getattr(settings, "DEFAULT_SLOT_MINUTES", 30))),
+            phone_number=cfg.get("phone_number"),
+            email=cfg.get("email"),
         )
 
 

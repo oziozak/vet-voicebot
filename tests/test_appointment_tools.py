@@ -21,10 +21,12 @@ def clinic_context_fixture() -> ClinicCtx:
     """Testler için standart bir klinik bağlamı objesi oluşturur."""
     return ClinicCtx(
         id="test_clinic",
+        name="Test Clinic",
         calendar_id="test@example.com",
         timezone="Europe/Istanbul",
         working_hours_start=9,
         working_hours_end=18,
+        appointment_duration_minutes=30,
         slot_minutes=30
     )
 

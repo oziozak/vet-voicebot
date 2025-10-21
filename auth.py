@@ -5,6 +5,7 @@ from typing import Optional, AsyncGenerator, Dict, Any
 
 import logging
 import logger_config
+load_dotenv()  # 👈 EKSİK OLAN BU SATIR EKLENDİ
 from schemas import UserCreate
 from fastapi.responses import Response, RedirectResponse
 from fastapi import Depends, Request, status
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
 
 def get_jwt_strategy() -> JWTStrategy:
-    return JWTStrategy(secret=settings.SECRET, lifetime_seconds=3600)
+    return JWTStrategy(secret=settings.SECRET_KEY, lifetime_seconds=3600)
 
 
 class CustomAuthBackend(AuthenticationBackend):
@@ -35,11 +36,25 @@ class CustomAuthBackend(AuthenticationBackend):
         # Bu, fastapi-users'ın oturum çerezini oluşturan standart login metodudur.
         # Bize çerezi içeren bir Response nesnesi döndürür.
         response = await super().login(strategy, user)
-
-        # Biz bu standart yanıtı alıp, üzerine yönlendirme bilgisi ekliyoruz.
-        # Bu sayede hem çerez ayarlanır hem de kullanıcı yönlendirilir.
+        
+        logger.info(f"🔐 CustomAuthBackend.login called for user: {user.email}, role: {user.role}")
+        
+        if user.role == "superadmin":
+            # EĞER superadmin ise, /superadmin paneline yönlendir
+            logger.info(f"🚀 Redirecting superadmin {user.email} to /superadmin")
+            response.headers["Location"] = "/superadmin"
+        # 🔧 Kullanıcının kliniğine göre yönlendir
+        elif user.clinic and user.clinic.slug:
+            # Kullanıcının kliniği varsa, o kliniğin dashboard'una yönlendir
+            logger.info(f"🏥 Redirecting user {user.email} to clinic dashboard: /clinic/{user.clinic.slug}/dashboard")
+            response.headers["Location"] = f"/clinic/{user.clinic.slug}/dashboard"
+        else:
+            # Kliniği yoksa (superadmin veya yeni kullanıcı), ana sayfaya yönlendir
+            logger.info(f"🏠 Redirecting user {user.email} to home page")
+            response.headers["Location"] = "/"
+        # Varsayılan 204 yerine 302 döndür ki tarayıcı yönlendirebilsin
         response.status_code = status.HTTP_302_FOUND
-        response.headers["Location"] = "/dashboard"
+        logger.info(f"📍 Final redirect location: {response.headers.get('Location')}")
         return response
 
     async def logout(self, strategy, user: User, request: Request) -> Response:
@@ -49,8 +64,8 @@ class CustomAuthBackend(AuthenticationBackend):
 
 
 class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
-    reset_password_token_secret = settings.SECRET
-    verification_token_secret = settings.SECRET
+    reset_password_token_secret = settings.SECRET_KEY
+    verification_token_secret = settings.SECRET_KEY
 
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered.")
@@ -64,7 +79,10 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
     async def get_by_email(self, email: str) -> Optional[User]:
         statement = (
             select(self.user_db.user_table)
-            .options(selectinload(self.user_db.user_table.oauth_accounts))
+            .options(
+                selectinload(self.user_db.user_table.oauth_accounts),
+                selectinload(self.user_db.user_table.clinic)  # 👈 Clinic'i de eager load et
+            )
             .where(self.user_db.user_table.email == email.lower())
         )
         results = await self.user_db.session.execute(statement)

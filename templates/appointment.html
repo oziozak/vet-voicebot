@@ -22,7 +22,7 @@
             <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                 <div class="flex h-16 items-center justify-between">
                     <div class="flex items-center">
-                        <a href="/dashboard">
+                        <a href="/clinic/{{ clinic_slug }}/dashboard">
                             <div class="flex-shrink-0">
                                 <svg class="h-8 w-8 text-indigo-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
@@ -31,10 +31,10 @@
                         </a>
                         <div class="hidden md:block ml-6">
                             <div class="flex space-x-4">
-                                <a href="/dashboard"
+                                <a href="/clinic/{{ clinic_slug }}/dashboard"
                                     class="text-gray-300 hover:bg-gray-700 hover:text-white rounded-md px-3 py-2 text-sm font-medium">Yönetim
                                     Paneli</a>
-                                <a href="/add-appointment"
+                                <a href="/clinic/{{ clinic_slug }}/add-appointment"
                                     class="bg-gray-900 text-white rounded-md px-3 py-2 text-sm font-medium"
                                     aria-current="page">Randevu
                                     Ekleme</a>
@@ -78,6 +78,12 @@
                         <div class="col-span-1">
                             <label for="owner_email" class="block text-sm font-medium text-gray-700">Sahip E-posta Adresi</label>
                             <input id="owner_email" name="owner_email" type="email" required placeholder="Örn: ozan@example.com"
+                                class="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+                        </div>
+
+                        <div class="col-span-1">
+                            <label for="phone_number" class="block text-sm font-medium text-gray-700">Sahip Telefon Numarası (Opsiyonel)</label>
+                            <input id="phone_number" name="phone_number" type="tel" placeholder="Örn: +905551234567"
                                 class="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
                         </div>
 
@@ -127,6 +133,7 @@
 
     <script>
         // Form gönderme işlemini yönet
+        const clinicSlug = "{{ clinic_slug }}";
         document.getElementById("appointment-form").addEventListener("submit", function (e) {
             e.preventDefault(); // Formun normal şekilde gönderilmesini engelle
 
@@ -138,7 +145,7 @@
             messageDiv.textContent = "Randevu oluşturuluyor...";
             messageDiv.className = "text-sm text-blue-600";
 
-            fetch("/api/v1/appointments", {
+            fetch(`/api/v1/${clinicSlug}/appointments`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "include",

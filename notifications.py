@@ -55,11 +55,11 @@ async def send_sms(to_number: str, body: str, *, fire_and_forget: bool = False) 
         logger.info("📤 SMS gönderildi: to=%s sid=%s", to_number, sid)
         return res
 
-async def sms_to_owner(owner_email: Optional[str], body: str) -> None:
-    """Owner e-mail → DB’den telefon bul ve SMS yolla."""
+async def sms_to_owner(owner_email: Optional[str], body: str, clinic_id: int) -> None:
+    """Owner e-mail → DB'den telefon bul ve SMS yolla."""
     if not settings.SEND_TRANSACTIONAL_SMS or not owner_email:
         return
     async with SessionLocal() as db:
-        user = await find_user_by_email_for_sms(db, owner_email)
+        user = await find_user_by_email_for_sms(db, owner_email, clinic_id)
         if user and getattr(user, "phone_number", None):
             await send_sms(to_number=user.phone_number, body=body, fire_and_forget=True)

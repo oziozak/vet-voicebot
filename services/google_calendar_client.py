@@ -151,7 +151,7 @@ async def delete_calendar_event(clinic: ClinicCtx, event_id: str) -> bool:
             start_human = format_datetime_for_speech(start_iso) if start_iso else "ilgili tarih"
             summary = (old_event or {}).get("summary", "Randevu")
             sms_body = f"Bilgi: '{summary}' {start_human} tarihli randevunuz iptal edilmiştir."
-            await sms_to_owner(owner_email, sms_body)
+            await sms_to_owner(owner_email, sms_body, int(clinic.id))
         except Exception:
             logger.warning("⚠️ SMS bilgilendirmesi gönderilemedi (delete).", exc_info=True)
         return True

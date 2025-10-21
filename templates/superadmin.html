@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="tr" class="h-full bg-gray-100">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Superadmin Ana Paneli</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style> body { font-family: 'Inter', sans-serif; } </style>
+</head>
+<body class="h-full">
+<div class="min-h-full">
+    <nav class="bg-gray-800">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="flex h-16 items-center justify-between">
+                <div class="flex items-center">
+                    <span class="text-white font-semibold">Superadmin Ana Panel</span>
+                </div>
+                <div class="hidden md:block">
+                    <div class="ml-4 flex items-center md:ml-6">
+                        <span id="welcome-user" class="text-white mr-4"></span>
+                        <a href="/auth/jwt/logout" class="rounded-full bg-gray-800 p-1 text-gray-400 hover:text-white" title="Çıkış Yap">Çıkış</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <main>
+        <div class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8 space-y-8">
+            <!-- Hoşgeldin Mesajı -->
+            <section class="bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow rounded p-6">
+                <h1 class="text-3xl font-bold mb-2">Hoşgeldiniz!</h1>
+                <p class="text-indigo-100">Superadmin paneline hoşgeldiniz. Tüm sistem yönetimi işlemlerinizi buradan gerçekleştirebilirsiniz.</p>
+            </section>
+
+            <!-- Dashboard Stats -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Genel İstatistikler</h2>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                    <div class="p-4 bg-indigo-50 rounded">
+                        <div class="text-sm text-gray-500">Aktif Klinik Sayısı</div>
+                        <div id="stats-clinics" class="text-2xl font-bold">-</div>
+                    </div>
+                    <div class="p-4 bg-green-50 rounded">
+                        <div class="text-sm text-gray-500">Toplam Kullanıcı (admin/personel)</div>
+                        <div id="stats-users" class="text-2xl font-bold">-</div>
+                    </div>
+                    <div class="p-4 bg-blue-50 rounded">
+                        <div class="text-sm text-gray-500">Bu Ay Randevu Sayısı</div>
+                        <div id="stats-appointments" class="text-2xl font-bold">-</div>
+                    </div>
+                    <div class="p-4 bg-yellow-50 rounded">
+                        <div class="text-sm text-gray-500">Bu Ay Telefon Aramaları</div>
+                        <div id="stats-calls" class="text-2xl font-bold">-</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Panel Yönetimi -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Yönetim Panelleri</h2>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    <div class="p-6 border rounded-lg hover:shadow-md transition-shadow">
+                        <div class="flex items-center mb-4">
+                            <div class="p-3 bg-indigo-100 rounded-lg">
+                                <svg class="w-6 h-6 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z"></path>
+                                </svg>
+                            </div>
+                            <h3 class="ml-3 text-lg font-medium">Kullanıcı Yönetimi</h3>
+                        </div>
+                        <p class="text-gray-600 mb-4">Klinik kullanıcılarını ve superadmin hesaplarını yönetin.</p>
+                        <button onclick="openUserManagement()" class="w-full bg-indigo-600 text-white rounded px-4 py-2 hover:bg-indigo-700 transition-colors">
+                            Paneli Aç
+                        </button>
+                    </div>
+
+                    <div class="p-6 border rounded-lg hover:shadow-md transition-shadow">
+                        <div class="flex items-center mb-4">
+                            <div class="p-3 bg-green-100 rounded-lg">
+                                <svg class="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path>
+                                </svg>
+                            </div>
+                            <h3 class="ml-3 text-lg font-medium">Klinik Yönetimi</h3>
+                        </div>
+                        <p class="text-gray-600 mb-4">Klinikleri oluşturun, düzenleyin ve durumlarını yönetin.</p>
+                        <button onclick="openClinicManagement()" class="w-full bg-green-600 text-white rounded px-4 py-2 hover:bg-green-700 transition-colors">
+                            Paneli Aç
+                        </button>
+                    </div>
+
+                    <div class="p-6 border rounded-lg hover:shadow-md transition-shadow">
+                        <div class="flex items-center mb-4">
+                            <div class="p-3 bg-blue-100 rounded-lg">
+                                <svg class="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path>
+                                </svg>
+                            </div>
+                            <h3 class="ml-3 text-lg font-medium">Loglar & Analitikler</h3>
+                        </div>
+                        <p class="text-gray-600 mb-4">Sistem logları, randevu istatistikleri ve maliyet analizleri.</p>
+                        <button onclick="openLogsAnalytics()" class="w-full bg-blue-600 text-white rounded px-4 py-2 hover:bg-blue-700 transition-colors">
+                            Paneli Aç
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+        </div>
+    </main>
+</div>
+
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        loadStats();
+        loadCurrentUser();
+    });
+
+    async function loadStats() {
+        const res = await fetch('/superadmin/api/v1/superadmin/dashboard-stats', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        document.getElementById('stats-clinics').textContent = data.total_active_clinics;
+        document.getElementById('stats-users').textContent = data.total_users;
+        document.getElementById('stats-appointments').textContent = data.total_appointments || '0';
+        document.getElementById('stats-calls').textContent = data.total_calls || '0';
+    }
+
+    async function loadCurrentUser() {
+        try {
+            const res = await fetch('/api/v1/users/me', { credentials: 'include' });
+            if (res.ok) {
+                const user = await res.json();
+                document.getElementById('welcome-user').textContent = `Hoşgeldin, ${user.full_name || user.email}`;
+            }
+        } catch (error) {
+            console.error('Kullanıcı bilgisi yüklenemedi:', error);
+        }
+    }
+
+    function openUserManagement() {
+        const userWindow = window.open('/superadmin/users', 'userManagement', 'width=1200,height=800,scrollbars=yes,resizable=yes');
+        if (!userWindow) {
+            alert('Pop-up engelleyici aktif. Lütfen pop-up\'lara izin verin.');
+        }
+    }
+
+    function openClinicManagement() {
+        const clinicWindow = window.open('/superadmin/clinics', 'clinicManagement', 'width=1200,height=800,scrollbars=yes,resizable=yes');
+        if (!clinicWindow) {
+            alert('Pop-up engelleyici aktif. Lütfen pop-up\'lara izin verin.');
+        }
+    }
+
+    function openLogsAnalytics() {
+        const logsWindow = window.open('/superadmin/logs', 'logsAnalytics', 'width=1200,height=800,scrollbars=yes,resizable=yes');
+        if (!logsWindow) {
+            alert('Pop-up engelleyici aktif. Lütfen pop-up\'lara izin verin.');
+        }
+    }
+</script>
+</body>
+</html>
+
+

@@ -23,7 +23,7 @@
             <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                 <div class="flex h-16 items-center justify-between">
                     <div class="flex items-center">
-                        <a href="/dashboard">
+                        <a href="/clinic/{{ clinic_slug }}/dashboard">
                             <div class="flex-shrink-0">
                                 <svg class="h-8 w-8 text-indigo-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
@@ -32,8 +32,8 @@
                         </a>
                         <div class="hidden md:block">
                             <div class="ml-10 flex items-baseline space-x-4">
-                                <a href="/dashboard" class="text-gray-300 hover:bg-gray-700 hover:text-white rounded-md px-3 py-2 text-sm font-medium">Yönetim Paneli</a>
-                                <a href="/services" class="bg-gray-900 text-white rounded-md px-3 py-2 text-sm font-medium" aria-current="page">Hizmetler</a>
+                                <a href="/clinic/{{ clinic_slug }}/dashboard" class="text-gray-300 hover:bg-gray-700 hover:text-white rounded-md px-3 py-2 text-sm font-medium">Yönetim Paneli</a>
+                                <a href="/clinic/{{ clinic_slug }}/services" class="bg-gray-900 text-white rounded-md px-3 py-2 text-sm font-medium" aria-current="page">Hizmetler</a>
                             </div>
                         </div>
                     </div>
@@ -113,6 +113,7 @@
         const serviceForm = document.getElementById('service-form');
         const serviceIdInput = document.getElementById('service-id');
         const formErrorDiv = document.getElementById('form-error');
+        const clinicSlug = "{{ clinic_slug }}";
 
         document.addEventListener('DOMContentLoaded', fetchServices);
 
@@ -122,7 +123,7 @@
             serviceListDiv.innerHTML = '<p class="text-center p-8">Hizmetler yükleniyor...</p>';
             try {
                 // --- ANA DEĞİŞİKLİK BURADA: YANLIŞ ADRES DÜZELTİLDİ ---
-                const response = await fetch('/api/v1/services', { credentials: 'include' });
+                const response = await fetch(`/api/v1/${clinicSlug}/services`, { credentials: 'include' });
                 // --- DEĞİŞİKLİK BİTTİ ---
 
                 if (!response.ok) throw new Error('Hizmetler yüklenirken bir hata oluştu.');
@@ -210,12 +211,15 @@
             if (!data.price_for_dogs) data.price_for_dogs = null;
 
             const method = mode === 'create' ? 'POST' : 'PUT';
-            const url = mode === 'create' ? '/api/v1/services' : `/api/v1/services/${serviceId}`;
+            const url = mode === 'create'
+                                ? `/api/v1/${clinicSlug}/services`
+                                : `/api/v1/${clinicSlug}/services/${serviceId}`;
 
             try {
                 const response = await fetch(url, {
                     method: method,
                     headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
                     body: JSON.stringify(data)
                 });
                 if (!response.ok) {
@@ -235,7 +239,7 @@
             if (!confirm('Bu hizmeti kalıcı olarak silmek istediğinizden emin misiniz?')) return;
 
             try {
-                const response = await fetch(`/api/v1/services/${serviceId}`, { method: 'DELETE' });
+                const response = await fetch(`/api/v1/${clinicSlug}/services/${serviceId}`, { method: 'DELETE', credentials: 'include' });
                 if (!response.ok) {
                     const errorData = await response.json();
                     throw new Error(errorData.detail || 'Hizmet silinirken bir hata oluştu.');

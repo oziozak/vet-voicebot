@@ -1,13 +1,12 @@
 import time
 import json
+import logging
 from urllib.parse import quote_plus
 from settings import settings
-from fastapi import Request, HTTPException
 from twilio.twiml.voice_response import Gather
-from twilio.request_validator import RequestValidator
 
-validator = RequestValidator(settings.TWILIO_AUTH_TOKEN)
 SPEECH_CACHE_TTL_SEC = 180
+logger = logging.getLogger(__name__)
 
 
 def build_action_url(path: str, caller_phone: str | None, clinic_id: str|None) -> str:
@@ -62,19 +61,6 @@ def _normalize_caller_phone(s: str | None, fallback: str | None = None) -> str |
     if s and s[0].isdigit():  # örn. ' 9055...' gibi durumlar
         s = "+" + s
     return s or None
-
-async def verify_twilio(request: Request) -> None:
-    if not settings.TWILIO_VERIFY_SIGNATURE:
-        return
-    signature = request.headers.get("X-Twilio-Signature")
-    # Tam URL (Twilio hangi URL’e POST ettiyse o)
-    path_and_query = request.url.path + (f"?{request.url.query}" if request.url.query else "")
-    url = settings.PUBLIC_BASE_URL.rstrip("/") + path_and_query
-
-    form = dict((await request.form()).items())
-    if not validator.validate(url, form, signature):
-        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
-
 
 def cache_set_value(call_sid: str, key: str, value: any):
     """Belirli bir arama için Redis cache'ine anahtar-değer çifti ekler."""

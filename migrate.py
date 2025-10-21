@@ -1,18 +1,26 @@
-# migrate.py (NİHAİ VE EN SAĞLAM HALİ)
+# migrate.py (Fiyat ekleme özelliği eklendi)
 
 import pandas as pd
 import logging
 import asyncio
-from sqlalchemy import insert, text, select
+from sqlalchemy import insert, text, select, delete # delete eklendi
 from sqlalchemy.ext.asyncio import AsyncSession
+import re # Eklendi
 
-from database import SessionLocal, Service, User, Pet
+from database import SessionLocal, Service, User, Pet, ClinicServicePrice, Clinic # ClinicServicePrice ve Clinic eklendi
 
 logger = logging.getLogger(__name__)
 
+# --- Fiyatları temizlemek için yardımcı fonksiyon ---
+def clean_price(price_str):
+    if pd.isna(price_str) or not isinstance(price_str, str) or 'no such service' in price_str.lower():
+        return None
+    # "1.200TL" -> "1200"
+    cleaned = re.sub(r'[^\d]', '', price_str)
+    return cleaned if cleaned else None
 
 async def set_admin_user(db: AsyncSession, email: str):
-    """Belirtilen e-postaya sahip kullanıcının rolünü 'admin' yapar."""
+    # ... (Bu fonksiyon aynı kalıyor) ...
     print(f"\nKullanıcı rolü güncelleniyor: {email}")
     result = await db.execute(select(User).filter(User.email == email))
     user_to_admin = result.unique().scalar_one_or_none()
@@ -31,64 +39,125 @@ async def set_admin_user(db: AsyncSession, email: str):
 async def run_migration():
     print("SQLAlchemy asenkron veritabanı kurulumu başlatılıyor...")
 
-    # --- HİZMETLERİ CSV'DEN YÜKLEME ---
+    # --- HİZMETLERİ VE FİYATLARI CSV'DEN YÜKLEME ---
     async with SessionLocal() as db:
         try:
-            print("\nCSV dosyasından hizmet verileri okunuyor...")
-            CSV_PATH = "muayene.csv"
+            print("\nCSV dosyasından hizmet ve fiyat verileri okunuyor...")
+            CSV_PATH = "muayene.csv" # Dosya adının bu olduğundan emin ol
             df = pd.read_csv(CSV_PATH)
+            print(f"-> {len(df)} satır CSV'den okundu.")
+            print(f"-> CSV Sütunları: {df.columns.tolist()}")
 
-            if df.empty:
-                print("⚠️ CSV dosyası boş, hizmetler tablosu atlanıyor.")
-            else:
-                # --- NİHAİ DÜZELTME BAŞLANGICI ---
-                # DataFrame'deki mevcut sütun adlarını bir liste olarak al
-                cols = df.columns.tolist()
-                print(f"--> Orijinal CSV sütunları: {cols}")
+            # Sütun isimlerini veritabanı modeline uygun hale getir
+            rename_map = {
+                'Service': 'service_name',
+                'Price For Cats': 'price_for_cats',
+                'Price for dogs': 'price_for_dogs', # 'd' küçük olabilir CSV'de
+                'Price for Birds': 'price_for_birds',
+                'Price for Reptilians': 'price_for_reptilians',
+                'Price for Rodents': 'price_for_rodents',
+                'Price for Exotic Animals': 'price_for_exotic_animals',
+                # Diğer sütunları da buraya ekleyebilirsin
+            }
+            # CSV'deki gerçek sütun adlarıyla eşleşenleri al
+            actual_rename_map = {k: v for k, v in rename_map.items() if k in df.columns}
+            df.rename(columns=actual_rename_map, inplace=True)
+            print(f"--> Sütunlar yeniden adlandırıldı: {df.columns.tolist()}")
 
-                # Önce BÜTÜN sütun adlarını temizleyelim (boşluk, küçük harf vb.)
-                df.columns = [c.strip().lower().replace(' ', '_') for c in df.columns]
+            # --- 1. Adım: Temel Hizmetleri Ekle ---
+            services_to_insert = df[['service_name']].drop_duplicates().to_dict(orient='records')
 
-                # Şimdi temizlenmiş sütun listesini alalım
-                cleaned_cols = df.columns.tolist()
+            print("--> Mevcut hizmetler tablosu temizleniyor...")
+            await db.execute(delete(Service)) # Önce temizle
 
-                # Temizlenmiş ilk sütunun adını 'service_name' olarak yeniden adlandıralım
-                rename_map = {
-                    cleaned_cols[0]: 'service_name'
-                }
-                df.rename(columns=rename_map, inplace=True)
+            if services_to_insert:
+                await db.execute(insert(Service), services_to_insert)
+                print(f"--> {len(services_to_insert)} adet hizmet 'services' tablosuna eklendi.")
 
-                print(f"--> Veritabanına yazılacak sütunlar: {df.columns.tolist()}")
-                # --- NİHAİ DÜZELTME BİTİŞİ ---
+            await db.commit()
+            print("✅ Temel hizmet verileri başarıyla aktarıldı.")
 
-                services_to_insert = df.to_dict(orient='records')
+            # --- 2. Adım: Klinik Bazlı Fiyatları Ekle ---
+            print("\nKlinik bazlı fiyatlar ekleniyor...")
 
-                print("--> Mevcut hizmetler tablosu temizleniyor...")
-                await db.execute(text("DELETE FROM services"))
+            # Eklenen hizmetlerin ID'lerini al
+            services_result = await db.execute(select(Service.id, Service.service_name))
+            service_map = {name: id for id, name in services_result.fetchall()}
 
-                if services_to_insert:
-                    # Sadece veritabanı modelinde olan sütunları ekle
-                    valid_records = [
-                        {k: v for k, v in record.items() if hasattr(Service, k)}
-                        for record in services_to_insert
-                    ]
-                    await db.execute(insert(Service), valid_records)
-                    print(f"--> {len(valid_records)} adet hizmet veritabanına eklendi.")
+            # İstanbul ve Ankara kliniklerinin ID'lerini al (Varsayılan olarak ID 1 ve 2 olduğunu varsayıyoruz)
+            # Daha sağlam: clinic tablosundan slug ile çekmek
+            clinics_result = await db.execute(select(Clinic.id, Clinic.slug).where(Clinic.slug.in_(['istanbul-vet', 'ankara-vet'])))
+            clinic_map = {slug: id for id, slug in clinics_result.fetchall()}
+            istanbul_id = clinic_map.get('istanbul-vet')
+            ankara_id = clinic_map.get('ankara-vet')
 
+            if not istanbul_id or not ankara_id:
+                print("⚠️ HATA: 'istanbul-vet' veya 'ankara-vet' klinikleri bulunamadı. Fiyatlar eklenemiyor.")
+                return # Veya hata fırlat
+
+            # Mevcut fiyatları temizle
+            print("--> Mevcut klinik fiyatları temizleniyor...")
+            await db.execute(delete(ClinicServicePrice).where(ClinicServicePrice.clinic_id.in_([istanbul_id, ankara_id])))
+
+            prices_to_add = []
+            print("--> CSV'deki fiyatlar işleniyor...")
+            for index, row in df.iterrows():
+                service_name = row.get('service_name')
+                service_id = service_map.get(service_name)
+
+                if not service_id:
+                    # print(f"   -> Uyarı: '{service_name}' hizmeti bulunamadı, fiyat eklenemiyor.")
+                    continue
+
+                # İstanbul fiyatları
+                price_cat_ist = clean_price(row.get('price_for_cats'))
+                price_dog_ist = clean_price(row.get('price_for_dogs'))
+                if price_cat_ist or price_dog_ist: # En az bir fiyat varsa ekle
+                     prices_to_add.append({
+                         "clinic_id": istanbul_id,
+                         "service_id": service_id,
+                         "price_for_cats": price_cat_ist,
+                         "price_for_dogs": price_dog_ist,
+                         # Diğer hayvan türlerini de ekleyebilirsin
+                     })
+
+                # Ankara fiyatları (CSV'de Ankara için ayrı sütun yoksa İstanbul ile aynı alıyoruz)
+                # Eğer CSV'de Ankara için ayrı sütunlar varsa, onları buraya ekle
+                price_cat_ank = clean_price(row.get('price_for_cats')) # Varsayım: Ankara fiyatları aynı
+                price_dog_ank = clean_price(row.get('price_for_dogs')) # Varsayım: Ankara fiyatları aynı
+                if price_cat_ank or price_dog_ank:
+                    prices_to_add.append({
+                        "clinic_id": ankara_id,
+                        "service_id": service_id,
+                        "price_for_cats": price_cat_ank,
+                        "price_for_dogs": price_dog_ank,
+                         # Diğer hayvan türlerini de ekleyebilirsin
+                    })
+
+            if prices_to_add:
+                await db.execute(insert(ClinicServicePrice), prices_to_add)
                 await db.commit()
-                print("✅ Hizmet verileri CSV'den başarıyla aktarıldı.")
+                print(f"✅ {len(prices_to_add)} adet klinik fiyatı 'clinic_service_prices' tablosuna eklendi.")
+            else:
+                print("⚠️ Eklenecek fiyat bulunamadı.")
 
         except FileNotFoundError:
-            print(f"❌ HATA: 'muayene.csv' dosyası projenizin ana dizininde bulunamadı.")
+            print(f"❌ HATA: '{CSV_PATH}' dosyası projenizin ana dizininde bulunamadı.")
         except Exception as e:
-            print(f"❌ CSV verileri aktarılırken hata oluştu: {e}")
+            print(f"❌ Veriler aktarılırken hata oluştu: {e}")
             await db.rollback()
 
     # --- ADMİN KULLANICISINI AYARLAMA ---
     async with SessionLocal() as db:
-        await set_admin_user(db, "ozanozak@hotmail.com")  # Kendi e-postanızı buraya yazın
+        await set_admin_user(db, "ozanozak23@gmail.com") # Superadmin için e-postanı buraya yaz
+        await set_admin_user(db, "admin@istanbulvet.com") # Varsa test admin e-postası
+        await set_admin_user(db, "admin@ankaravet.com")   # Varsa test admin e-postası
 
+
+async def main():
+    await run_migration()
 
 if __name__ == "__main__":
-    asyncio.run(run_migration())
-    print("\nKurulum tamamlandı.")
+    print("Veritabanı seeding script'i başlatılıyor...")
+    asyncio.run(main())
+    print("\nScript tamamlandı.")

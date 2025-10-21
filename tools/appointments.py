@@ -6,22 +6,13 @@ from services import google_calendar_client as calendar_client
 import datetime
 from langchain.tools import tool
 from typing import Optional
-from utils import format_datetime_for_speech, is_valid_email
-from .tool_schemas import (AppointmentCreateInput,
-                           ModifyAppointmentInput,
-                           FindCancellationInput,
-                           CancellationInput,
-                           ListAppointmentsInput,
-                           )
-from time import perf_counter
-from observability import (
-    increment_metric,
-    observe_duration,
-    log_tool_start,
-    log_tool_end,
-)
+from utils import format_datetime_for_speech
+from .tool_schemas import (ModifyAppointmentInput,)
 from context import clinic_context, user_call_context
 from app_utils import cache_get_value, cache_set_value
+from sqlalchemy import delete
+from database import remove_idempotent_key
+from slot_cache import add_slot
 logger = logging.getLogger(__name__)
 
 
@@ -47,21 +38,24 @@ async def create_appointment(
         f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}, Telefon: {owner_phone}")
 
     async with database.SessionLocal() as db:
+        # Default clinic için clinic_id'yi None olarak geç
+        clinic_id_for_user = None if clinic.id == 'default' else int(clinic.id)
+        
         user_obj = None
         # 1. Öncelik: Telefon numarasıyla kullanıcıyı bul
         if owner_phone:
-            user_obj = await database.find_user_by_phone(db, phone_number=owner_phone)
+            user_obj = await database.find_user_by_phone(db, phone_number=owner_phone, clinic_id=clinic_id_for_user)
             if user_obj:
                 logger.info(f"Mevcut kullanıcı telefon numarasından bulundu: {user_obj.id}")
 
         # 2. Öncelik: E-posta ile kullanıcıyı bul veya oluştur
         if not user_obj and owner_email:
-            user_obj = await database.find_or_create_user(db=db, email=owner_email, name=owner_name, phone=owner_phone)
+            user_obj = await database.find_or_create_user(db=db, email=owner_email, name=owner_name, phone=owner_phone,clinic_id=clinic_id_for_user)
             logger.info(f"Kullanıcı e-posta ile bulundu veya YENİ OLUŞTURULDU: {user_obj.id}")
 
         # 3. Son Çare: Sadece isimle ara (eğer hala kullanıcı bulunamadıysa)
         if not user_obj and owner_name:
-            candidates = await database.find_user_by_name(db, owner_name)
+            candidates = await database.find_user_by_name(db, owner_name, clinic_id=clinic_id_for_user)
             if len(candidates) == 1:
                 user_obj = candidates[0]
                 logger.info(f"Kullanıcı sadece isminden bulundu: {user_obj.id}")
@@ -72,7 +66,7 @@ async def create_appointment(
             logger.warning("Kullanıcı kimliği tespit edilemedi. Agent'a yeniden sorması için yönlendiriliyor.")
             return "Randevuyu kaydedebilmem için sizi sistemde bulamadım. Lütfen adınızı ve e-posta adresinizi paylaşır mısınız?"
 
-        pet = await database.find_or_create_pet(db, user_id=user_obj.id, pet_name=pet_name, species="")
+        pet = await database.find_or_create_pet(db, user_id=user_obj.id, clinic_id=clinic_id_for_user, pet_name=pet_name, species="")
         final_owner_name = user_obj.full_name or owner_name
         final_owner_email = user_obj.email or owner_email
 
@@ -91,6 +85,8 @@ async def create_appointment(
 
         if status == "success":
             return f"Randevu başarıyla oluşturuldu. Onay {final_owner_email or 'bilgileri'} adresine gönderildi."
+        if status == "duplicate":
+            return f"Bu randevu zaten mevcut. {final_owner_email or 'E-posta adresinize'} daha önce onay bilgisi gönderilmişti."
         if status == "suggestion":
             alt_start = result.get("suggested_slot", {}).get("start")
             human = format_datetime_for_speech(alt_start)
@@ -165,6 +161,43 @@ async def confirm_cancellation(reason: str) -> str:
 
     # Google Calendar'dan silme işlemi
     if await calendar_client.delete_calendar_event(clinic=clinic, event_id=event_id):
+        # Kendi veritabanımızdan da sil
+        try:
+            async with database.SessionLocal() as db:
+                # Önce randevuyu bul
+                from sqlalchemy.future import select
+                appointment_stmt = select(database.Appointment).where(
+                    database.Appointment.google_calendar_event_id == event_id,
+                    database.Appointment.clinic_id == int(clinic.id)
+                )
+                appointment_result = await db.execute(appointment_stmt)
+                appointment = appointment_result.unique().scalar_one_or_none()
+                
+                if appointment:
+                    # Randevuyu sil
+                    stmt = (
+                        delete(database.Appointment)
+                        .where(
+                            database.Appointment.google_calendar_event_id == event_id,
+                            database.Appointment.clinic_id == int(clinic.id)
+                        )
+                    )
+                    await db.execute(stmt)
+                    await db.commit()
+                    logger.info(f"Randevu (Event ID: {event_id}) yerel veritabanından da silindi.")
+                    
+                    # İdempotency key'ini de sil
+                    idempotency_key = f"{clinic.id}:{appointment.user_id}:{appointment.pet_id}:{appointment.service_name}:{appointment.start_time.isoformat()}"
+                    await remove_idempotent_key(db, idempotency_key)
+                    logger.info(f"İdempotency key silindi: {idempotency_key}")
+                    
+                    # Slot cache'e slot ekle (randevu silindi, slot müsait oldu)
+                    slot_time = appointment.start_time.strftime("%H:%M")
+                    day_iso = appointment.start_time.strftime("%Y-%m-%d")
+                    add_slot(str(clinic.id), day_iso, slot_time)
+        except Exception as e:
+            logger.error(f"Randevu Google'dan silindi ANCAK yerel DB'den silinemedi: {e}")
+        
         # Başarılı olunca cache'i de temizleyebiliriz
         if call_sid:
             cache_set_value(call_sid, "cancellation_event_id", None)
@@ -186,7 +219,7 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
 
     async with database.SessionLocal() as db:
         if not owner_email and owner_phone:
-            user = await database.find_user_by_phone(db, owner_phone)
+            user = await database.find_user_by_phone(db, owner_phone, clinic_id=int(clinic.id))
             if user and user.email:
                 owner_email = user.email
 

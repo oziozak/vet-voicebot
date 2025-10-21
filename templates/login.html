@@ -26,12 +26,12 @@
     <div class="container">
         <div class="form-section">
             <h2>Giriş Yap</h2>
-            <form action="/auth/jwt/login" method="post">
+            <form id="login-form">
                 <input type="email" name="username" placeholder="E-posta Adresi" required>
                 <input type="password" name="password" placeholder="Şifre" required>
                 <button type="submit">Giriş Yap</button>
             </form>
-            <div class="divider">veya</div>
+            <div id="login-message" class="message"></div>
             <a href="/auth/google/login" class="google-btn">Google ile Giriş Yap</a>
         </div>
 
@@ -47,37 +47,67 @@
     </div>
 
     <script>
-        document.getElementById('register-form').addEventListener('submit', async function(event) {
-            event.preventDefault(); // Formun normal gönderimini engelle
+        // Normal email/password login formu için JavaScript
+document.getElementById('login-form').addEventListener('submit', async function(event) {
+    event.preventDefault(); // Formun normal submit edilmesini engelle
 
-            const form = event.target;
-            const formData = new FormData(form);
-            const data = Object.fromEntries(formData.entries());
-            const messageDiv = document.getElementById('register-message');
+    const form = event.target;
+    const formData = new FormData(form);
+    const messageDiv = document.getElementById('login-message');
 
-            try {
-                const response = await fetch('/auth/register', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify(data),
-                });
+    messageDiv.textContent = 'Giriş yapılıyor...';
+    messageDiv.className = 'message';
 
-                if (response.ok) {
-                    messageDiv.textContent = 'Hesap başarıyla oluşturuldu! Şimdi giriş yapabilirsiniz.';
+    try {
+        // 1. Login isteği gönder
+        const response = await fetch('/auth/jwt/login', {
+            method: 'POST',
+            body: formData,
+            credentials: 'include'
+        });
+
+        if (response.ok || response.status === 204) {
+            // Login başarılı!
+            // 2. Kullanıcı bilgisini al
+            const userResponse = await fetch('/users/me', {
+                credentials: 'include'
+            });
+
+            if (userResponse.ok) {
+                const user = await userResponse.json();
+                console.log('User info:', user); // Debug için
+                console.log('Clinic ID:', user.clinic_id);
+
+                // 3. Clinic ID'ye göre yönlendir
+                if (user.clinic_id === 1) {
+                    window.location.href = '/clinic/istanbul-vet/dashboard';
+                } else if (user.clinic_id === 2) {
+
+                    window.location.href = '/clinic/ankara-petclinic/dashboard';
+                } else if (user.clinic_id) {
+                    alert('Bilinmeyen clinic_id: ' + user.clinic_id);
+                    messageDiv.textContent = 'Giriş başarılı! Yönlendiriliyorsunuz...';
                     messageDiv.className = 'message success';
-                    form.reset();
+                    setTimeout(() => window.location.href = '/', 1000);
                 } else {
-                    const errorData = await response.json();
-                    messageDiv.textContent = `Hata: ${errorData.detail || 'Bir sorun oluştu.'}`;
-                    messageDiv.className = 'message error';
+                    alert('Clinic ID yok!');
+                    window.location.href = '/';
                 }
-            } catch (error) {
-                messageDiv.textContent = 'Bir ağ hatası oluştu. Lütfen tekrar deneyin.';
+            } else {
+                messageDiv.textContent = 'Kullanıcı bilgisi alınamadı.';
                 messageDiv.className = 'message error';
             }
-        });
+        } else {
+            const errorData = await response.json();
+            messageDiv.textContent = `Hata: ${errorData.detail || 'Giriş başarısız. Email ve şifrenizi kontrol edin.'}`;
+            messageDiv.className = 'message error';
+        }
+    } catch (error) {
+        console.error('Login error:', error);
+        messageDiv.textContent = 'Bir hata oluştu. Lütfen tekrar deneyin.';
+        messageDiv.className = 'message error';
+    }
+});
     </script>
 </body>
 </html>

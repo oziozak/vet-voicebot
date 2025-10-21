@@ -64,6 +64,22 @@ def drop_slot(clinic_id: str, day_iso: str, hhmm: str) -> None:
         item.ts = time.time()
         logger.info(f"Cache drop: clinic={clinic_id} day={day_iso} slot={hhmm}")
 
+def add_slot(clinic_id: str, day_iso: str, hhmm: str) -> None:
+    """
+    Cache'teki slot listesine yeni bir slot ekler (randevu silme vb. sonrası).
+    """
+    if not settings.SLOT_CACHE_ENABLED:
+        return
+    key = (clinic_id, day_iso)
+    item = SLOT_CACHE.get(key)
+    if not item:
+        return
+    if hhmm not in item.slots:
+        item.slots.append(hhmm)
+        item.slots.sort()  # Saatleri sıralı tut
+        item.ts = time.time()
+        logger.info(f"Cache add: clinic={clinic_id} day={day_iso} slot={hhmm}")
+
 
 # ---- Yardımcılar (opsiyonel/test) ----
 def clear_clinic_day(clinic_id: str, day_iso: str) -> None:

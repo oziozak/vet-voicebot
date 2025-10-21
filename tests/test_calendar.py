@@ -75,7 +75,7 @@ def patch_to_thread(monkeypatch):
 @pytest.fixture
 def clinic_context() -> ClinicCtx:
     """Testler için standart bir klinik bağlamı objesi oluşturur."""
-    return ClinicCtx(id="test", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9, working_hours_end=18)
+    return ClinicCtx(id="test", name="Test Clinic", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30)
 
 
 # --------- TESTS ---------

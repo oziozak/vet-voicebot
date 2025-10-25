@@ -19,7 +19,7 @@
                 <div class="hidden md:block">
                     <div class="ml-4 flex items-center md:ml-6">
                         <span id="welcome-user" class="text-white mr-4"></span>
-                        <a href="/auth/jwt/logout" class="rounded-full bg-gray-800 p-1 text-gray-400 hover:text-white" title="Çıkış Yap">Çıkış</a>
+                        <button onclick="handleLogout()" class="rounded-full bg-gray-800 p-1 text-gray-400 hover:text-white" title="Çıkış Yap">Çıkış</button>
                     </div>
                 </div>
             </div>
@@ -117,6 +117,21 @@
         loadStats();
         loadCurrentUser();
     });
+
+    // Logout işlemini gerçekleştirir
+    async function handleLogout() {
+        try {
+            const response = await fetch('/auth/jwt/logout', {
+                method: 'POST',
+                credentials: 'include'
+            });
+            // Başarılı olsun ya da olmasın giriş sayfasına yönlendir
+            window.location.href = '/';
+        } catch (error) {
+            // Hata olsa bile giriş sayfasına yönlendir
+            window.location.href = '/';
+        }
+    }
 
     async function loadStats() {
         const res = await fetch('/superadmin/api/v1/superadmin/dashboard-stats', { credentials: 'include' });

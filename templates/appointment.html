@@ -43,7 +43,7 @@
                     </div>
                     <div class="hidden md:flex items-center space-x-4">
                         <span class="text-gray-400 text-sm">Hoş geldin, {{ user.email }}</span>
-                        <a href="/auth/jwt/logout"
+                        <button onclick="handleLogout()"
                             class="rounded-full bg-gray-700 p-2 text-gray-300 hover:text-white hover:bg-gray-600 focus:outline-none"
                             title="Çıkış Yap">
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
@@ -51,7 +51,7 @@
                                 <path stroke-linecap="round" stroke-linejoin="round"
                                     d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9" />
                             </svg>
-                        </a>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -134,6 +134,22 @@
     <script>
         // Form gönderme işlemini yönet
         const clinicSlug = "{{ clinic_slug }}";
+        
+        // Logout işlemini gerçekleştirir
+        async function handleLogout() {
+            try {
+                const response = await fetch('/auth/jwt/logout', {
+                    method: 'POST',
+                    credentials: 'include'
+                });
+                // Başarılı olsun ya da olmasın giriş sayfasına yönlendir
+                window.location.href = '/';
+            } catch (error) {
+                // Hata olsa bile giriş sayfasına yönlendir
+                window.location.href = '/';
+            }
+        }
+
         document.getElementById("appointment-form").addEventListener("submit", function (e) {
             e.preventDefault(); // Formun normal şekilde gönderilmesini engelle
 

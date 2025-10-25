@@ -85,7 +85,14 @@ class LangChainAgent:
     async def run(self, user_input: str, clinic: ClinicCtx, user_context: str = "") -> dict:
         """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
         token = clinic_context.set(clinic)
-        today_str = datetime.date.today().isoformat()
+        # Timezone-aware bugünkü tarihi al (Europe/Istanbul)
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(clinic.timezone)
+        except:
+            import pytz
+            tz = pytz.timezone(clinic.timezone)
+        today_str = datetime.datetime.now(tz=tz).date().isoformat()
 
         try:
             response = await self.agent_executor.ainvoke({

@@ -44,6 +44,7 @@ class ClinicCtx:
     """
     id: str
     name: str
+    slug: str  # URL-friendly klinik tanımlayıcı
     calendar_id: str | None
     timezone: str
     working_hours_start: int
@@ -64,6 +65,7 @@ def default_clinic_ctx() -> ClinicCtx:
     return ClinicCtx(
         id="default",
         name="Varsayılan Klinik",
+        slug="default",
         calendar_id=cal_id,
         timezone=tz,
         working_hours_start=settings.WORKING_HOURS_START,

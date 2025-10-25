@@ -209,7 +209,7 @@ async def update_calendar_event(clinic: ClinicCtx, event_id: str, new_start_time
             old_start_human = format_datetime_for_speech(old_start_iso) if old_start_iso else "eski tarih"
             new_start_human = format_datetime_for_speech(new_start_time.isoformat())
             sms_body = f"Bilgi: Randevunuz {old_start_human} tarihinden {new_start_human} tarihine güncellenmiştir."
-            await sms_to_owner(owner_email, sms_body)
+            await sms_to_owner(owner_email, sms_body, int(clinic.id))
         except Exception:
             logger.warning("⚠️ SMS bilgilendirmesi gönderilemedi (update).", exc_info=True)
         return updated_event

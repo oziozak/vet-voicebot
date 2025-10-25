@@ -50,6 +50,22 @@ NIGHT_TOKENS = ["gece"]
 def _now_base(base_dt: Optional[datetime] = None) -> datetime:
     if base_dt is not None:
         return base_dt
+    
+    # Önce clinic context'ten timezone bilgisini almayı dene
+    try:
+        from context import clinic_context
+        clinic = clinic_context.get()
+        if clinic and hasattr(clinic, 'timezone'):
+            try:
+                tz = ZoneInfo(clinic.timezone) if ZoneInfo else None
+                if tz:
+                    return datetime.now(tz=tz)
+            except:
+                pass
+    except:
+        pass
+    
+    # Fallback: Istanbul TZ veya local time
     now = datetime.now(tz=ISTANBUL_TZ) if ISTANBUL_TZ else datetime.now()
     return now
 

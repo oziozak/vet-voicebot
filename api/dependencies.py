@@ -81,6 +81,7 @@ async def get_clinic_ctx_from_request(
         return ClinicCtx(
             id=str(clinic_model.id),
             name=clinic_model.name,
+            slug=clinic_model.slug,
             calendar_id=clinic_model.google_calendar_id,
             timezone=clinic_model.timezone,
             working_hours_start=clinic_model.working_hours_start.hour,

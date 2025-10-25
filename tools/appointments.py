@@ -4,6 +4,7 @@ import logging
 from services import appointment_service as svc
 from services import google_calendar_client as calendar_client
 import datetime
+import asyncio
 from langchain.tools import tool
 from typing import Optional
 from utils import format_datetime_for_speech
@@ -12,7 +13,7 @@ from context import clinic_context, user_call_context
 from app_utils import cache_get_value, cache_set_value
 from sqlalchemy import delete
 from database import remove_idempotent_key
-from slot_cache import add_slot
+from slot_cache import add_slot, drop_slot
 logger = logging.getLogger(__name__)
 
 
@@ -238,34 +239,141 @@ async def list_appointments(owner_email: str | None = None, owner_phone: str | N
 async def modify_appointment(owner_email: str, current_date: str, current_time: str, new_date: str, new_time: str) -> str:
     """
     Bir kullanıcının mevcut bir randevusunu farklı bir tarih ve saate taşımak için kullanılır.
+    Kullanıcı 'randevumu değiştirmek istiyorum', 'randevumu başka bir güne al' gibi ifadeler kullandığında bu aracı çağır.
     """
     clinic = clinic_context.get()
-    logger.info(f"Tool 'modify_appointment' çağrıldı: {owner_email} için {current_date} {current_time} -> {new_date} {new_time}")
+    logger.info(f"🔄 Tool 'modify_appointment' çağrıldı: {owner_email} için {current_date} {current_time} -> {new_date} {new_time}")
 
+    # 1. Validasyon
     try:
         ModifyAppointmentInput(owner_email=owner_email, current_date=current_date, current_time=current_time, new_date=new_date, new_time=new_time)
-    except ValidationError:
+    except ValidationError as e:
+        logger.error(f"Validasyon hatası: {e}")
         return "Tarih/saat veya e-posta formatı hatalı. Lütfen kontrol edelim."
 
-    events_to_modify = await svc.find_future_events(clinic=clinic, user_email=owner_email, target_date=current_date, target_time=current_time)
+    # 2. Orijinal randevuyu bul
+    events_to_modify = await svc.find_future_events(
+        clinic=clinic, 
+        user_email=owner_email, 
+        target_date=current_date, 
+        target_time=current_time
+    )
+    
     if not events_to_modify:
         return f"Belirttiğiniz eski tarih ve saatte ({current_date} {current_time}) size ait bir randevu bulunamadı."
+    
     if len(events_to_modify) > 1:
-        return "Belirttiğiniz kriterlere uyan birden fazla randevu bulundu. Lütfen daha spesifik bilgi verin."
+        # Birden fazla randevu bulundu, kullanıcıya seçenekleri göster
+        event_options = [
+            f"'{event['summary']}' ({format_datetime_for_speech(event['start'].get('dateTime'))})" 
+            for event in events_to_modify
+        ]
+        return (f"Bu kriterlere uyan birden fazla randevu buldum: {', '.join(event_options)}. "
+                f"Lütfen hangisini değiştirmek istediğinizi daha spesifik belirtin.")
 
+    # 3. Tek randevu bulundu, işleme devam et
     event_to_modify = events_to_modify[0]
     event_id = event_to_modify.get('id')
+    event_summary = event_to_modify.get('summary', 'Randevunuz')
     old_start_dt = datetime.datetime.fromisoformat(event_to_modify['start']['dateTime'])
     old_end_dt = datetime.datetime.fromisoformat(event_to_modify['end']['dateTime'])
     duration = old_end_dt - old_start_dt
+    
+    # Yeni zaman dilimini hesapla
+    import pytz
+    tz = pytz.timezone(clinic.timezone)
     new_start_dt = datetime.datetime.fromisoformat(f"{new_date}T{new_time}")
+    if new_start_dt.tzinfo is None:
+        new_start_dt = tz.localize(new_start_dt)
     new_end_dt = new_start_dt + duration
 
-    if not await svc.check_availability(clinic=clinic, start=new_start_dt, end=new_end_dt):
-        return f"Üzgünüm, istediğiniz yeni zaman ({new_date} {new_time}) dolu. Lütfen başka bir zaman deneyin."
+    # 4. Yeni zamanın müsaitliğini kontrol et
+    if not await svc.check_availability(clinic=clinic, start=new_start_dt, end=new_end_dt, verbose=True):
+        logger.info(f"❌ Yeni zaman dolu, alternatif slot aranıyor...")
+        
+        # Alternatif slot bul
+        alternative = await svc.find_next_available_slot(
+            clinic=clinic, 
+            start=new_start_dt, 
+            duration_minutes=int(duration.total_seconds() / 60)
+        )
+        
+        if alternative:
+            alt_start, alt_end = alternative
+            human_alt_time = format_datetime_for_speech(alt_start.isoformat())
+            return (f"Üzgünüm, istediğiniz yeni zaman ({new_date} {new_time}) dolu. "
+                   f"Ancak {human_alt_time} uygun. Bu saat uyar mı?")
+        else:
+            return f"Üzgünüm, istediğiniz yeni zaman ({new_date} {new_time}) dolu ve yakın zamanda uygun slot bulunamadı. Lütfen başka bir zaman deneyin."
 
+    # 5. Google Calendar'da randevuyu güncelle
+    logger.info(f"✅ Yeni zaman müsait, randevu güncelleniyor...")
     updated_event = await calendar_client.update_calendar_event(clinic, event_id, new_start_dt, new_end_dt)
-    if updated_event:
-        return f"Harika! Randevunuz başarıyla {new_date} tarihi, saat {new_time} olarak güncellendi."
-    else:
+    
+    if not updated_event:
+        logger.error(f"❌ Google Calendar güncelleme başarısız!")
         return "Randevu güncellenirken bir hata oluştu. Lütfen daha sonra tekrar deneyin."
+
+    # 6. Veritabanındaki randevuyu güncelle
+    try:
+        async with database.SessionLocal() as db:
+            from sqlalchemy.future import select
+            
+            # Randevuyu bul
+            appointment_stmt = select(database.Appointment).where(
+                database.Appointment.google_calendar_event_id == event_id,
+                database.Appointment.clinic_id == int(clinic.id)
+            )
+            appointment_result = await db.execute(appointment_stmt)
+            appointment = appointment_result.unique().scalar_one_or_none()
+            
+            if appointment:
+                # Eski slotu cache'e ekle (artık müsait)
+                old_slot_time = old_start_dt.strftime("%H:%M")
+                old_day_iso = old_start_dt.strftime("%Y-%m-%d")
+                add_slot(str(clinic.id), old_day_iso, old_slot_time)
+                
+                # Yeni slotu cache'den çıkar (artık dolu)
+                new_slot_time = new_start_dt.strftime("%H:%M")
+                new_day_iso = new_start_dt.strftime("%Y-%m-%d")
+                drop_slot(str(clinic.id), new_day_iso, new_slot_time)
+                
+                # Randevuyu güncelle
+                appointment.start_time = new_start_dt
+                appointment.end_time = new_end_dt
+                await db.commit()
+                logger.info(f"✅ Randevu veritabanında güncellendi: {appointment.id}")
+            else:
+                logger.warning(f"⚠️ Google Calendar randevusu güncellendi ama yerel DB'de bulunamadı: {event_id}")
+    except Exception as db_error:
+        logger.error(f"❌ Veritabanı güncelleme hatası: {db_error}", exc_info=True)
+        # Google Calendar güncellemesi başarılı olduğu için devam et
+
+    # 7. Kullanıcıya bildirim gönder (SMS ve E-posta)
+    try:
+        human_new_time = format_datetime_for_speech(new_start_dt.isoformat())
+        
+        # SMS gönder
+        from notifications import sms_to_owner
+        sms_body = (f"Randevunuz güncellendi! '{event_summary}' randevunuz "
+                   f"{human_new_time} olarak değiştirildi. VetiAsistan")
+        await sms_to_owner(owner_email, sms_body, int(clinic.id))
+        
+        # E-posta gönder (arkaplanda)
+        from email_utils import send_appointment_email
+        asyncio.create_task(
+            send_appointment_email(
+                clinic=clinic,
+                recipient_email=owner_email,
+                summary=f"Güncellendi: {event_summary}",
+                start_time_str=human_new_time,
+                event_link=updated_event.get("htmlLink", "")
+            )
+        )
+        logger.info(f"📧 SMS ve e-posta bildirimleri gönderildi")
+    except Exception as notif_error:
+        logger.error(f"⚠️ Bildirim gönderme hatası: {notif_error}")
+        # Bildirim hatası ana işlemi etkilemesin
+
+    # 8. Başarı mesajı döndür
+    return f"Harika! '{event_summary}' randevunuz başarıyla {human_new_time} olarak güncellendi. Onay SMS'i ve e-postası gönderildi."

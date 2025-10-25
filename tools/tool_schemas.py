@@ -77,22 +77,27 @@ class AppointmentCreateInput(BaseModel):
         return None if v is None else str(v).strip()
 
 class ModifyAppointmentInput(BaseModel):
-    owner_email: str
-    current_date: str
-    current_time: str
-    new_date: str
-    new_time: str
+    owner_email: str | None = None
+    current_date: str | None = None
+    current_time: str | None = None
+    new_date: str | None = None
+    new_time: str | None = None
+    specific_event_id: str | None = None
 
     @fv("owner_email", mode="before")
-    def _email_ok(cls, v: str) -> str:
-        v = (v or "").strip().lower()
+    def _email_ok(cls, v: str | None) -> str | None:
+        if v is None or not str(v).strip():
+            return None
+        v = str(v).strip().lower()
         if not _EMAIL_RE.match(v):
             raise ValueError("geçersiz e-posta")
         return v
 
     @fv("current_date", "new_date", mode="before")
-    def _date_iso(cls, v: str) -> str:
-        v = (v or "").strip()
+    def _date_iso(cls, v: str | None) -> str | None:
+        if v is None or not str(v).strip():
+            return None
+        v = str(v).strip()
         # doğal dil → ISO
         coerced = coerce_date_tr(v)
         if coerced:
@@ -102,13 +107,21 @@ class ModifyAppointmentInput(BaseModel):
         return v
 
     @fv("current_time", "new_time", mode="before")
-    def _time_iso(cls, v: str) -> str:
-        v = (v or "").strip()
+    def _time_iso(cls, v: str | None) -> str | None:
+        if v is None or not str(v).strip():
+            return None
+        v = str(v).strip()
         coerced = coerce_time_tr(v)
         if coerced:
             return coerced
         dt.time.fromisoformat(v)
         return v
+    
+    @fv("specific_event_id", mode="before")
+    def _strip_event_id(cls, v: str | None) -> str | None:
+        if v is None or not str(v).strip():
+            return None
+        return str(v).strip()
 
 class FindCancellationInput(BaseModel):
     owner_email: str

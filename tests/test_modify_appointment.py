@@ -17,10 +17,10 @@ def mock_clinic():
         slug="test-clinic",
         calendar_id="test@calendar.google.com",
         timezone="Europe/Istanbul",
-        twilio_phone="",
         working_hours_start=9,
         working_hours_end=18,
-        slot_minutes=30
+        slot_minutes=30,
+        appointment_duration_minutes=30
     )
 
 

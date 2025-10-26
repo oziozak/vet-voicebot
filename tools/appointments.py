@@ -445,21 +445,24 @@ async def _update_single_appointment(
             sms_body = (f"Randevunuz güncellendi! '{event_summary}' randevunuz "
                        f"{human_new_time} olarak değiştirildi. VetiAsistan")
             await sms_to_owner(owner_email, sms_body, int(clinic.id))
+            logger.info(f"📱 SMS bildirimi gönderildi")
             
-            # E-posta gönder (arkaplanda)
+            # E-posta gönder (direkt await ile)
             from email_utils import send_appointment_email
-            asyncio.create_task(
-                send_appointment_email(
+            try:
+                await send_appointment_email(
                     clinic=clinic,
                     recipient_email=owner_email,
                     summary=f"Güncellendi: {event_summary}",
                     start_time_str=human_new_time,
                     event_link=updated_event.get("htmlLink", "")
                 )
-            )
-            logger.info(f"📧 SMS ve e-posta bildirimleri gönderildi")
+                logger.info(f"📧 E-posta bildirimi gönderildi")
+            except Exception as email_error:
+                logger.error(f"❌ E-posta gönderme hatası: {email_error}", exc_info=True)
+                # E-posta hatası ana işlemi etkilemesin ama log'a yazalım
         except Exception as notif_error:
-            logger.error(f"⚠️ Bildirim gönderme hatası: {notif_error}")
+            logger.error(f"⚠️ Bildirim gönderme hatası: {notif_error}", exc_info=True)
             # Bildirim hatası ana işlemi etkilemesin
 
         # Başarı mesajı döndür

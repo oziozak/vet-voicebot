@@ -52,6 +52,8 @@ class Settings:
     # SENDGRID AYARLARI
     # ============================================================================
     SENDGRID_API_KEY: str = os.getenv("SENDGRID_API_KEY", "")
+    SENDGRID_FROM_EMAIL: str = os.getenv("SENDGRID_FROM_EMAIL", "noreply@example.com")
+    SENDGRID_FROM_NAME: str = os.getenv("SENDGRID_FROM_NAME", "VetiAsistan")
 
     # ============================================================================
     # OPENAI API AYARLARI

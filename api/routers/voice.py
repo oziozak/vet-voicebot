@@ -15,19 +15,23 @@ from database import (
     get_user_pets, 
     load_emergency_target,
     find_clinic_by_twilio_number,
-    Clinic
+    Clinic,
+    ConversationLog,
 )
 from app_utils import (
     build_action_url,
     build_gather_verb,
     cache_set_speech,
     cache_get_speech,
+    cache_get_value,
+    cache_set_value,
     _normalize_caller_phone
 )
 from context import user_call_context
 from settings import settings
 from schemas import ClinicCtx
 from sqlalchemy import select
+from langchain_core.messages import HumanMessage, AIMessage
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Twilio Voice"])
@@ -248,6 +252,7 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
 
     # User context hazırla
     user_context_str = ""
+    user = None
     try:
         # Default clinic için clinic_id'yi None olarak geç
         clinic_id_for_user = None if clinic.id == 'default' else int(clinic.id)
@@ -278,12 +283,68 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
     try:
         if agent is None:
             raise Exception("LangChainAgent yüklenemedi")
+
+        # Step A: Load per-session chat history from Redis and convert to LangChain messages
+        raw_history = cache_get_value(call_sid, "chat_history") if call_sid else None
+        history_items = raw_history if isinstance(raw_history, list) else []
+        chat_history = []
+        for item in history_items:
+            if not isinstance(item, dict):
+                continue
+            role = (item.get("role") or "").lower()
+            content = item.get("content") or ""
+            if not content:
+                continue
+            if role in ("human", "user"):
+                chat_history.append(HumanMessage(content=content))
+            elif role in ("ai", "assistant"):
+                chat_history.append(AIMessage(content=content))
+
+        # Step B: Load last 3 conversation summaries as long-term memory
+        long_term_memory = ""
+        if user is not None:
+            clinic_id_for_logs = 1 if clinic.id == "default" else int(clinic.id)
+            stmt = (
+                select(ConversationLog)
+                .where(
+                    ConversationLog.user_id == user.id,
+                    ConversationLog.clinic_id == clinic_id_for_logs,
+                )
+                .order_by(ConversationLog.created_at.desc())
+                .limit(3)
+            )
+            res = await db.execute(stmt)
+            logs = res.unique().scalars().all()
+            if logs:
+                parts = []
+                for log in logs:
+                    if log.summary:
+                        parts.append(f"- {log.summary}")
+                long_term_memory = "\n".join(parts)
         
         logger.info("🤖 Agent çalıştırılıyor...")
-        result = await agent.run(user_input=user_text or "", user_context=user_context_str, clinic=clinic)
+        result = await agent.run(
+            user_input=user_text or "",
+            clinic=clinic,
+            chat_history=chat_history,
+            long_term_memory=long_term_memory,
+            user_context=user_context_str,
+        )
         agent_reply = (result or {}).get("output") or "Devam etmek ister misiniz?"
         agent_status = result.get("status")
         logger.info(f"🤖 Agent yanıtı: '{agent_reply[:100]}...' (status: {agent_status})")
+
+        # Step D: Append and persist chat history back to Redis
+        if call_sid:
+            new_history = list(history_items)
+            if user_text:
+                new_history.append({"role": "human", "content": user_text})
+            if agent_reply:
+                new_history.append({"role": "ai", "content": agent_reply})
+            # Keep last 20 messages
+            if len(new_history) > 20:
+                new_history = new_history[-20:]
+            cache_set_value(call_sid, "chat_history", new_history)
 
         if agent_status == "emergency":
             phone, sip = await load_emergency_target(db, clinic)

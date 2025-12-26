@@ -11,16 +11,22 @@ from main import app
 client = TestClient(app)
 
 class FakeAgent:
-    async def run(self, user_input, user_context, clinic):
+    async def run(self, user_input, clinic, chat_history, long_term_memory, user_context=""):
         return {"output": "Sizi acil hatta aktarıyorum.", "status": "emergency"}
 
 
 @pytest.fixture(autouse=True)
 def override_dependencies(mocker):
-    """API testleri için bağımlılıkları (DB, Twilio doğrulaması vb.) mock'lar."""
-    mocker.patch('api.routers.voice.verify_twilio')
-    mocker.patch('api.routers.voice.find_user_by_phone', new_callable=AsyncMock, return_value=None)
-    mocker.patch('api.dependencies.get_clinic_ctx_from_request', new_callable=AsyncMock)
+    """API testleri için bağımlılıkları mock'lar (Redis/agent gibi dış bağımlılıklar)."""
+    # Voice endpoints should not require a running Redis during tests.
+    _redis = {}
+    mocker.patch("api.routers.voice.cache_get_value", side_effect=lambda call_sid, key: _redis.get((call_sid, key)))
+    mocker.patch(
+        "api.routers.voice.cache_set_value",
+        side_effect=lambda call_sid, key, value: _redis.__setitem__((call_sid, key), value),
+    )
+    # Avoid user personalization DB lookup in /voice tests unless explicitly set up
+    mocker.patch("api.routers.voice.find_user_by_phone", new_callable=AsyncMock, return_value=None)
 
 
 def test_voice_webhook_returns_correct_twiml_for_new_caller(mocker):
@@ -28,11 +34,8 @@ def test_voice_webhook_returns_correct_twiml_for_new_caller(mocker):
     /voice endpoint'inin yeni bir arayan için doğru TwiML yanıtı döndürdüğünü test eder.
     """
     # ARRANGE (Hazırlık)
-    # get_clinic_ctx_from_request'in ne döndüreceğini belirliyoruz
-    from schemas import ClinicCtx
-    mock_clinic = ClinicCtx(id="default", name="Default Clinic", calendar_id="test", timezone="UTC", working_hours_start=9,
-                            working_hours_end=18, appointment_duration_minutes=30)
-    mocker.patch('api.routers.voice.get_clinic_ctx_from_request', return_value=mock_clinic)
+    # Klinik DB'den bulunamazsa default clinic fallback kullanılır; bunu zorlayalım.
+    mocker.patch("api.routers.voice.find_clinic_by_twilio_number", new_callable=AsyncMock, return_value=None)
 
     # Twilio'nun göndereceği form verisini taklit ediyoruz
     twilio_form_data = {
@@ -72,21 +75,22 @@ async def test_handle_speech_stage2_emergency_transfer(mocker, db_session):
     db_session.add(clinic)
     await db_session.commit()
 
-    # 2. Bağımlılıkları mock'la
-    # get_clinic_ctx_from_request'in bu kliniğin bilgilerini döndürmesini sağla
-    from schemas import ClinicCtx
-    mock_clinic_ctx = ClinicCtx(id="1", name="Test Clinic", calendar_id="test", timezone="UTC", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30)
-    mocker.patch('api.routers.voice.get_clinic_ctx_from_request', return_value=mock_clinic_ctx)
-
     # agent.run'ın acil durum tespit ettiğini simüle et
     mocker.patch(
-        'api.routers.voice.agent.run',
-        return_value={"status": "emergency", "output": "Sizi acil durumlar için hekimimize aktarıyorum."}
+        "api.routers.voice.agent.run",
+        new_callable=AsyncMock,
+        return_value={"status": "emergency", "output": "Sizi acil durumlar için hekimimize aktarıyorum."},
     )
 
     # Diğer yardımcıları mock'la
-    mocker.patch('api.routers.voice.verify_twilio')
     mocker.patch('api.routers.voice.cache_get_speech', return_value="köpeğim kaza geçirdi acil yardım")
+    # Patch Redis helpers (new per-session chat history)
+    _redis = {}
+    mocker.patch("api.routers.voice.cache_get_value", side_effect=lambda call_sid, key: _redis.get((call_sid, key)))
+    mocker.patch(
+        "api.routers.voice.cache_set_value",
+        side_effect=lambda call_sid, key, value: _redis.__setitem__((call_sid, key), value),
+    )
     mocker.patch('api.routers.voice._normalize_caller_phone', return_value="+905551112233")
 
     # ACT (Eylem)

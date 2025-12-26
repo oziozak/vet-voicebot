@@ -5,8 +5,8 @@ import logger_config
 
 from langchain_openai import ChatOpenAI
 from langchain.agents import AgentExecutor, create_openai_tools_agent
-from langchain.memory import ConversationBufferMemory
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.messages import BaseMessage
 
 from functools import partial
 from schemas import ClinicCtx
@@ -47,7 +47,7 @@ class LangChainAgent:
 
         # Ajan'a talimat veren Prompt'u oluştur
         self.prompt = ChatPromptTemplate.from_messages([
-            ("system",SYSTEM_PROMPT),
+            ("system", SYSTEM_PROMPT + "\n\nGeçmiş Özet Hafıza (long-term memory):\n{long_term_memory}"),
 
             # MessagesPlaceholder, hafızanın bu noktaya ekleneceğini belirtir.
             MessagesPlaceholder(variable_name="chat_history"),
@@ -55,14 +55,6 @@ class LangChainAgent:
             # agent_scratchpad, Ajan'ın kendi düşünce zincirini ve araç sonuçlarını tuttuğu yerdir.
             MessagesPlaceholder(variable_name="agent_scratchpad"),
         ])
-
-        # Hafıza nesnesini oluştur
-        self.memory = ConversationBufferMemory(
-            memory_key="chat_history",   # prompt şablonunuzda da bu anahtarı kullanıyor
-            return_messages=True,        # önceki Message objelerini de tutarız
-            output_key="output",
-            input_key="input"
-        )
 
         # LLM'i tanımla
         self.llm = ChatOpenAI(model=settings.OPENAI_MODEL,
@@ -77,25 +69,27 @@ class LangChainAgent:
         self.agent_executor = AgentExecutor(
             agent=self.agent,
             tools=self.tools,
-            memory=self.memory,
             return_intermediate_steps=True,
             verbose=True,
             max_iterations=7  # Bir kullanıcı mesajını işlerken maksimum 7 tool çağrısı yapabilir
         )
 
-    async def run(self, user_input: str, clinic: ClinicCtx, user_context: str = "") -> dict:
+    async def run(
+        self,
+        user_input: str,
+        clinic: ClinicCtx,
+        chat_history: list[BaseMessage] | None,
+        long_term_memory: str,
+        user_context: str = "",
+    ) -> dict:
         """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
         token = clinic_context.set(clinic)
-        
-        # Memory'de en fazla 20 mesaj tut (son mesajları koru, eskilerini sil)
-        MAX_MEMORY_MESSAGES = 20
-        if hasattr(self.memory, 'chat_memory') and hasattr(self.memory.chat_memory, 'messages'):
-            messages = self.memory.chat_memory.messages
-            if len(messages) > MAX_MEMORY_MESSAGES:
-                # İlk N mesajı sil, sadece son MAX_MEMORY_MESSAGES mesajı tut
-                messages_to_remove = len(messages) - MAX_MEMORY_MESSAGES
-                self.memory.chat_memory.messages = messages[messages_to_remove:]
-                logger.debug(f"Memory temizlendi: {messages_to_remove} eski mesaj silindi, {len(self.memory.chat_memory.messages)} mesaj kaldı")
+
+        # Caller supplies history (multi-user safe). Keep last N messages to bound tokens.
+        MAX_HISTORY_MESSAGES = 20
+        history = list(chat_history or [])
+        if len(history) > MAX_HISTORY_MESSAGES:
+            history = history[-MAX_HISTORY_MESSAGES:]
         
         # Timezone-aware bugünkü tarihi al (Europe/Istanbul)
         try:
@@ -109,6 +103,8 @@ class LangChainAgent:
         try:
             response = await self.agent_executor.ainvoke({
                 "input": user_input,
+                "chat_history": history,
+                "long_term_memory": long_term_memory or "",
                 "today_date": today_str,
                 "user_context": user_context,
                 "clinic_name": clinic.id,
@@ -152,7 +148,12 @@ async def main():
             print("Görüşmek üzere!")
             break
 
-        response_data = await agent.run(user_input, clinic=test_clinic_context)
+        response_data = await agent.run(
+            user_input,
+            clinic=test_clinic_context,
+            chat_history=[],
+            long_term_memory="",
+        )
         print(f"Agent: {response_data['output']}")
         print("-" * 30)
 

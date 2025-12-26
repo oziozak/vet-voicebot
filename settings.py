@@ -59,9 +59,9 @@ class Settings:
     # OPENAI API AYARLARI
     # ============================================================================
     OPENAI_API_KEY: str = "your-openai-api-key"
-    OPENAI_MODEL: str = "gpt-4-turbo"
+    OPENAI_MODEL: str = "gpt-4o"
     OPENAI_TEMPERATURE: float = 0.0
-    OPENAI_TIMEOUT: float = 12.0
+    OPENAI_TIMEOUT: float = 10.0
     OPENAI_MAX_RETRIES: int = 2
 
     # ============================================================================

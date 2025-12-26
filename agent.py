@@ -79,12 +79,24 @@ class LangChainAgent:
             tools=self.tools,
             memory=self.memory,
             return_intermediate_steps=True,
-            verbose=True
+            verbose=True,
+            max_iterations=7  # Bir kullanıcı mesajını işlerken maksimum 7 tool çağrısı yapabilir
         )
 
     async def run(self, user_input: str, clinic: ClinicCtx, user_context: str = "") -> dict:
         """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
         token = clinic_context.set(clinic)
+        
+        # Memory'de en fazla 20 mesaj tut (son mesajları koru, eskilerini sil)
+        MAX_MEMORY_MESSAGES = 20
+        if hasattr(self.memory, 'chat_memory') and hasattr(self.memory.chat_memory, 'messages'):
+            messages = self.memory.chat_memory.messages
+            if len(messages) > MAX_MEMORY_MESSAGES:
+                # İlk N mesajı sil, sadece son MAX_MEMORY_MESSAGES mesajı tut
+                messages_to_remove = len(messages) - MAX_MEMORY_MESSAGES
+                self.memory.chat_memory.messages = messages[messages_to_remove:]
+                logger.debug(f"Memory temizlendi: {messages_to_remove} eski mesaj silindi, {len(self.memory.chat_memory.messages)} mesaj kaldı")
+        
         # Timezone-aware bugünkü tarihi al (Europe/Istanbul)
         try:
             from zoneinfo import ZoneInfo

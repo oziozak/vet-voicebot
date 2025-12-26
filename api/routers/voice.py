@@ -85,6 +85,7 @@ async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_s
         # Kliniği bul
         clinic = None
         try:
+            logger.debug(f"🔍 DB ARAMASI İÇİN KULLANILAN NUMARA: '{called_number}' (Tırnak içine dikkat!)")
             logger.info(f"🔍 Klinik aranıyor: {called_number}")
             clinic_model = await find_clinic_by_twilio_number(db, called_number)
             

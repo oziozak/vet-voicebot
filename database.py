@@ -118,6 +118,13 @@ class User(SQLAlchemyBaseUserTableUUID, Base):
         lazy="joined"
     )
 
+    # Long-term conversation summaries
+    conversation_logs: Mapped[List["ConversationLog"]] = relationship(
+        "ConversationLog",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
 
 class Pet(Base):
     """🐾 Hayvanlar - Kliniğe bağlı"""
@@ -210,6 +217,21 @@ class Appointment(Base):
     user = relationship("User", foreign_keys=[user_id], lazy="joined")
     pet = relationship("Pet", lazy="joined")
     created_by = relationship("User", foreign_keys=[created_by_user_id])
+
+
+class ConversationLog(Base):
+    """🧠 Long-term memory summaries per user/call."""
+    __tablename__ = "conversation_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False, index=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    call_sid = Column(String, nullable=True, index=True)
+    summary = Column(String, nullable=False)
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+    user: Mapped["User"] = relationship("User", back_populates="conversation_logs", lazy="joined")
+    clinic: Mapped["Clinic"] = relationship("Clinic", lazy="joined")
 
 
 class CustomSQLAlchemyUserDatabase(SQLAlchemyUserDatabase[User, uuid.UUID]):

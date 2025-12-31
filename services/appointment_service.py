@@ -10,7 +10,6 @@ from typing_extensions import Optional, Tuple
 from googleapiclient.errors import HttpError
 import logging
 from utils import format_datetime_for_speech, is_valid_email
-from notifications import sms_to_owner
 import uuid
 from dotenv import load_dotenv
 from database import ensure_idempotent, SessionLocal, Appointment, remove_idempotent_key
@@ -143,10 +142,6 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
                     )
                 )
 
-            # SMS GÖNDERİMİ
-            owner = full_name or "Değerli müşterimiz"
-            sms_body = f"Merhaba {owner}, {pet_name} için {human_time} tarihli {service} randevunuz oluşturuldu. VetiAsistan"
-            await sms_to_owner(owner_email, sms_body, int(clinic.id))
             return {"status": "success", "event_link": event.get("htmlLink"), "event_id": event.get("id"), "details": details}
         else:
             suggestion = await find_next_available_slot(clinic, start=start, duration_minutes=duration_minutes)

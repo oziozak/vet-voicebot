@@ -11,15 +11,16 @@ pytestmark = pytest.mark.asyncio
 
 async def test_send_sms_calls_twilio_client_correctly(mocker):
     """
-    send_sms fonksiyonunun, arkaplandaki Twilio istemcisini
+    send_sms fonksiyonunun, arkaplandaki I/O fonksiyonunu
     doğru 'to' ve 'body' parametreleriyle çağırdığını test eder.
     """
     # ARRANGE (Hazırlık)
     # _send_sms_io fonksiyonu, Twilio ile konuşan gerçek I/O işlemidir.
     # Onu mock'layarak dış ağ çağrısını engelliyoruz.
     mock_io_call = mocker.patch(
-        'notifications._send_sms_io',
-        new_callable=AsyncMock
+        "notifications._send_sms_io",
+        new_callable=AsyncMock,
+        return_value={"success": True},
     )
 
     test_phone_number = "+905551234567"

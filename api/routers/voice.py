@@ -1,314 +1,208 @@
-import logging
 import json
-import re
-from fastapi import APIRouter, Request, Depends
-from fastapi.responses import Response
-from twilio.twiml.voice_response import VoiceResponse, Dial
-from sqlalchemy.ext.asyncio import AsyncSession
-from urllib.parse import quote_plus
+import logging
+import time
+import uuid
 
-# Kendi modüllerimiz
-from agent import LangChainAgent
-from database import (
-    get_async_session, 
-    find_user_by_phone, 
-    get_user_pets, 
-    load_emergency_target,
-    find_clinic_by_twilio_number,
-    Clinic,
-    ConversationLog,
-)
-from app_utils import (
-    build_action_url,
-    build_gather_verb,
-    cache_set_speech,
-    cache_get_speech,
-    cache_get_value,
-    cache_set_value,
-    _normalize_caller_phone
-)
-from context import user_call_context
-from settings import settings
-from schemas import ClinicCtx
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
-from langchain_core.messages import HumanMessage, AIMessage
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent import LangChainAgent
+from app_utils import cache_get_value, cache_set_value
+from context import user_call_context
+from database import ConversationLog, find_clinic_by_twilio_number, find_user_by_phone, get_async_session
+from langchain_core.messages import AIMessage, HumanMessage
+from schemas import ClinicCtx
 
 logger = logging.getLogger(__name__)
-router = APIRouter(tags=["Twilio Voice"])
+router = APIRouter(tags=["Vapi Custom LLM"])
 
-# Agent'ı lazy loading ile yükle
+
+# Agent'ı lazy loading ile yükle (import-time failure should not crash the app)
 try:
     agent = LangChainAgent()
     logger.info("✅ LangChainAgent başarıyla yüklendi")
 except Exception as e:
-    logger.error(f"❌ LangChainAgent yüklenemedi: {e}")
+    logger.error(f"❌ LangChainAgent yüklenemedi: {e}", exc_info=True)
     agent = None
 
-ONAY_RE = re.compile(r"\b(evet|onaylıyorum|onay veriyorum|tamamdır)\b", re.I)
+
+def _openai_chat_completion_payload(content: str, model: str | None = None) -> dict:
+    now = int(time.time())
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex}",
+        "object": "chat.completion",
+        "created": now,
+        "model": model or "gpt-4o",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ],
+    }
 
 
-@router.get("/voice/test")
-async def voice_test():
-    """Test endpoint - Twilio webhook'unun çalışıp çalışmadığını kontrol etmek için"""
-    vr = VoiceResponse()
-    vr.say("Test başarılı! Sesli asistan çalışıyor.", language="tr-TR")
-    return Response(content=str(vr), media_type="application/xml")
+def _fallback_openai_json(message: str, model: str | None = None) -> JSONResponse:
+    payload = _openai_chat_completion_payload(message, model=model)
+    return JSONResponse(content=payload)
 
 
-@router.post("/voice")
-async def voice_webhook(request: Request, db: AsyncSession = Depends(get_async_session)):
+def _sse_format(data_obj: dict) -> str:
+    # OpenAI streaming uses "data: <json>\n\n"
+    return f"data: {json.dumps(data_obj, ensure_ascii=False)}\n\n"
+    payload = {
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": message},
+                "finish_reason": "stop",
+            }
+        ]
+    }
+    return JSONResponse(content=payload)
+
+
+@router.post("/api/vapi/chat/completions")
+async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get_async_session)):
     """
-    Twilio'dan gelen ilk webhook - Aramayı karşılar
+    Vapi.ai Custom LLM endpoint (OpenAI-compatible JSON).
+    - Input: Vapi sends OpenAI-like payload with `messages` + `call` metadata.
+    - Output: OpenAI Chat Completions-like JSON with `choices[0].message.content`.
     """
-    logger.info("🚀 voice_webhook fonksiyonu başladı")
-    
-    vr = VoiceResponse()  # Hata durumları için VoiceResponse'u başta tanımla
-    
     try:
-        logger.info(f"🔧 DEBUG modu: {settings.DEBUG}")
-        
-        # Form verilerini al
-        try:
-            form_data = await request.form()
-            caller_phone_number = form_data.get("From")
-            called_number = form_data.get("To")
-            
-            logger.info(f"📞 Arayan: {caller_phone_number}")
-            logger.info(f"📞 Aranan: {called_number}")
-            logger.info(f"📝 Form data keys: {list(form_data.keys())}")
-            
-            if not called_number:
-                logger.error("❌ Called number (To) bulunamadı")
-                raise ValueError("Called number (To) bulunamadı")
-                
-        except Exception as e:
-            logger.error(f"❌ Form verileri okunamadı: {e}", exc_info=True)
-            vr.say("Üzgünüm, arama bilgilerinizi alamadım. Lütfen tekrar arayın.", language="tr-TR")
-            return Response(content=str(vr), media_type="application/xml")
-        
-        # Kliniği bul
-        clinic = None
-        try:
-            logger.debug(f"🔍 DB ARAMASI İÇİN KULLANILAN NUMARA: '{called_number}' (Tırnak içine dikkat!)")
-            logger.info(f"🔍 Klinik aranıyor: {called_number}")
-            clinic_model = await find_clinic_by_twilio_number(db, called_number)
-            
-            if clinic_model:
-                clinic = ClinicCtx(
-                    id=str(clinic_model.id),
-                    name=clinic_model.name,
-                    slug=clinic_model.slug,
-                    working_hours_start=clinic_model.working_hours_start.hour,
-                    working_hours_end=clinic_model.working_hours_end.hour,
-                    appointment_duration_minutes=clinic_model.appointment_duration_minutes,
-                    timezone=clinic_model.timezone,
-                    calendar_id=clinic_model.google_calendar_id
-                )
-                logger.info(f"✅ Klinik bulundu: {clinic.name} (ID: {clinic.id})")
-            else:
-                logger.warning(f"⚠️ Klinik bulunamadı: {called_number}")
-                # Fallback: Default klinik kullan
-                from schemas import default_clinic_ctx
-                clinic = default_clinic_ctx()
-                logger.info(f"⚠️ FALLBACK: Default klinik kullanılıyor: {clinic.id}")
-                
-        except Exception as e:
-            logger.error(f"❌ Klinik bulma hatası: {e}", exc_info=True)
-            # Fallback
-            from schemas import default_clinic_ctx
-            clinic = default_clinic_ctx()
-            logger.warning(f"⚠️ FALLBACK (hata): Default klinik kullanılıyor: {clinic.id}")
-
-        # Karşılama mesajını hazırla
-        clinic_name = getattr(clinic, "name", None) or f"Klinik {clinic.id}"
-        greeting_message = f"Merhaba, {clinic_name}'e hoş geldiniz. Size nasıl yardımcı olabilirim?"
-
-        # Kullanıcıyı tanı ve mesajı kişiselleştir
-        try:
-            user = await find_user_by_phone(db=db, phone_number=caller_phone_number, clinic_id=int(clinic.id)) if caller_phone_number else None
-            
-            if user and getattr(user, "full_name", None):
-                pets = await get_user_pets(db=db, user_id=user.id, clinic_id=int(clinic.id))
-                
-                if not pets:
-                    greeting_message = f"Merhaba {user.full_name}, hoş geldiniz! Size nasıl yardımcı olabilirim?"
-                elif len(pets) == 1:
-                    greeting_message = f"Merhaba {user.full_name}. {pets[0].pet_name} için nasıl yardımcı olabilirim?"
-                elif len(pets) > 1:
-                    names = ", ".join(p.pet_name for p in pets)
-                    greeting_message = f"Merhaba {user.full_name}. Evcil dostlarınız {names}. Hangisi için yardımcı olayım?"
-                    
-                logger.info(f"👤 Kullanıcı tanındı: {user.full_name} ({pets} hayvan)")
-            else:
-                logger.info(f"👤 Yeni arayan: {caller_phone_number}")
-                
-        except Exception as e:
-            logger.warning(f"⚠️ Kişiselleştirme sırasında hata: {e}")
-
-        # Gather ile kullanıcıdan konuşma al
-        logger.info(f"📢 Karşılama mesajı: {greeting_message}...")
-        vr.append(build_gather_verb(
-            say_text=greeting_message, 
-            caller_phone=caller_phone_number, 
-            clinic_id=clinic.id
-        ))
-        
-        return Response(content=str(vr), media_type="application/xml")
-    
+        payload = await request.json()
     except Exception as e:
-        logger.error(f"❌ Voice webhook genel hatası: {e}", exc_info=True)
-        vr = VoiceResponse()
-        vr.say("Üzgünüm, şu anda teknik bir sorun yaşıyorum. Lütfen daha sonra tekrar arayın.", language="tr-TR")
-        return Response(content=str(vr), media_type="application/xml")
+        logger.error(f"❌ Vapi payload JSON parse failed: {e}", exc_info=True)
+        return _fallback_openai_json("Üzgünüm, isteğinizi şu an işleyemiyorum. Lütfen tekrar deneyin.")
 
+    # Detailed logging: incoming payload
+    try:
+        logger.info("📥 Vapi incoming payload: %s", json.dumps(payload, ensure_ascii=False))
+    except Exception:
+        logger.info("📥 Vapi incoming payload received (failed to json.dumps)")
 
-@router.post("/handle-speech")
-async def handle_speech(request: Request):
-    """
-    Kullanıcının konuşmasını alır ve stage2'ye yönlendirir
-    """
-    logger.info("📝 handle-speech çağrıldı")
-    
-    # Form verilerini al
-    form_data = await request.form()
-    
-    caller_phone = request.query_params.get("caller_phone")
-    clinic_id = request.query_params.get("clinic_id")
+    # Extract call metadata
+    call = payload.get("call") if isinstance(payload, dict) else None
+    call = call if isinstance(call, dict) else {}
+    call_id = call.get("id")
+
+    # Extract call metadata with fallbacks for Vapi Web Call testing
+    customer = call.get("customer") if isinstance(call.get("customer"), dict) else {}
+    phone_number_obj = call.get("phone_number") if isinstance(call.get("phone_number"), dict) else {}
+
+    caller_phone = customer.get("number")
+    # Fallback for Web Call testing
     if not caller_phone:
-        caller_phone = form_data.get("From")
+        logger.warning("⚠️ Web Call detected: missing caller_phone. Using default test number.")
+        caller_phone = "+905555555555"
 
-    call_sid = form_data.get("CallSid", "unknown")
-    user_text: str | None = form_data.get("SpeechResult")
+    clinic_phone = phone_number_obj.get("number")
+    # Fallback for Web Call testing
+    if not clinic_phone:
+        logger.warning("⚠️ Web Call detected: missing clinic_phone. Using default test number.")
+        clinic_phone = "+908502425452"
 
-    logger.info(f"🗣️ Kullanıcı: '{user_text}'")
+    # Extract latest user input from messages[-1]
+    messages = payload.get("messages") if isinstance(payload, dict) else None
+    messages = messages if isinstance(messages, list) else []
+    last_msg = messages[-1] if messages else {}
+    last_msg = last_msg if isinstance(last_msg, dict) else {}
+    user_input = last_msg.get("content") or ""
 
-    if user_text:
-        cache_set_speech(call_sid, user_text)
+    requested_model = payload.get("model") if isinstance(payload, dict) else None
+    requested_model = requested_model if isinstance(requested_model, str) and requested_model else "gpt-4o"
+    stream = bool(payload.get("stream")) if isinstance(payload, dict) else False
 
-    vr = VoiceResponse()
-    redirect_url = build_action_url("/handle-speech-stage2", caller_phone, clinic_id)
-    joiner = "&" if "?" in redirect_url else "?"
-    redirect_url = f"{redirect_url}{joiner}call_sid={quote_plus(call_sid)}"
-    vr.redirect(redirect_url, method="POST")
-    return Response(content=str(vr), media_type="application/xml")
+    logger.info(
+        "📞 Vapi call_id=%s caller_phone=%s clinic_phone=%s user_input=%s",
+        call_id,
+        caller_phone,
+        clinic_phone,
+        (user_input[:200] + "...") if len(user_input) > 200 else user_input,
+    )
 
+    if agent is None:
+        logger.error("❌ LangChainAgent not initialized; cannot serve Vapi request")
+        return _fallback_openai_json(
+            "Üzgünüm, şu anda teknik bir sorun yaşıyorum. Lütfen birazdan tekrar deneyin.",
+            model=requested_model,
+        )
 
-@router.post("/handle-speech-stage2")
-async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_async_session)):
-    """
-    Agent'ı çalıştırır ve yanıt verir
-    """
-    logger.info("🤖 handle-speech-stage2 çağrıldı")
-    
-    # Form verilerini al
-    form_data = await request.form()
-    
-    q = request.query_params
-    caller_phone = _normalize_caller_phone(q.get("caller_phone"), fallback=form_data.get("From"))
-    
-    # Clinic ID'yi query'den al
-    clinic_id_str = q.get("clinic_id")
-    if not clinic_id_str:
-        logger.error("❌ clinic_id query parametresi eksik!")
-        vr = VoiceResponse()
-        vr.say("Üzgünüm, klinik bilgisi bulunamadı.", language="tr-TR")
-        return Response(content=str(vr), media_type="application/xml")
-    
-    # Clinic bilgilerini DB'den yükle
+    if not call_id or not isinstance(call_id, str):
+        logger.error("❌ Missing/invalid call.id in Vapi payload")
+        return _fallback_openai_json(
+            "Üzgünüm, arama bilgilerinizi alamadım. Lütfen tekrar deneyin.",
+            model=requested_model,
+        )
+
+    if not clinic_phone:
+        logger.error("❌ Missing clinic phone number (call.phone_number.number) in Vapi payload")
+        return _fallback_openai_json(
+            "Üzgünüm, klinik bilgisi bulunamadı. Lütfen tekrar deneyin.",
+            model=requested_model,
+        )
+
+    # Resolve clinic (tenant) by phone number
+    clinic_model = None
     try:
-        # Eğer clinic_id_str 'default' ise, direkt default clinic'i kullan
-        if clinic_id_str == 'default':
-            from schemas import default_clinic_ctx
-            clinic = default_clinic_ctx()
-            logger.info(f"✅ Default clinic kullanılıyor: {clinic.id}")
-        else:
-            # Numeric clinic_id için DB'den yükle
-            result = await db.execute(select(Clinic).filter(Clinic.id == int(clinic_id_str)))
-            clinic_model = result.scalar_one_or_none()
-            
-            if not clinic_model:
-                raise ValueError(f"Clinic ID {clinic_id_str} bulunamadı")
-            
-            clinic = ClinicCtx(
-                id=str(clinic_model.id),
-                name=clinic_model.name,
-                slug=clinic_model.slug,
-                phone_number=clinic_model.twilio_phone_number,
-                working_hours_start=clinic_model.working_hours_start.hour,
-                working_hours_end=clinic_model.working_hours_end.hour,
-                appointment_duration_minutes=clinic_model.appointment_duration_minutes,
-                timezone=clinic_model.timezone,
-                calendar_id=clinic_model.google_calendar_id
-            )
-            logger.info(f"✅ Clinic yüklendi: {clinic.name}")
+        clinic_model = await find_clinic_by_twilio_number(db, clinic_phone)
     except Exception as e:
-        logger.error(f"❌ Clinic yüklenirken hata: {e}")
-        from schemas import default_clinic_ctx
-        clinic = default_clinic_ctx()
-    
-    call_sid = q.get("call_sid")
-    user_text = cache_get_speech(call_sid) if call_sid else None
-    logger.info(f"📝 Kullanıcı metni: '{user_text}'")
+        logger.error(f"❌ Clinic lookup failed for clinic_phone={clinic_phone}: {e}", exc_info=True)
 
-    # User context hazırla
-    user_context_str = ""
+    if not clinic_model:
+        logger.error("❌ No clinic found for clinic_phone=%s", clinic_phone)
+        return _fallback_openai_json(
+            "Üzgünüm, şu an size yardımcı olamıyorum. Lütfen birazdan tekrar deneyin.",
+            model=requested_model,
+        )
+
+    clinic = ClinicCtx(
+        id=str(clinic_model.id),
+        name=clinic_model.name,
+        slug=clinic_model.slug,
+        phone_number=clinic_model.twilio_phone_number,
+        working_hours_start=clinic_model.working_hours_start.hour,
+        working_hours_end=clinic_model.working_hours_end.hour,
+        appointment_duration_minutes=clinic_model.appointment_duration_minutes,
+        timezone=clinic_model.timezone,
+        calendar_id=clinic_model.google_calendar_id,
+    )
+
+    # Identify user (if possible)
     user = None
     try:
-        # Default clinic için clinic_id'yi None olarak geç
-        clinic_id_for_user = None if clinic.id == 'default' else int(clinic.id)
-        user = await find_user_by_phone(db, caller_phone, clinic_id=clinic_id_for_user) if caller_phone else None
-        pets = await get_user_pets(db, user.id, clinic_id_for_user) if user else []
-
-        user_context_data = {
-            "owner": {
-                "phone": caller_phone,
-                "full_name": user.full_name if user else None,
-                "email": user.email if user else None,
-            },
-            "pets": [{"name": p.pet_name, "species": p.species} for p in pets],
-            "is_known_customer": user is not None
-        }
-        user_context_str = json.dumps(user_context_data, ensure_ascii=False)
-        logger.info(f"👤 User context: {user_context_str}")
+        user = await find_user_by_phone(db, caller_phone, clinic_id=int(clinic.id)) if caller_phone else None
     except Exception as e:
-        logger.warning(f"user_context hazırlanırken hata: {e}")
+        logger.warning(f"⚠️ find_user_by_phone failed caller_phone={caller_phone} clinic_id={clinic.id}: {e}")
 
-    # Agent'ı çağırmadan önce arayanın telefon numarasını bağlama "yazıyoruz"
-    user_context_token = user_call_context.set({
-        "caller_phone": caller_phone,
-        "call_sid": call_sid
-    })
+    # Short-term memory: Redis chat history
+    raw_history = cache_get_value(call_id, "chat_history")
+    history_items = raw_history if isinstance(raw_history, list) else []
+    chat_history = []
+    for item in history_items:
+        if not isinstance(item, dict):
+            continue
+        role = (item.get("role") or "").lower()
+        content = item.get("content") or ""
+        if not content:
+            continue
+        if role in ("human", "user"):
+            chat_history.append(HumanMessage(content=content))
+        elif role in ("ai", "assistant"):
+            chat_history.append(AIMessage(content=content))
 
-    vr = VoiceResponse()
-    try:
-        if agent is None:
-            raise Exception("LangChainAgent yüklenemedi")
-
-        # Step A: Load per-session chat history from Redis and convert to LangChain messages
-        raw_history = cache_get_value(call_sid, "chat_history") if call_sid else None
-        history_items = raw_history if isinstance(raw_history, list) else []
-        chat_history = []
-        for item in history_items:
-            if not isinstance(item, dict):
-                continue
-            role = (item.get("role") or "").lower()
-            content = item.get("content") or ""
-            if not content:
-                continue
-            if role in ("human", "user"):
-                chat_history.append(HumanMessage(content=content))
-            elif role in ("ai", "assistant"):
-                chat_history.append(AIMessage(content=content))
-
-        # Step B: Load last 3 conversation summaries as long-term memory
-        long_term_memory = ""
-        if user is not None:
-            clinic_id_for_logs = 1 if clinic.id == "default" else int(clinic.id)
+    # Long-term memory: last 3 ConversationLog summaries
+    long_term_memory = ""
+    if user is not None:
+        try:
             stmt = (
                 select(ConversationLog)
                 .where(
                     ConversationLog.user_id == user.id,
-                    ConversationLog.clinic_id == clinic_id_for_logs,
+                    ConversationLog.clinic_id == int(clinic.id),
                 )
                 .order_by(ConversationLog.created_at.desc())
                 .limit(3)
@@ -316,65 +210,102 @@ async def handle_speech_stage2(request: Request, db: AsyncSession = Depends(get_
             res = await db.execute(stmt)
             logs = res.unique().scalars().all()
             if logs:
-                parts = []
-                for log in logs:
-                    if log.summary:
-                        parts.append(f"- {log.summary}")
-                long_term_memory = "\n".join(parts)
-        
-        logger.info("🤖 Agent çalıştırılıyor...")
+                long_term_memory = "\n".join([f"- {l.summary}" for l in logs if getattr(l, "summary", None)])
+        except Exception as e:
+            logger.warning(f"⚠️ ConversationLog query failed: {e}", exc_info=True)
+
+    # ContextVar for tools
+    ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
+    try:
+        logger.info("🤖 Agent running (Vapi)...")
         result = await agent.run(
-            user_input=user_text or "",
+            user_input=user_input,
             clinic=clinic,
             chat_history=chat_history,
             long_term_memory=long_term_memory,
-            user_context=user_context_str,
+            user_context="",
         )
-        agent_reply = (result or {}).get("output") or "Devam etmek ister misiniz?"
-        agent_status = result.get("status")
-        logger.info(f"🤖 Agent yanıtı: '{agent_reply[:100]}...' (status: {agent_status})")
-
-        # Step D: Append and persist chat history back to Redis
-        if call_sid:
-            new_history = list(history_items)
-            if user_text:
-                new_history.append({"role": "human", "content": user_text})
-            if agent_reply:
-                new_history.append({"role": "ai", "content": agent_reply})
-            # Keep last 20 messages
-            if len(new_history) > 20:
-                new_history = new_history[-20:]
-            cache_set_value(call_sid, "chat_history", new_history)
-
-        if agent_status == "emergency":
-            phone, sip = await load_emergency_target(db, clinic)
-            if sip:
-                vr.say(agent_reply, language="tr-TR")
-                dial = Dial()
-                dial.sip(sip)
-                vr.append(dial)
-                logger.info(f"📞 Arama SIP'e yönlendiriliyor: {sip}")
-            elif phone:
-                vr.say(agent_reply, language="tr-TR")
-                vr.dial(phone)
-                logger.info(f"📞 Arama PSTN'e yönlendiriliyor: {phone}")
-            else:
-                logger.error(f"❌ Acil numara/sip bulunamadı (clinic={clinic.id})")
-                vr.say(
-                    "Acil durumunuzu anladım ancak sistemde kayıtlı acil hat yok. Lütfen kliniğin acil hattını doğrudan arayınız.",
-                    language="tr-TR")
-                vr.hangup()
-
-        else:  # Normal akış
-            vr.append(build_gather_verb(say_text=agent_reply, caller_phone=caller_phone, clinic_id=clinic.id))
-
+        agent_reply = (result or {}).get("output") or ""
+        status = (result or {}).get("status") or "continue"
     except Exception as e:
-        logger.error(f"❌ Agent stage2 hata: {e}", exc_info=True)
-        agent_reply = "Şu an yanıt veremiyorum, birazdan tekrar deneyelim mi?"
-        vr.append(build_gather_verb(say_text=agent_reply, caller_phone=caller_phone, clinic_id=clinic_id_str))
-
+        logger.error(f"❌ Agent execution failed: {e}", exc_info=True)
+        agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
+        status = "error"
     finally:
-        # Bağlamı temizle
-        user_call_context.reset(user_context_token)
+        user_call_context.reset(ctx_token)
 
-    return Response(content=str(vr), media_type="application/xml")
+    # Persist updated short-term memory back to Redis
+    try:
+        new_history = list(history_items)
+        if user_input:
+            new_history.append({"role": "human", "content": user_input})
+        if agent_reply:
+            new_history.append({"role": "ai", "content": agent_reply})
+        if len(new_history) > 20:
+            new_history = new_history[-20:]
+        cache_set_value(call_id, "chat_history", new_history)
+    except Exception as e:
+        logger.warning(f"⚠️ Failed to persist chat_history to Redis for call_id={call_id}: {e}", exc_info=True)
+
+    # Emergency marker
+    if status == "emergency" and agent_reply:
+        agent_reply = f"{agent_reply} [TRANSFER_CALL]"
+
+    # If Vapi requests streaming, return OpenAI-compatible SSE (even if we stream as a single chunk).
+    if stream:
+        stream_id = f"chatcmpl-{uuid.uuid4().hex}"
+        created = int(time.time())
+
+        async def event_gen():
+            # First chunk: establish assistant role
+            yield _sse_format(
+                {
+                    "id": stream_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": requested_model,
+                    "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+                }
+            )
+            # Second chunk: full content (single chunk streaming)
+            yield _sse_format(
+                {
+                    "id": stream_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": requested_model,
+                    "choices": [{"index": 0, "delta": {"content": agent_reply}, "finish_reason": None}],
+                }
+            )
+            # Final chunk: finish
+            yield _sse_format(
+                {
+                    "id": stream_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": requested_model,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                }
+            )
+            yield "data: [DONE]\n\n"
+
+        logger.info("📤 Vapi outgoing response: streaming SSE (id=%s, chars=%s)", stream_id, len(agent_reply or ""))
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+            },
+        )
+
+    # Non-streaming OpenAI-style response
+    response_payload = _openai_chat_completion_payload(agent_reply, model=requested_model)
+
+    # Detailed logging: outgoing payload
+    try:
+        logger.info("📤 Vapi outgoing response: %s", json.dumps(response_payload, ensure_ascii=False))
+    except Exception:
+        logger.info("📤 Vapi outgoing response ready (failed to json.dumps)")
+
+    return JSONResponse(content=response_payload)

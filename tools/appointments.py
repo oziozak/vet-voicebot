@@ -15,6 +15,7 @@ from sqlalchemy import delete
 from database import remove_idempotent_key
 from slot_cache import add_slot, drop_slot
 from schemas import ClinicCtx
+from services.verimor_sms import send_sms as verimor_send_sms
 logger = logging.getLogger(__name__)
 
 
@@ -26,6 +27,7 @@ async def create_appointment(
     service: str,
     owner_name: str | None = None,
     owner_email: str | None = None,
+    owner_phone: str | None = None,
 ) -> str:
     """
     Veteriner kliniği için yeni bir randevu oluşturur veya planlar.
@@ -34,7 +36,9 @@ async def create_appointment(
     """
     clinic = clinic_context.get()
     call_context = user_call_context.get()
-    owner_phone = call_context.get("caller_phone") if call_context else None
+    # Prefer explicit tool arg; fallback to call context (multi-tenant safe).
+    if not owner_phone:
+        owner_phone = call_context.get("caller_phone") if call_context else None
 
     logger.info(
         f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}, Telefon: {owner_phone}")
@@ -86,6 +90,17 @@ async def create_appointment(
         status = result.get("status")
 
         if status == "success":
+            # Verimor SMS (non-blocking) — appointment is already saved in DB by appointment_service
+            if owner_phone:
+                try:
+                    clinic_name = getattr(clinic, "name", None) or "İstanbul Veteriner Kliniği"
+                    sms_text = (
+                        f"Sayın {pet_name} sahibi, {appointment_date} {appointment_time} "
+                        f"tarihindeki randevunuz oluşturulmuştur. {clinic_name}."
+                    )
+                    asyncio.create_task(asyncio.to_thread(verimor_send_sms, owner_phone, sms_text))
+                except Exception as e:
+                    logger.error("❌ Verimor SMS fire-and-forget failed: %s", e, exc_info=True)
             return f"Randevu başarıyla oluşturuldu. Onay {final_owner_email or 'bilgileri'} adresine gönderildi."
         if status == "duplicate":
             return f"Bu randevu zaten mevcut. {final_owner_email or 'E-posta adresinize'} daha önce onay bilgisi gönderilmişti."

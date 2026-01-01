@@ -38,7 +38,7 @@ async def create_appointment(
     call_context = user_call_context.get()
     # Prefer explicit tool arg; fallback to call context (multi-tenant safe).
     if not owner_phone:
-        owner_phone = call_context.get("caller_phone") if call_context else None
+    owner_phone = call_context.get("caller_phone") if call_context else None
 
     logger.info(
         f"Tool 'create_appointment' orkestrasyonu başladı. Sahip: {owner_name}, E-posta: {owner_email}, Telefon: {owner_phone}")

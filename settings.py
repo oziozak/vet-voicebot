@@ -16,7 +16,31 @@ class Settings:
     # ============================================================================
     # VERİTABANI AYARLARI
     # ============================================================================
-    DATABASE_URL: str = "sqlite+aiosqlite:///./vet_clinic.db"
+    def _normalize_database_url(self, raw: str) -> str:
+        """
+        Render usually provides a sync URL like:
+          postgres://user:pass@host:5432/db?sslmode=require
+        but SQLAlchemy async needs:
+          postgresql+asyncpg://...
+        """
+        raw = (raw or "").strip()
+        if not raw:
+            return "sqlite+aiosqlite:///./vet_clinic.db"
+
+        # Render / Heroku style
+        if raw.startswith("postgres://"):
+            raw = "postgresql://" + raw[len("postgres://"):]
+
+        # Ensure async driver for postgres
+        if raw.startswith("postgresql://") and "+asyncpg" not in raw:
+            raw = raw.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+        return raw
+
+    DATABASE_URL: str = _normalize_database_url(  # type: ignore[misc]
+        None,
+        os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./vet_clinic.db"),
+    )
 
     # ============================================================================
     # GÜVENLİK AYARLARI

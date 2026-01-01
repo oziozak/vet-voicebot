@@ -28,6 +28,8 @@ async def check_and_send_reminders():
 
     logger.info("⏰ Hatırlatma görevi çalıştırılıyor...")
     try:
+        if not settings.SEND_TRANSACTIONAL_SMS:
+            logger.warning("⚠️ SEND_TRANSACTIONAL_SMS=False; SMS hatırlatıcıları gönderilmeyecek.")
         # Tüm aktif klinikleri al
         clinics = await _get_all_clinic_ctxs()
         
@@ -113,6 +115,8 @@ async def check_and_send_reminders():
                             logger.info(f"📱 SMS hatırlatıcısı gönderildi: {user.phone_number}")
                         except Exception as sms_error:
                             logger.error(f"❌ SMS hatırlatıcısı gönderilemedi ({user.phone_number}): {sms_error}")
+                    else:
+                        logger.warning("⚠️ Kullanıcının phone_number alanı boş; SMS gönderilemedi (email=%s clinic_id=%s)", owner_email, clinic.id)
 
                     # 9. Email gönder
                     if user.email:

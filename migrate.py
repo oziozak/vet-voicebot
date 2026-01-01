@@ -6,6 +6,7 @@ import asyncio
 from sqlalchemy import insert, text, select, delete # delete eklendi
 from sqlalchemy.ext.asyncio import AsyncSession
 import re # Eklendi
+import os
 
 from database import SessionLocal, Service, User, Pet, ClinicServicePrice, Clinic # ClinicServicePrice ve Clinic eklendi
 
@@ -44,18 +45,27 @@ async def run_migration():
         try:
             # --- 0. Adım: Klinik kayıtlarını garanti et (Render/Postgres fresh DB için) ---
             # NOTE: Slug'lar projedeki gerçek clinic kayıtlarıyla uyumlu olmalı.
+            # google_calendar_id kolonu UNIQUE olduğu için her klinik için farklı olmalı.
+            # IMPORTANT:
+            # - If env vars are NOT set, do NOT overwrite existing DB values (you may have set them manually).
+            # - For brand-new DBs, we still need a non-null calendar id for inserts, so we fall back to defaults.
+            istanbul_calendar_id_env = os.getenv("ISTANBUL_GOOGLE_CALENDAR_ID")
+            ankara_calendar_id_env = os.getenv("ANKARA_GOOGLE_CALENDAR_ID")
+            istanbul_calendar_id_for_insert = istanbul_calendar_id_env or "primary"
+            ankara_calendar_id_for_insert = ankara_calendar_id_env or "ankara-primary"
+
             desired_clinics = [
                 {
                     "slug": "istanbul-vet",
                     "name": "İstanbul Veteriner Kliniği",
-                    "google_calendar_id": "primary",
+                    "google_calendar_id": istanbul_calendar_id_for_insert,
                     "twilio_phone_number": "+908502425452",
                     "timezone": "Europe/Istanbul",
                 },
                 {
                     "slug": "ankara-petclinic",
                     "name": "Ankara Pet Clinic",
-                    "google_calendar_id": "primary",
+                    "google_calendar_id": ankara_calendar_id_for_insert,
                     "twilio_phone_number": "+905559876543",
                     "timezone": "Europe/Istanbul",
                 },
@@ -67,7 +77,13 @@ async def run_migration():
                 if existing:
                     # Keep phone numbers in sync (critical for tenant resolution)
                     changed = False
-                    for k in ("name", "google_calendar_id", "twilio_phone_number", "timezone"):
+                    keys_to_sync = ["name", "twilio_phone_number", "timezone"]
+                    if existing.slug == "istanbul-vet" and istanbul_calendar_id_env:
+                        keys_to_sync.append("google_calendar_id")
+                    if existing.slug == "ankara-petclinic" and ankara_calendar_id_env:
+                        keys_to_sync.append("google_calendar_id")
+
+                    for k in keys_to_sync:
                         v = c.get(k)
                         if v is not None and getattr(existing, k) != v:
                             setattr(existing, k, v)

@@ -1,7 +1,7 @@
 # settings.py (BASIT HAL - HARDCODED DEĞERLER)
 import redis
 import os
-from typing import Dict, List, ClassVar
+from typing import Dict, List, ClassVar, Optional
 from dotenv import load_dotenv
 
 # Environment variables'ları yükle
@@ -128,12 +128,22 @@ class Settings:
     # ============================================================================
     # REDIS AYARLARI
     # ============================================================================
-    redis_client: ClassVar[redis.Redis] = redis.Redis(
-        host='localhost',
-        port=6379,
-        db=0,
-        decode_responses=True
-    )
+    REDIS_URL: str | None = os.getenv("REDIS_URL")
+    REDIS_ENABLED: bool = True
+
+    # Render'da REDIS_URL set değilse localhost'a bağlanmaya çalışma (ConnectionRefused olur)
+    _running_on_render: bool = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
+
+    redis_client: ClassVar[Optional[redis.Redis]] = None
+    if REDIS_URL:
+        redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    else:
+        if _running_on_render:
+            REDIS_ENABLED = False
+            redis_client = None
+        else:
+            # Local dev default
+            redis_client = redis.Redis.from_url("redis://localhost:6379/0", decode_responses=True)
 
 
 # Ayarları başlat

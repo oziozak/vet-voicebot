@@ -4,6 +4,7 @@ import logging
 from urllib.parse import quote_plus
 from settings import settings
 from twilio.twiml.voice_response import Gather
+import redis
 
 SPEECH_CACHE_TTL_SEC = 180
 logger = logging.getLogger(__name__)
@@ -64,29 +65,43 @@ def _normalize_caller_phone(s: str | None, fallback: str | None = None) -> str |
 
 def cache_set_value(call_sid: str, key: str, value: any):
     """Belirli bir arama için Redis cache'ine anahtar-değer çifti ekler."""
+    if not getattr(settings, "redis_client", None):
+        return
     # call_sid'yi ana anahtar, içindeki verileri bir sözlük olarak saklayacağız.
     # Bu, tüm arama verilerini tek bir Redis anahtarında gruplamayı sağlar.
     cache_key = f"cache:{call_sid}"
 
     # Mevcut veriyi oku
     try:
-        current_data_str = settings.redis_client.get(cache_key)
+        current_data_str = settings.redis_client.get(cache_key)  # type: ignore[union-attr]
         current_data = json.loads(current_data_str) if current_data_str else {}
     except (json.JSONDecodeError, TypeError):
         current_data = {}
+    except redis.exceptions.RedisError as e:
+        logger.warning("⚠️ Redis unavailable in cache_set_value (key=%s): %s", key, e)
+        return
 
     # Yeni değeri ekle/güncelle
     current_data[key] = value
 
     # Güncellenmiş sözlüğü JSON formatında Redis'e yaz ve TTL ayarla
-    settings.redis_client.setex(cache_key, SPEECH_CACHE_TTL_SEC, json.dumps(current_data))
+    try:
+        settings.redis_client.setex(cache_key, SPEECH_CACHE_TTL_SEC, json.dumps(current_data))  # type: ignore[union-attr]
+    except redis.exceptions.RedisError as e:
+        logger.warning("⚠️ Redis unavailable in cache_set_value (setex key=%s): %s", key, e)
 
 
 def cache_get_value(call_sid: str, key: str) -> any:
     """Belirli bir arama için Redis cache'den bir değeri okur."""
+    if not getattr(settings, "redis_client", None):
+        return None
     cache_key = f"cache:{call_sid}"
 
-    data_str = settings.redis_client.get(cache_key)
+    try:
+        data_str = settings.redis_client.get(cache_key)  # type: ignore[union-attr]
+    except redis.exceptions.RedisError as e:
+        logger.warning("⚠️ Redis unavailable in cache_get_value (key=%s): %s", key, e)
+        return None
     if not data_str:
         return None
 

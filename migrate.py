@@ -121,6 +121,9 @@ async def run_migration():
             services_to_insert = df[['service_name']].drop_duplicates().to_dict(orient='records')
 
             print("--> Mevcut hizmetler tablosu temizleniyor...")
+            # IMPORTANT (Postgres): clinic_service_prices -> services FK var.
+            # Önce dependent tabloyu temizlemezsek DELETE FROM services FK violation verir.
+            await db.execute(delete(ClinicServicePrice))
             await db.execute(delete(Service)) # Önce temizle
 
             if services_to_insert:

@@ -243,6 +243,5 @@ async def list_busy_intervals(calendar_id: str, start: datetime.datetime, end: d
         return busy_intervals
     except Exception as e:
         logger.error(f"❌ Google FreeBusy sorgusu başarısız oldu: {e}", exc_info=True)
-        # Hata durumunda, sanki tüm gün doluymuş gibi davranmak en güvenlisidir.
-        # Bu, hatalı bir durumda yanlışlıkla randevu verilmesini önler.
-        return [(start, end)]
+        # Let callers decide how to handle transient network/TLS issues.
+        raise

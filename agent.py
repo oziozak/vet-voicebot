@@ -84,7 +84,7 @@ class LangChainAgent:
     ) -> dict:
         """Kullanıcıdan gelen metni alır ve Ajan'ı çalıştırır."""
         token = clinic_context.set(clinic)
-
+        
         # Caller supplies history (multi-user safe). Keep last N messages to bound tokens.
         MAX_HISTORY_MESSAGES = 20
         history = list(chat_history or [])

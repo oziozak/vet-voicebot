@@ -42,6 +42,43 @@ async def run_migration():
     # --- HİZMETLERİ VE FİYATLARI CSV'DEN YÜKLEME ---
     async with SessionLocal() as db:
         try:
+            # --- 0. Adım: Klinik kayıtlarını garanti et (Render/Postgres fresh DB için) ---
+            # NOTE: Slug'lar projedeki gerçek clinic kayıtlarıyla uyumlu olmalı.
+            desired_clinics = [
+                {
+                    "slug": "istanbul-vet",
+                    "name": "İstanbul Veteriner Kliniği",
+                    "google_calendar_id": "primary",
+                    "twilio_phone_number": "+908502425452",
+                    "timezone": "Europe/Istanbul",
+                },
+                {
+                    "slug": "ankara-petclinic",
+                    "name": "Ankara Pet Clinic",
+                    "google_calendar_id": "primary",
+                    "twilio_phone_number": "+905559876543",
+                    "timezone": "Europe/Istanbul",
+                },
+            ]
+
+            for c in desired_clinics:
+                res = await db.execute(select(Clinic).where(Clinic.slug == c["slug"]))
+                existing = res.scalar_one_or_none()
+                if existing:
+                    # Keep phone numbers in sync (critical for tenant resolution)
+                    changed = False
+                    for k in ("name", "google_calendar_id", "twilio_phone_number", "timezone"):
+                        v = c.get(k)
+                        if v is not None and getattr(existing, k) != v:
+                            setattr(existing, k, v)
+                            changed = True
+                    if changed:
+                        logger.info(f"✅ Klinik güncellendi: {existing.slug}")
+                else:
+                    db.add(Clinic(**c))
+                    logger.info(f"✅ Klinik eklendi: {c['slug']}")
+            await db.commit()
+
             print("\nCSV dosyasından hizmet ve fiyat verileri okunuyor...")
             CSV_PATH = "muayene.csv" # Dosya adının bu olduğundan emin ol
             df = pd.read_csv(CSV_PATH)
@@ -86,13 +123,15 @@ async def run_migration():
 
             # İstanbul ve Ankara kliniklerinin ID'lerini al (Varsayılan olarak ID 1 ve 2 olduğunu varsayıyoruz)
             # Daha sağlam: clinic tablosundan slug ile çekmek
-            clinics_result = await db.execute(select(Clinic.id, Clinic.slug).where(Clinic.slug.in_(['istanbul-vet', 'ankara-vet'])))
+            clinics_result = await db.execute(
+                select(Clinic.id, Clinic.slug).where(Clinic.slug.in_(['istanbul-vet', 'ankara-petclinic', 'ankara-vet']))
+            )
             clinic_map = {slug: id for id, slug in clinics_result.fetchall()}
             istanbul_id = clinic_map.get('istanbul-vet')
-            ankara_id = clinic_map.get('ankara-vet')
+            ankara_id = clinic_map.get('ankara-petclinic') or clinic_map.get('ankara-vet')
 
             if not istanbul_id or not ankara_id:
-                print("⚠️ HATA: 'istanbul-vet' veya 'ankara-vet' klinikleri bulunamadı. Fiyatlar eklenemiyor.")
+                print("⚠️ HATA: Klinik kayıtları bulunamadı (istanbul-vet / ankara-petclinic). Fiyatlar eklenemiyor.")
                 return # Veya hata fırlat
 
             # Mevcut fiyatları temizle

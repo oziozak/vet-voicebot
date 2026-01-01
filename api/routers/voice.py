@@ -88,7 +88,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     call = payload.get("call") if isinstance(payload, dict) else None
     call = call if isinstance(call, dict) else {}
     call_id = call.get("id")
-
+    
     # Extract call metadata with fallbacks for Vapi Web Call testing
     customer = call.get("customer") if isinstance(call.get("customer"), dict) else {}
     phone_number_obj = call.get("phone_number") if isinstance(call.get("phone_number"), dict) else {}
@@ -151,25 +151,25 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         clinic_model = await find_clinic_by_twilio_number(db, clinic_phone)
     except Exception as e:
         logger.error(f"❌ Clinic lookup failed for clinic_phone={clinic_phone}: {e}", exc_info=True)
-
-    if not clinic_model:
+            
+            if not clinic_model:
         logger.error("❌ No clinic found for clinic_phone=%s", clinic_phone)
         return _fallback_openai_json(
             "Üzgünüm, şu an size yardımcı olamıyorum. Lütfen birazdan tekrar deneyin.",
             model=requested_model,
         )
-
-    clinic = ClinicCtx(
-        id=str(clinic_model.id),
-        name=clinic_model.name,
-        slug=clinic_model.slug,
-        phone_number=clinic_model.twilio_phone_number,
-        working_hours_start=clinic_model.working_hours_start.hour,
-        working_hours_end=clinic_model.working_hours_end.hour,
-        appointment_duration_minutes=clinic_model.appointment_duration_minutes,
-        timezone=clinic_model.timezone,
+            
+            clinic = ClinicCtx(
+                id=str(clinic_model.id),
+                name=clinic_model.name,
+                slug=clinic_model.slug,
+                phone_number=clinic_model.twilio_phone_number,
+                working_hours_start=clinic_model.working_hours_start.hour,
+                working_hours_end=clinic_model.working_hours_end.hour,
+                appointment_duration_minutes=clinic_model.appointment_duration_minutes,
+                timezone=clinic_model.timezone,
         calendar_id=clinic_model.google_calendar_id,
-    )
+            )
 
     # Identify user (if possible)
     user = None

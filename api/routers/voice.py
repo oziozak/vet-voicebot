@@ -53,16 +53,26 @@ def _fallback_openai_json(message: str, model: str | None = None) -> JSONRespons
 def _sse_format(data_obj: dict) -> str:
     # OpenAI streaming uses "data: <json>\n\n"
     return f"data: {json.dumps(data_obj, ensure_ascii=False)}\n\n"
-    payload = {
-        "choices": [
-            {
-                "index": 0,
-                "message": {"role": "assistant", "content": message},
-                "finish_reason": "stop",
-            }
-        ]
-    }
-    return JSONResponse(content=payload)
+
+
+def _chat_history_from_vapi_messages(messages: list[dict]) -> list:
+    """
+    Build LangChain chat_history from Vapi/OpenAI-style messages.
+    We intentionally ignore tool/function/system messages here.
+    """
+    chat_history: list = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = (msg.get("role") or "").lower()
+        content = msg.get("content") or ""
+        if not content:
+            continue
+        if role == "user":
+            chat_history.append(HumanMessage(content=content))
+        elif role == "assistant":
+            chat_history.append(AIMessage(content=content))
+    return chat_history
 
 
 @router.post("/api/vapi/chat/completions")
@@ -123,6 +133,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         clinic_phone,
         (user_input[:200] + "...") if len(user_input) > 200 else user_input,
     )
+    logger.info("🧾 Vapi messages_count=%s (stream=%s)", len(messages), stream)
 
     if agent is None:
         logger.error("❌ LangChainAgent not initialized; cannot serve Vapi request")
@@ -178,21 +189,29 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     except Exception as e:
         logger.warning(f"⚠️ find_user_by_phone failed caller_phone={caller_phone} clinic_id={clinic.id}: {e}")
 
-    # Short-term memory: Redis chat history
+    # Short-term memory:
+    # - Prefer Vapi's messages (if it includes history) for better interruption handling.
+    # - Fallback to Redis (server-side) when Vapi only sends the last user message.
+    vapi_has_history = len(messages) > 1
     raw_history = cache_get_value(call_id, "chat_history")
     history_items = raw_history if isinstance(raw_history, list) else []
-    chat_history = []
-    for item in history_items:
-        if not isinstance(item, dict):
-            continue
-        role = (item.get("role") or "").lower()
-        content = item.get("content") or ""
-        if not content:
-            continue
-        if role in ("human", "user"):
-            chat_history.append(HumanMessage(content=content))
-        elif role in ("ai", "assistant"):
-            chat_history.append(AIMessage(content=content))
+
+    if vapi_has_history:
+        # We skip the last message because that's the current user_input we already extracted.
+        chat_history = _chat_history_from_vapi_messages(messages[:-1])
+    else:
+        chat_history = []
+        for item in history_items:
+            if not isinstance(item, dict):
+                continue
+            role = (item.get("role") or "").lower()
+            content = item.get("content") or ""
+            if not content:
+                continue
+            if role in ("human", "user"):
+                chat_history.append(HumanMessage(content=content))
+            elif role in ("ai", "assistant"):
+                chat_history.append(AIMessage(content=content))
 
     # Long-term memory: last 3 ConversationLog summaries
     long_term_memory = ""
@@ -217,6 +236,23 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     # ContextVar for tools
     ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
     try:
+        # Persist user input ASAP so Vapi "barge-in" cancellations don't wipe the user's provided info.
+        # If the request gets cancelled mid-generation, we still keep the latest user turn.
+        try:
+            pre_history = list(history_items)
+            if user_input:
+                pre_history.append({"role": "human", "content": user_input})
+            if len(pre_history) > 20:
+                pre_history = pre_history[-20:]
+            cache_set_value(call_id, "chat_history", pre_history)
+        except Exception as e:
+            logger.warning(
+                "⚠️ Failed to persist pre-run chat_history to Redis for call_id=%s: %s",
+                call_id,
+                e,
+                exc_info=True,
+            )
+
         logger.info("🤖 Agent running (Vapi)...")
         result = await agent.run(
             user_input=user_input,
@@ -236,9 +272,9 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Persist updated short-term memory back to Redis
     try:
-        new_history = list(history_items)
-        if user_input:
-            new_history.append({"role": "human", "content": user_input})
+        # Start from what we last wrote (pre-run) to avoid losing the latest user turn.
+        new_history = cache_get_value(call_id, "chat_history")
+        new_history = new_history if isinstance(new_history, list) else list(history_items)
         if agent_reply:
             new_history.append({"role": "ai", "content": agent_reply})
         if len(new_history) > 20:

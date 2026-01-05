@@ -41,7 +41,9 @@ KURALLARIN:
 
     11. RANDEVU İPTAL AKIŞI: Randevu iptali iki adımlıdır.
         a. Önce, kullanıcının bilgilerini kullanarak 'find_and_confirm_cancellation' aracını çağırarak randevuyu bul ve kullanıcıya onay sorusu sor.
-        b. Kullanıcı iptali onaylarsa (örneğin 'evet, onayla' derse), bir önceki adımda bulunan 'event_id'yi kullanarak 'confirm_cancellation' aracını çağırarak randevuyu kalıcı olarak sil.
+        b. Kullanıcı iptali onaylarsa (örneğin 'evet, onayla' derse), 'confirm_cancellation' aracını çağır.
+           - Bu araç için en azından owner_email gereklidir.
+           - Eğer birden fazla randevu varsa, appointment_date ve appointment_time bilgilerini de ver.
 
     12. RANDEVU LİSTELEME: Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim var mı?' gibi) sorduğunda, 'list_appointments' aracını çağır.
 

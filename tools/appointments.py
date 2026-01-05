@@ -8,9 +8,8 @@ import asyncio
 from langchain.tools import tool
 from typing import Optional
 from utils import format_datetime_for_speech
-from .tool_schemas import (ModifyAppointmentInput, AppointmentCreateInput)
+from .tool_schemas import (ModifyAppointmentInput, AppointmentCreateInput, CancellationInput)
 from context import clinic_context, user_call_context
-from app_utils import cache_get_value, cache_set_value
 from sqlalchemy import delete
 from database import remove_idempotent_key
 from slot_cache import add_slot, drop_slot
@@ -139,38 +138,46 @@ async def find_and_confirm_cancellation(owner_email: str, appointment_date: Opti
                 f"Lütfen hangisini iptal etmek istediğinizi daha spesifik belirtin (örneğin tarih ve saat vererek).")
 
     event_to_delete = found_events[0]
-    event_id = event_to_delete['id']
-
-    # --- GÜVENİLİR YÖNTEM: ID'yi CACHE'e yazmak ---
-    call_context = user_call_context.get()
-    if call_context and (call_sid := call_context.get("call_sid")):
-        cache_set_value(call_sid, "cancellation_event_id", event_id)
-        logger.info(f"İptal edilecek event_id ({event_id}) {call_sid} için cache'e kaydedildi.")
-    else:
-        logger.warning("call_sid bulunamadı, event_id cache'e kaydedilemedi!")
-        return "Sistemsel bir hata oluştu: Arama kimliği bulunamadı."
-    # --- BİTİŞ ---
 
     # Agent'a sadece ve sadece kullanıcıya soracağı soruyu döndürüyoruz.
     user_facing_question = f"Anladım. '{format_datetime_for_speech(event_to_delete['start'].get('dateTime'))}' zamanındaki '{event_to_delete['summary']}' başlıklı randevunuzu iptal etmek istediğinize emin misiniz?"
     return user_facing_question
 
 
-@tool
-async def confirm_cancellation(reason: str) -> str:
+@tool(args_schema=CancellationInput)
+async def confirm_cancellation(
+    owner_email: str,
+    reason: str,
+    appointment_date: Optional[str] = None,
+    appointment_time: Optional[str] = None,
+    event_id: Optional[str] = None,
+) -> str:
     """
     Kullanıcı bir randevuyu iptal etmeyi onayladıktan sonra, randevuyu takvimden kalıcı olarak silmek için kullanılır.
-    Bu araç, iptal edilecek randevunun kimliğini (ID) sistemden otomatik olarak bulur.
+    Bu araç, iptal edilecek randevuyu (event_id verilmediyse) tekrar bularak siler.
     'reason' parametresi kullanıcının onaylama ifadesidir (örneğin 'evet, onayla').
     """
     clinic = clinic_context.get()
 
-    # event_id'yi güvenli cache'den okuyoruz.
-    call_context = user_call_context.get()
-    call_sid = call_context.get("call_sid") if call_context else None
-    event_id = cache_get_value(call_sid, "cancellation_event_id") if call_sid else None
+    owner_email = (owner_email or "").strip().lower()
+    if not owner_email:
+        return "Randevunuzu iptal edebilmem için e-posta adresinizi paylaşır mısınız?"
 
-    logger.info(f"Tool 'confirm_cancellation' çağrıldı. Cache'den okunan Event ID: {event_id}")
+    # If caller didn't provide event_id, re-find deterministically using the same criteria.
+    if not event_id:
+        found_events = await svc.find_future_events(
+            clinic=clinic,
+            user_email=owner_email,
+            target_date=appointment_date,
+            target_time=appointment_time,
+        )
+        if not found_events:
+            return "İptal edilecek randevu bulunamadı. Lütfen tarih/saat veya e-posta bilgisini kontrol edin."
+        if len(found_events) > 1:
+            return "Birden fazla randevu buldum. Lütfen iptal etmek istediğiniz randevunun tarih ve saatini söyleyin."
+        event_id = found_events[0].get("id")
+
+    logger.info("Tool 'confirm_cancellation' çağrıldı. Event ID: %s (email=%s)", event_id, owner_email)
 
     if not event_id:
         return "İptal edilecek randevu bulunamadı. Lütfen işlemi baştan başlatın."
@@ -214,9 +221,6 @@ async def confirm_cancellation(reason: str) -> str:
         except Exception as e:
             logger.error(f"Randevu Google'dan silindi ANCAK yerel DB'den silinemedi: {e}")
         
-        # Başarılı olunca cache'i de temizleyebiliriz
-        if call_sid:
-            cache_set_value(call_sid, "cancellation_event_id", None)
         return "Randevunuz başarıyla iptal edildi. Başka bir konuda yardımcı olabilir miyim?"
     else:
         return "Randevu silinirken bir hata oluştu veya randevu zaten silinmiş olabilir."

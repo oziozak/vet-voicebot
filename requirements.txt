@@ -134,7 +134,6 @@ python-multipart==0.0.20
 pytz==2025.2
 PyYAML==6.0.2
 RapidFuzz==3.13.0
-redis==6.4.0
 referencing==0.36.2
 regex==2024.11.6
 requests==2.32.4

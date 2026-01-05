@@ -158,12 +158,46 @@ class FindCancellationInput(BaseModel):
         return v
 
 class CancellationInput(BaseModel):
-    event_id: str
+    owner_email: str
     reason: str
+    appointment_date: str | None = None
+    appointment_time: str | None = None
+    event_id: str | None = None
+
+    @fv("owner_email", mode="before")
+    def _email_ok(cls, v: str) -> str:
+        v = (v or "").strip().lower()
+        if not _EMAIL_RE.match(v):
+            raise ValueError("geçersiz e-posta")
+        return v
+
+    @fv("appointment_date", mode="before")
+    def _date_ok(cls, v: str | None) -> str | None:
+        if v is None or not str(v).strip():
+            return None
+        v = str(v).strip()
+        coerced = coerce_date_tr(v)
+        if coerced:
+            return coerced
+        dt.date.fromisoformat(v)
+        return v
+
+    @fv("appointment_time", mode="before")
+    def _time_ok(cls, v: str | None) -> str | None:
+        if v is None or not str(v).strip():
+            return None
+        v = str(v).strip()
+        coerced = coerce_time_tr(v)
+        if coerced:
+            return coerced
+        dt.time.fromisoformat(v)
+        return v
 
     @fv("event_id", "reason", mode="before")
-    def _not_blank(cls, v: str) -> str:
-        v = (v or "").strip()
+    def _strip_nonblank(cls, v):
+        if v is None:
+            return None
+        v = str(v).strip()
         if not v:
             raise ValueError("boş olamaz")
         return v

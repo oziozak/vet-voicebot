@@ -338,7 +338,7 @@ async def fetch_available_slots(clinic: ClinicCtx, day_iso: str) -> List[str]:
     # 3. Adım: Google Calendar'dan o günkü dolu zaman aralıklarını çek
     # IMPORTANT: If Google API fails transiently (e.g. SSLEOFError), do NOT poison cache with "0 slots".
     try:
-    busy_intervals = await calendar.list_busy_intervals(clinic.calendar_id, start_of_day, end_of_day)
+        busy_intervals = await calendar.list_busy_intervals(clinic.calendar_id, start_of_day, end_of_day)
     except Exception as e:
         logger.error(
             f"❌ Slot hesaplama sırasında Google FreeBusy hatası; cache güncellenmeyecek: clinic={clinic.id}, day={day_iso}, err={e}",

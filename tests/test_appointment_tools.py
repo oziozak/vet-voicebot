@@ -182,27 +182,18 @@ class TestCancellationTools:
         clinic_context.reset(token)
 
         # ASSERT
-        assert "event_id='EVENT123'" in result
+        assert "iptal etmek istediğinize emin misiniz" in result
+        assert "Misket Aşı" in result
 
     async def test_confirm_cancellation_success(self, mocker, clinic_context_fixture):
         # ARRANGE
         mocker.patch('tools.appointments.calendar_client.delete_calendar_event', return_value=True)
+        mocker.patch('tools.appointments.svc.find_future_events', return_value=[{'id': 'EVENT123'}])
         token = clinic_context.set(clinic_context_fixture)
 
         # ACT
-        event_details = {
-            'summary': 'Test Event',
-            'description': 'Sahip: (test@example.com)',
-            'start': {'dateTime': '2025-09-10T11:00:00+03:00'}
-        }
-        mocker.patch('tools.appointments.calendar_client.get_event_details', return_value=event_details)
-        mocker.patch('tools.appointments.calendar_client.delete_calendar_event', return_value=True)
-
-        token = clinic_context.set(clinic_context_fixture)
-
-        # ACT
-        result = await appointment_tools.confirm_cancellation.ainvoke({"event_id": "EVENT123", "reason": "evet onayla"})
+        result = await appointment_tools.confirm_cancellation.ainvoke({"owner_email": "test@example.com", "reason": "evet onayla"})
         clinic_context.reset(token)
 
         # ASSERT
-        assert "Randevunuz takvimden başarıyla silinmiştir" in result
+        assert "Randevunuz başarıyla iptal edildi" in result

@@ -17,7 +17,7 @@ if [ $MIGRATE_CODE -ne 0 ]; then
   if echo "$MIGRATE_OUT" | grep -qE "DuplicateTableError|relation \"clinics\" already exists"; then
     echo "--> DB şeması zaten var görünüyor; alembic versiyonu damgalanıyor (b58b3ce27d19) ve tekrar deneniyor..."
     alembic stamp b58b3ce27d19
-    alembic upgrade head
+alembic upgrade head
   else
     echo "==> Migration failed"
     exit $MIGRATE_CODE

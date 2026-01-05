@@ -4,10 +4,13 @@ import logging
 from urllib.parse import quote_plus
 from settings import settings
 from twilio.twiml.voice_response import Gather
-import redis
 
 SPEECH_CACHE_TTL_SEC = 180
 logger = logging.getLogger(__name__)
+
+# Simple in-process cache (Redis removed).
+# Keyed by call_sid; stores a dict of values + expiration.
+_MEM_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 def build_action_url(path: str, caller_phone: str | None, clinic_id: str|None) -> str:
@@ -64,49 +67,29 @@ def _normalize_caller_phone(s: str | None, fallback: str | None = None) -> str |
     return s or None
 
 def cache_set_value(call_sid: str, key: str, value: any):
-    """Belirli bir arama için Redis cache'ine anahtar-değer çifti ekler."""
-    if not getattr(settings, "redis_client", None):
+    """Belirli bir arama için kısa ömürlü in-process cache'e anahtar-değer yazar."""
+    if not call_sid:
         return
-    # call_sid'yi ana anahtar, içindeki verileri bir sözlük olarak saklayacağız.
-    # Bu, tüm arama verilerini tek bir Redis anahtarında gruplamayı sağlar.
-    cache_key = f"cache:{call_sid}"
-
-    # Mevcut veriyi oku
-    try:
-        current_data_str = settings.redis_client.get(cache_key)  # type: ignore[union-attr]
-        current_data = json.loads(current_data_str) if current_data_str else {}
-    except (json.JSONDecodeError, TypeError):
-        current_data = {}
-    except redis.exceptions.RedisError as e:
-        logger.warning("⚠️ Redis unavailable in cache_set_value (key=%s): %s", key, e)
-        return
-
-    # Yeni değeri ekle/güncelle
-    current_data[key] = value
-
-    # Güncellenmiş sözlüğü JSON formatında Redis'e yaz ve TTL ayarla
-    try:
-        settings.redis_client.setex(cache_key, SPEECH_CACHE_TTL_SEC, json.dumps(current_data))  # type: ignore[union-attr]
-    except redis.exceptions.RedisError as e:
-        logger.warning("⚠️ Redis unavailable in cache_set_value (setex key=%s): %s", key, e)
+    now = time.time()
+    expires_at = now + SPEECH_CACHE_TTL_SEC
+    _, current = _MEM_CACHE.get(call_sid, (0.0, {}))
+    if not isinstance(current, dict):
+        current = {}
+    current[key] = value
+    _MEM_CACHE[call_sid] = (expires_at, current)
 
 
 def cache_get_value(call_sid: str, key: str) -> any:
-    """Belirli bir arama için Redis cache'den bir değeri okur."""
-    if not getattr(settings, "redis_client", None):
+    """Belirli bir arama için kısa ömürlü in-process cache'den değer okur."""
+    if not call_sid:
         return None
-    cache_key = f"cache:{call_sid}"
-
-    try:
-        data_str = settings.redis_client.get(cache_key)  # type: ignore[union-attr]
-    except redis.exceptions.RedisError as e:
-        logger.warning("⚠️ Redis unavailable in cache_get_value (key=%s): %s", key, e)
+    entry = _MEM_CACHE.get(call_sid)
+    if not entry:
         return None
-    if not data_str:
+    expires_at, data = entry
+    if time.time() > expires_at:
+        _MEM_CACHE.pop(call_sid, None)
         return None
-
-    try:
-        data = json.loads(data_str)
-        return data.get(key)
-    except (json.JSONDecodeError, TypeError):
+    if not isinstance(data, dict):
         return None
+    return data.get(key)

@@ -28,6 +28,7 @@ from validators import (
     validate_time_format,
     validate_phone_number,
 )
+from transaction_utils import DatabaseTransaction, safe_commit
 
 
 class DashboardAppointment(BaseModel):
@@ -296,13 +297,18 @@ async def delete_appointment_from_dashboard(
     """
     Verilen event_id'ye göre randevuyu takvimden siler.
     
+    Transaction handling:
+    1. Find appointment in local database
+    2. Delete from Google Calendar
+    3. Delete from local database with proper rollback on failure
+    
     Path parameters are validated:
     - clinic_slug: lowercase alphanumeric with hyphens
     - event_id: max 255 characters, no path traversal
     """
     logger.info(f"Dashboard üzerinden '{event_id}' ID'li randevu siliniyor.")
 
-    # Önce randevuyu bulup idempotency key'ini oluştur
+    # 1. Önce randevuyu bulup bilgilerini kaydet (rollback için gerekli)
     appointment_stmt = select(Appointment).where(
         Appointment.google_calendar_event_id == event_id,
         Appointment.clinic_id == int(clinic.id)
@@ -315,40 +321,64 @@ async def delete_appointment_from_dashboard(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"{event_id} ID'li randevu yerel veritabanında bulunamadı."
         )
+    
+    # Rollback için appointment bilgilerini sakla
+    appointment_info = {
+        "user_id": appointment.user_id,
+        "pet_id": appointment.pet_id,
+        "service_name": appointment.service_name,
+        "start_time": appointment.start_time,
+    }
 
-    # 1. Google'dan sil
-    success = await calendar_client.delete_calendar_event(clinic=clinic, event_id=event_id)
-    if not success:
+    # 2. Google Calendar'dan sil
+    google_success = await calendar_client.delete_calendar_event(clinic=clinic, event_id=event_id)
+    if not google_success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"{event_id} ID'li randevu Google Calendar'da bulunamadı."
         )
 
-    # 2. Kendi Veritabanımızdan Sil
-    try:
-        stmt = (
-            delete(Appointment)
-            .where(
-                Appointment.google_calendar_event_id == event_id,
-                Appointment.clinic_id == int(clinic.id)
+    # 3. Yerel veritabanından sil (transaction ile)
+    async with DatabaseTransaction(db, f"delete appointment {event_id}") as tx:
+        try:
+            # Randevuyu sil
+            stmt = (
+                delete(Appointment)
+                .where(
+                    Appointment.google_calendar_event_id == event_id,
+                    Appointment.clinic_id == int(clinic.id)
+                )
             )
-        )
-        await db.execute(stmt)
-        await db.commit()
-        logger.info(f"Randevu (Event ID: {event_id}) yerel veritabanından da silindi.")
-        
-        # 3. İdempotency key'ini de sil
-        idempotency_key = f"{clinic.id}:{appointment.user_id}:{appointment.pet_id}:{appointment.service_name}:{appointment.start_time.isoformat()}"
-        await remove_idempotent_key(db, idempotency_key)
-        logger.info(f"İdempotency key silindi: {idempotency_key}")
-        
-        # 4. Slot cache'e slot ekle (randevu silindi, slot müsait oldu)
-        slot_time = appointment.start_time.strftime("%H:%M")
-        day_iso = appointment.start_time.strftime("%Y-%m-%d")
+            await db.execute(stmt)
+            
+            # İdempotency key'ini sil
+            idempotency_key = f"{clinic.id}:{appointment_info['user_id']}:{appointment_info['pet_id']}:{appointment_info['service_name']}:{appointment_info['start_time'].isoformat()}"
+            await remove_idempotent_key(db, idempotency_key)
+            
+            # Transaction commit edilecek (auto_commit=True)
+            logger.info(f"Randevu (Event ID: {event_id}) başarıyla silindi.")
+            
+        except Exception as e:
+            # Database silme başarısız oldu
+            # Google'dan zaten silindi, bu bir veri tutarsızlığı durumu
+            logger.error(
+                f"KRİTİK: Randevu Google'dan silindi ANCAK yerel DB'den silinemedi! "
+                f"Event ID: {event_id}, Hata: {e}",
+                exc_info=True
+            )
+            # Rollback transaction
+            await tx.rollback()
+            # Hatayı logla ama kullanıcıya başarılı dön (Google'dan silindi çünkü)
+            # Admin notification sistemi varsa burada bildirim gönder
+
+    # 4. Slot cache'e slot ekle (randevu silindi, slot müsait oldu)
+    try:
+        slot_time = appointment_info['start_time'].strftime("%H:%M")
+        day_iso = appointment_info['start_time'].strftime("%Y-%m-%d")
         add_slot(str(clinic.id), day_iso, slot_time)
-        
+        logger.debug(f"Slot cache güncellendi: {day_iso} {slot_time}")
     except Exception as e:
-        logger.error(f"Randevu Google'dan silindi ANCAK yerel DB'den silinemedi: {e}")
-        # Bu durumda admin'e bir uyarı göndermek iyi olabilir.
+        # Cache hatası kritik değil, logla ve devam et
+        logger.warning(f"Slot cache güncellenemedi: {e}")
 
     return None

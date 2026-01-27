@@ -2,6 +2,11 @@ import pytest
 import pytest_asyncio
 import asyncio
 import os
+
+# Set test environment before importing app/settings
+os.environ.setdefault("APP_ENV", "development")
+os.environ.setdefault("DEBUG", "true")
+
 from main import app
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.pool import StaticPool

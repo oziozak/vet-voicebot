@@ -9,6 +9,7 @@ from observability import configure_logging
 from database import create_tables, engine, Base
 from settings import settings
 from rate_limiting import setup_rate_limiting
+from exception_handlers import setup_exception_handlers
 from api.routers import router_auth, dashboard, services, clinics, superadmin, superadmin_templates
 
 # Logging'i en başta yapılandır
@@ -62,6 +63,9 @@ app.add_middleware(
 
 # Setup rate limiting to protect against abuse
 setup_rate_limiting(app)
+
+# Setup global exception handlers to prevent information leakage
+setup_exception_handlers(app)
 
 # Auth router'ını anasayfada çalışacak şekilde prefix olmadan ekliyoruz.
 app.include_router(router_auth.router, prefix="", tags=["Authentication and Pages"])

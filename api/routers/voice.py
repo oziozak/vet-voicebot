@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from rate_limiting import limiter, VOICE_LIMIT
 from agent import LangChainAgent
 from context import user_call_context
 from database import ConversationLog, find_clinic_by_twilio_number, find_user_by_phone, get_async_session
@@ -125,11 +126,14 @@ def _chat_history_from_vapi_messages(messages: list[dict]) -> list:
 
 
 @router.post("/api/vapi/chat/completions")
+@limiter.limit(VOICE_LIMIT)
 async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get_async_session)):
     """
     Vapi.ai Custom LLM endpoint (OpenAI-compatible JSON).
     - Input: Vapi sends OpenAI-like payload with `messages` + `call` metadata.
     - Output: OpenAI Chat Completions-like JSON with `choices[0].message.content`.
+    
+    Rate limited to prevent abuse (each call costs money via OpenAI/Twilio).
     """
     try:
         payload = await request.json()
@@ -295,13 +299,23 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     # ContextVar for tools
     ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
     try:
+        # Provide structured user context to the agent (critical for owner_phone rule in prompt).
+        # This prevents the agent from inventing phone numbers and reduces need for email capture.
+        user_context_payload = {
+            "owner": {
+                "phone": caller_phone,
+                "full_name": getattr(user, "full_name", None) if user is not None else None,
+                "email": getattr(user, "email", None) if user is not None else None,
+            },
+            "is_known_customer": bool(user is not None),
+        }
         logger.info("🤖 Agent running (Vapi)...")
         result = await agent.run(
             user_input=user_input,
             clinic=clinic,
             chat_history=chat_history,
             long_term_memory=long_term_memory,
-            user_context="",
+            user_context=json.dumps(user_context_payload, ensure_ascii=False),
         )
         agent_reply = (result or {}).get("output") or ""
         status = (result or {}).get("status") or "continue"

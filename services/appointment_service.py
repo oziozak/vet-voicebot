@@ -20,6 +20,23 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
+def create_safe_background_task(coro, task_name: str = "background_task"):
+    """
+    Creates an asyncio task that catches and logs exceptions instead of crashing silently.
+
+    Args:
+        coro: The coroutine to run as a background task
+        task_name: A descriptive name for logging purposes
+    """
+    async def safe_wrapper():
+        try:
+            await coro
+        except Exception as e:
+            logger.error(f"Background task '{task_name}' failed: {e}", exc_info=True)
+
+    return asyncio.create_task(safe_wrapper())
+
+
 logger.info(f"📄 Using service account file: {settings.GOOGLE_APPLICATION_CREDENTIALS}")
 
 # "Meşgul Zaman Aralığı" için bir tip tanımı
@@ -122,24 +139,26 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
                     await db.commit()
                     logger.info(f"Randevu, {new_db_appointment.id} ID ile yerel veritabanına kaydedildi.")
             except Exception as db_error:
-                # DB kaydı başarısız olursa logla, ama işlemi durdurma
+                # Log the error and re-raise to avoid silent failures
                 if "UNIQUE constraint failed" in str(db_error):
                     logger.warning(f"⚠️ Google Calendar event ID zaten veritabanında mevcut: {event.get('id')} - Randevu Google'da oluşturuldu, DB kaydı atlanıyor.")
                 else:
-                    logger.error(f"Google randevusu oluşturuldu (ID: {event.get('id')}) ANCAK veritabanına kayıtta hata oluştu: {db_error}")
+                    logger.error(f"Google randevusu oluşturuldu (ID: {event.get('id')}) ANCAK veritabanına kayıtta hata oluştu: {db_error}", exc_info=True)
+                    raise
             
             # E-POSTA GÖNDERİMİ (SendGrid ile arkaplanda)
             # event.get("htmlLink") takvime ekleme linkini içerir
             if owner_email and event.get("htmlLink"):
                 # E-postayı arkaplanda gönder, ana akışı tıkamasın
-                asyncio.create_task(
+                create_safe_background_task(
                     send_appointment_email(
                         clinic=clinic,
                         recipient_email=owner_email,
                         summary=summary,
                         start_time_str=human_time,
                         event_link=event.get("htmlLink")
-                    )
+                    ),
+                    task_name=f"send_appointment_email:{owner_email}"
                 )
 
             return {"status": "success", "event_link": event.get("htmlLink"), "event_id": event.get("id"), "details": details}

@@ -25,7 +25,15 @@ from sqlalchemy.orm import selectinload
 logger_config.setup_logging()
 logger = logging.getLogger(__name__)
 
-cookie_transport = CookieTransport(cookie_name="vetiapp", cookie_max_age=3600)
+# Cookie transport with security settings
+# In production, cookies should be secure (HTTPS only) and httponly
+cookie_transport = CookieTransport(
+    cookie_name="vetiapp",
+    cookie_max_age=3600,
+    cookie_secure=not settings.DEBUG,  # Secure cookies in production (HTTPS only)
+    cookie_httponly=True,              # Prevent JavaScript access
+    cookie_samesite="lax",             # CSRF protection
+)
 
 def get_jwt_strategy() -> JWTStrategy:
     return JWTStrategy(secret=settings.SECRET_KEY, lifetime_seconds=3600)
@@ -71,10 +79,16 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
         logger.info(f"User {user.id} has registered.")
 
     async def on_after_forgot_password(self, user: User, token: str, request: Optional[Request] = None):
-        logger.info(f"User {user.id} has forgot their password. Reset token: {token}")
+        # SECURITY: Never log password reset tokens - they can be used to compromise accounts
+        logger.info(f"Password reset requested for user {user.id}")
+        # TODO: Send password reset email here using the token
+        # Example: await send_password_reset_email(user.email, token)
 
     async def on_after_request_verify(self, user: User, token: str, request: Optional[Request] = None):
-        logger.info(f"Verification requested for user {user.id}. Verification token: {token}")
+        # SECURITY: Never log verification tokens
+        logger.info(f"Email verification requested for user {user.id}")
+        # TODO: Send verification email here using the token
+        # Example: await send_verification_email(user.email, token)
 
     async def get_by_email(self, email: str) -> Optional[User]:
         statement = (

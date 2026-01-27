@@ -26,7 +26,54 @@ import uuid
 logger = logging.getLogger(__name__)
 load_dotenv()
 
-engine = create_async_engine(settings.DATABASE_URL)
+
+def _create_engine():
+    """
+    Create the async database engine with proper connection pooling.
+    
+    Pool settings (configurable via environment variables):
+    - DB_POOL_SIZE: Number of connections to keep open (default 20)
+    - DB_MAX_OVERFLOW: Extra connections allowed during traffic spikes (default 10)
+    - DB_POOL_RECYCLE: Refresh connections after N seconds (default 1800 = 30 min)
+    - DB_POOL_TIMEOUT: Wait time for available connection (default 30 sec)
+    """
+    database_url = settings.DATABASE_URL
+    
+    # SQLite doesn't support connection pooling the same way
+    if "sqlite" in database_url:
+        logger.info("Using SQLite database (limited pooling)")
+        return create_async_engine(
+            database_url,
+            echo=settings.DEBUG,  # Log SQL queries in debug mode
+            pool_pre_ping=True,
+        )
+    
+    # PostgreSQL and other databases: full connection pooling
+    logger.info(
+        f"Creating database engine with connection pooling: "
+        f"pool_size={settings.DB_POOL_SIZE}, max_overflow={settings.DB_MAX_OVERFLOW}, "
+        f"pool_recycle={settings.DB_POOL_RECYCLE}s"
+    )
+    return create_async_engine(
+        database_url,
+        echo=settings.DEBUG,  # Log SQL queries in debug mode
+        # Connection pool settings (from environment)
+        pool_size=settings.DB_POOL_SIZE,
+        max_overflow=settings.DB_MAX_OVERFLOW,
+        pool_pre_ping=True,    # Check if connection is alive before using
+        pool_recycle=settings.DB_POOL_RECYCLE,
+        pool_timeout=settings.DB_POOL_TIMEOUT,
+        # Connection health settings for PostgreSQL
+        connect_args={
+            "command_timeout": 60,     # Query timeout in seconds
+            "server_settings": {
+                "statement_timeout": "60000",  # 60 second statement timeout (milliseconds)
+            }
+        } if "postgresql" in database_url else {},
+    )
+
+
+engine = _create_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=AsyncSession, expire_on_commit=False)
 Base = declarative_base()
 metadata = MetaData()
@@ -358,6 +405,58 @@ async def find_or_create_user(
         if phone_norm:
             new_user.phone_number = phone_norm
 
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
+    return new_user
+
+
+async def find_or_create_guest_user_by_phone(
+        db: AsyncSession,
+        phone: str,
+        clinic_id: Optional[int],
+        name: str | None = None,
+) -> User:
+    """
+    Create/find a user using phone only (email is synthetic).
+    This enables SMS-only flows where capturing a real email is unreliable in voice.
+    """
+    phone_norm = normalize_phone(phone)
+    if not phone_norm:
+        raise ValueError("phone required to create guest user")
+
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+    # Deterministic synthetic email; globally unique enough and machine-recognizable.
+    synthetic_email = f"guest_{actual_clinic_id}_{phone_norm.lstrip('+')}@noemail.local"
+
+    # If already exists, update name/phone and return
+    result = await db.execute(
+        select(User)
+        .options(selectinload(User.oauth_accounts))
+        .filter(User.email == synthetic_email, User.clinic_id == actual_clinic_id)
+    )
+    user = result.unique().scalar_one_or_none()
+    if user:
+        updated = False
+        if name and user.full_name != name:
+            user.full_name = name
+            updated = True
+        if user.phone_number != phone_norm:
+            user.phone_number = phone_norm
+            updated = True
+        if updated:
+            await db.commit()
+            await db.refresh(user)
+        return user
+
+    logger.info(f"Yeni guest kullanıcı oluşturuluyor (SMS-only): {synthetic_email}, Clinic: {actual_clinic_id}")
+    new_user = User(
+        email=synthetic_email,
+        full_name=name,
+        clinic_id=actual_clinic_id,
+        role="customer",
+        phone_number=phone_norm,
+    )
     db.add(new_user)
     await db.commit()
     await db.refresh(new_user)

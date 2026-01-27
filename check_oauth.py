@@ -1,19 +1,26 @@
-# check_oauth.py (Hardcoded Test Versiyonu)
+# check_oauth.py - OAuth debugging utility
+# WARNING: This is a debugging tool only - do not use in production
 import httpx
 import os
 import sys
 from urllib.parse import unquote
+from dotenv import load_dotenv
 
-# --- DEĞİŞİKLİK BURADA ---
-# Değişkenleri doğrudan kodun içine yazıyoruz.
-# Lütfen tırnak işaretlerinin içinde kaldığından emin olun.
+# Load environment variables
+load_dotenv()
 
-CLIENT_ID = '772176391819-qrqk06q0s47lk1sh8nrh7nhi95oe517o.apps.googleusercontent.com'
-CLIENT_SECRET = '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'  # Bir önceki mesajda paylaştığınız YENİ secret
+# Get credentials from environment variables - NEVER hardcode secrets
+CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
+CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
 
-# -------------------------
+if not CLIENT_ID or not CLIENT_SECRET:
+    print("ERROR: GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set in environment variables or .env file")
+    print("Set them in your .env file:")
+    print("  GOOGLE_CLIENT_ID=your-client-id")
+    print("  GOOGLE_CLIENT_SECRET=your-client-secret")
+    sys.exit(1)
 
-REDIRECT_URI = "https://vet-voicebot.onrender.com/auth/google/callback"
+REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "https://vet-voicebot.onrender.com/auth/google/callback")
 
 
 def get_token(auth_code: str):

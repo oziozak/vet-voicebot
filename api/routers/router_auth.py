@@ -12,6 +12,7 @@ from auth import fastapi_users, google_oauth_client, custom_redirect_backend
 from database import User, get_async_session
 from schemas import UserRead, UserUpdate, UserCreate, ClinicCtx
 from api.dependencies import get_current_personel_user, get_clinic_ctx_from_request, verify_clinic_access, get_current_superadmin_user
+from validators import ClinicSlugPath
 
 router = APIRouter()
 
@@ -96,7 +97,7 @@ async def root(request: Request):
 
 @router.get("/clinic/{clinic_slug}/dashboard", response_class=HTMLResponse)
 async def get_dashboard(
-        clinic_slug: str,
+        clinic_slug: ClinicSlugPath,
         request: Request,
         user: User = Depends(get_current_personel_user),
         clinic: ClinicCtx = Depends(get_clinic_ctx_from_request),
@@ -108,7 +109,7 @@ async def get_dashboard(
     return templates.TemplateResponse("dashboard.html", {
         "request": request,
         "user": user,
-        "clinic_slug": clinic_slug  # 👈 Template'e gönder
+        "clinic_slug": clinic_slug
     })
 
 
@@ -119,7 +120,7 @@ async def superadmin_page(request: Request, user: User = Depends(get_current_sup
 
 @router.get("/clinic/{clinic_slug}/services", response_class=HTMLResponse)
 async def get_services_page(
-        clinic_slug: str,
+        clinic_slug: ClinicSlugPath,
         request: Request,
         user: User = Depends(get_current_personel_user),
         clinic: ClinicCtx = Depends(get_clinic_ctx_from_request),
@@ -131,13 +132,13 @@ async def get_services_page(
     return templates.TemplateResponse("services.html", {
         "request": request,
         "user": user,
-        "clinic_slug": clinic_slug  # 👈 Template'e gönder
+        "clinic_slug": clinic_slug
     })
 
 
 @router.get("/clinic/{clinic_slug}/add-appointment", response_class=HTMLResponse)
 async def get_add_appointment_page(
-        clinic_slug: str,
+        clinic_slug: ClinicSlugPath,
         request: Request,
         user: User = Depends(get_current_personel_user),
         clinic: ClinicCtx = Depends(get_clinic_ctx_from_request),
@@ -149,5 +150,5 @@ async def get_add_appointment_page(
     return templates.TemplateResponse("appointment.html", {
         "request": request,
         "user": user,
-        "clinic_slug": clinic_slug  # 👈 Template'e gönder
+        "clinic_slug": clinic_slug
     })

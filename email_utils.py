@@ -1,6 +1,8 @@
 # email_utils.py (YENİ HALİ - SendGrid ile)
 import logging
 import asyncio
+from typing import Optional
+from fastapi import Request
 from sendgrid import SendGridAPIClient
 from sendgrid.helpers.mail import Mail
 from schemas import ClinicCtx
@@ -67,3 +69,131 @@ async def send_appointment_email(
     except Exception as e:
         logger.error(f"❌ E-posta gönderilirken kritik hata ({recipient_email}): {e}", exc_info=True)
         raise  # Exception'ı yukarı fırlat ki caller görebilsin
+
+
+async def send_password_reset_email(
+    email: str,
+    token: str,
+    request: Optional[Request] = None
+) -> bool:
+    """
+    Send password reset email using SendGrid.
+
+    Args:
+        email: Recipient email address
+        token: Password reset token from FastAPI-Users
+        request: Optional FastAPI request object
+
+    Returns:
+        True if email was sent successfully, False otherwise
+    """
+    if not settings.sendgrid_configured:
+        logger.warning("SendGrid not configured - password reset email not sent")
+        return False
+
+    # Construct reset URL
+    reset_url = f"{settings.PUBLIC_BASE_URL}/auth/reset-password?token={token}"
+
+    # Load template
+    try:
+        with open('templates/password_reset_email.html', 'r', encoding='utf-8') as f:
+            html_template = f.read()
+        html_content = html_template.format(
+            reset_url=reset_url,
+            expiration_hours=24
+        )
+    except FileNotFoundError:
+        logger.warning("Template file templates/password_reset_email.html not found, using fallback")
+        html_content = f"""
+        <html><body>
+        <p>Parola sifirlama linkiniz:</p>
+        <p><a href='{reset_url}'>{reset_url}</a></p>
+        <p>Bu link 24 saat gecerlidir.</p>
+        </body></html>
+        """
+
+    message = Mail(
+        from_email=(settings.SENDGRID_FROM_EMAIL, settings.SENDGRID_FROM_NAME),
+        to_emails=email,
+        subject="Parola Sifirlama Talebi",
+        html_content=html_content
+    )
+
+    try:
+        logger.info(f"Sending password reset email to {email}")
+        sg = SendGridAPIClient(settings.SENDGRID_API_KEY)
+        response = await asyncio.to_thread(sg.send, message)
+
+        if response.status_code in [200, 202]:
+            logger.info(f"Password reset email sent successfully to {email}")
+            return True
+        else:
+            logger.error(f"Failed to send password reset email (Status: {response.status_code})")
+            return False
+    except Exception as e:
+        logger.error(f"Error sending password reset email to {email}: {e}", exc_info=True)
+        return False
+
+
+async def send_verification_email(
+    email: str,
+    token: str,
+    request: Optional[Request] = None
+) -> bool:
+    """
+    Send email verification email using SendGrid.
+
+    Args:
+        email: Recipient email address
+        token: Verification token from FastAPI-Users
+        request: Optional FastAPI request object
+
+    Returns:
+        True if email was sent successfully, False otherwise
+    """
+    if not settings.sendgrid_configured:
+        logger.warning("SendGrid not configured - verification email not sent")
+        return False
+
+    # Construct verify URL
+    verify_url = f"{settings.PUBLIC_BASE_URL}/auth/verify?token={token}"
+
+    # Load template
+    try:
+        with open('templates/verification_email.html', 'r', encoding='utf-8') as f:
+            html_template = f.read()
+        html_content = html_template.format(
+            verify_url=verify_url,
+            expiration_hours=24
+        )
+    except FileNotFoundError:
+        logger.warning("Template file templates/verification_email.html not found, using fallback")
+        html_content = f"""
+        <html><body>
+        <p>E-posta dogrulama linkiniz:</p>
+        <p><a href='{verify_url}'>{verify_url}</a></p>
+        <p>Bu link 24 saat gecerlidir.</p>
+        </body></html>
+        """
+
+    message = Mail(
+        from_email=(settings.SENDGRID_FROM_EMAIL, settings.SENDGRID_FROM_NAME),
+        to_emails=email,
+        subject="E-posta Adresinizi Dogrulayin",
+        html_content=html_content
+    )
+
+    try:
+        logger.info(f"Sending verification email to {email}")
+        sg = SendGridAPIClient(settings.SENDGRID_API_KEY)
+        response = await asyncio.to_thread(sg.send, message)
+
+        if response.status_code in [200, 202]:
+            logger.info(f"Verification email sent successfully to {email}")
+            return True
+        else:
+            logger.error(f"Failed to send verification email (Status: {response.status_code})")
+            return False
+    except Exception as e:
+        logger.error(f"Error sending verification email to {email}: {e}", exc_info=True)
+        return False

@@ -99,9 +99,11 @@ class Settings:
     # SECURITY (Critical - must be set properly in production)
     # ============================================================================
     # SECRET_KEY is required - no default in production
+    # Accepts both SECRET_KEY and SECRET for backward compatibility
     @property
     def SECRET_KEY(self) -> str:
-        key = os.getenv("SECRET_KEY")
+        # Check both SECRET_KEY and SECRET (fallback for backward compatibility)
+        key = os.getenv("SECRET_KEY") or os.getenv("SECRET")
         if not key or key.strip() == "":
             if self.is_production:
                 raise ValueError(

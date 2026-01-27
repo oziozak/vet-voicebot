@@ -1,7 +1,7 @@
 # api/routers/dashboard.py (TAM VE DOĞRU HALİ)
 
 import logging
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
@@ -12,6 +12,7 @@ import re
 import datetime
 import pytz
 
+from rate_limiting import limiter, API_LIMIT
 from database import get_async_session, find_or_create_user, find_or_create_pet, Appointment, remove_idempotent_key, Clinic, User
 import database
 from api.dependencies import get_current_personel_user, get_clinic_ctx_from_request  # Güncellendi
@@ -53,7 +54,9 @@ router = APIRouter(
 
 
 @router.get("/{clinic_slug}/appointments", response_model=List[DashboardAppointment])
+@limiter.limit(API_LIMIT)
 async def get_all_appointments_for_dashboard(
+        request: Request,
         clinic_slug: str,
         db: AsyncSession = Depends(get_async_session),
         clinic: ClinicCtx = Depends(get_clinic_ctx_from_request)  # <-- DEĞİŞİKLİK 1
@@ -105,7 +108,9 @@ async def get_all_appointments_for_dashboard(
 
 
 @router.post("/{clinic_slug}/appointments", response_model=DashboardAppointment, status_code=status.HTTP_201_CREATED)
+@limiter.limit(API_LIMIT)
 async def create_manual_appointment(
+        request: Request,
         clinic_slug: str,
         request_data: AppointmentCreateRequest,
         db: AsyncSession = Depends(get_async_session),
@@ -238,7 +243,9 @@ async def create_manual_appointment(
 
 
 @router.delete("/{clinic_slug}/appointments/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit(API_LIMIT)
 async def delete_appointment_from_dashboard(
+        request: Request,
         clinic_slug: str,
         event_id: str,
         db: AsyncSession = Depends(get_async_session),

@@ -8,6 +8,7 @@ from scheduler import initialize_scheduler
 from observability import configure_logging
 from database import create_tables, engine, Base
 from settings import settings
+from rate_limiting import setup_rate_limiting
 from api.routers import router_auth, dashboard, services, clinics, superadmin, superadmin_templates
 
 # Logging'i en başta yapılandır
@@ -59,6 +60,9 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-Clinic-Slug", "X-Request-ID"],
 )
 
+# Setup rate limiting to protect against abuse
+setup_rate_limiting(app)
+
 # Auth router'ını anasayfada çalışacak şekilde prefix olmadan ekliyoruz.
 app.include_router(router_auth.router, prefix="", tags=["Authentication and Pages"])
 
@@ -77,6 +81,19 @@ app.include_router(superadmin.router, prefix="/superadmin")
 # Superadmin Template routes - prefix ile ekliyoruz
 app.include_router(superadmin_templates.router, prefix="/superadmin")
 # voice_router ile ilgili satır buradan tamamen kaldırıldı.
+
+# Health check endpoint for load balancers and monitoring
+@app.get("/health", tags=["Health"])
+async def health_check():
+    """
+    Health check endpoint for load balancers and monitoring.
+    Returns 200 OK if the application is running.
+    """
+    return {
+        "status": "healthy",
+        "environment": settings.APP_ENV,
+    }
+
 
 if __name__ == "__main__":
     import uvicorn

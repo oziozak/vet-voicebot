@@ -16441,3 +16441,81 @@ ModuleNotFoundError: No module named 'typing.io'; 'typing' is not a package
 /Users/ozanozak/PycharmProjects/deneme/auth.py:67
 2026-02-08 13:14:59 - WARNING - [exception_handlers] - HTTP 404 | request_id=7fe524a6 | path=/api/v1/users/me | detail=Not Found
 /Users/ozanozak/PycharmProjects/deneme/exception_handlers.py:94
+2026-02-08 13:29:15 - INFO - [main] - Uygulama kapanış süreci (lifespan) tamamlandı.
+/Users/ozanozak/PycharmProjects/deneme/main.py:43
+2026-02-08 13:29:15 - INFO - [main] - Database connections disposed.
+/Users/ozanozak/PycharmProjects/deneme/main.py:46
+2026-02-08 13:29:18 - INFO - [logger_config] - Logging configured: level=DEBUG, env=development, pii_redaction=True
+/Users/ozanozak/PycharmProjects/deneme/logger_config.py:171
+2026-02-08 13:29:18 - INFO - [main] - Application starting in development mode
+/Users/ozanozak/PycharmProjects/deneme/main.py:23
+2026-02-08 13:29:20 - INFO - [utils] - ⏳ Zemberek NLP motoru merkezi yerden başlatılıyor...
+/Users/ozanozak/PycharmProjects/deneme/utils.py:73
+2026-02-08 13:29:20 - ERROR - [utils] - HATA: Zemberek başlatılamadı. Hata: No module named 'typing.io'; 'typing' is not a package
+/Users/ozanozak/PycharmProjects/deneme/utils.py:81
+Traceback (most recent call last):
+  File "/Users/ozanozak/PycharmProjects/deneme/utils.py", line 76, in initialize_zemberek
+    from zemberek import TurkishMorphology
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/zemberek/__init__.py", line 1, in <module>
+    from .morphology import TurkishMorphology
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/zemberek/morphology/__init__.py", line 1, in <module>
+    from .turkish_morphology import TurkishMorphology
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/zemberek/morphology/turkish_morphology.py", line 16, in <module>
+    from zemberek.tokenization import TurkishTokenizer
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/zemberek/tokenization/__init__.py", line 1, in <module>
+    from .turkish_tokenizer import TurkishTokenizer
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/zemberek/tokenization/turkish_tokenizer.py", line 2, in <module>
+    from antlr4.InputStream import InputStream
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/antlr4/__init__.py", line 6, in <module>
+    from antlr4.CommonTokenStream import CommonTokenStream
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/antlr4/CommonTokenStream.py", line 33, in <module>
+    from antlr4.Lexer import Lexer
+  File "/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/antlr4/Lexer.py", line 12, in <module>
+    from typing.io import TextIO
+ModuleNotFoundError: No module named 'typing.io'; 'typing' is not a package
+2026-02-08 13:29:20 - WARNING - [tools.nlp] - Zemberek başlatılamadı: No module named 'typing.io'; 'typing' is not a package
+/Users/ozanozak/PycharmProjects/deneme/tools/nlp.py:34
+2026-02-08 13:29:20 - INFO - [api.routers.voice] - ✅ LangChainAgent başarıyla yüklendi
+/Users/ozanozak/PycharmProjects/deneme/api/routers/voice.py:98
+2026-02-08 13:29:20 - INFO - [main] - Voice router başarıyla import edildi
+/Users/ozanozak/PycharmProjects/deneme/main.py:30
+2026-02-08 13:29:20 - INFO - [rate_limiting] - Rate limiting configured successfully
+/Users/ozanozak/PycharmProjects/deneme/rate_limiting.py:116
+2026-02-08 13:29:20 - INFO - [rate_limiting] - Rate limits: AUTH=5/minute, VOICE=30/minute, API=100/minute
+/Users/ozanozak/PycharmProjects/deneme/rate_limiting.py:119
+2026-02-08 13:29:20 - INFO - [exception_handlers] - Global exception handlers configured
+/Users/ozanozak/PycharmProjects/deneme/exception_handlers.py:212
+2026-02-08 13:29:20 - INFO - [main] - ✅ Voice router başarıyla eklendi
+/Users/ozanozak/PycharmProjects/deneme/main.py:83
+2026-02-08 13:29:20 - INFO - [main] - Uygulama başlangıç süreci (lifespan) başlıyor...
+/Users/ozanozak/PycharmProjects/deneme/main.py:38
+2026-02-08 13:29:20 - INFO - [apscheduler.scheduler] - Adding job tentatively -- it will be properly scheduled when the scheduler starts
+/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/apscheduler/schedulers/base.py:507
+2026-02-08 13:29:20 - INFO - [scheduler] - Slot cache job scheduled (hourly).
+/Users/ozanozak/PycharmProjects/deneme/scheduler.py:219
+2026-02-08 13:29:20 - INFO - [apscheduler.scheduler] - Adding job tentatively -- it will be properly scheduled when the scheduler starts
+/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/apscheduler/schedulers/base.py:507
+2026-02-08 13:29:20 - INFO - [apscheduler.scheduler] - Added job "warm_cache_for_horizon" to job store "default"
+/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/apscheduler/schedulers/base.py:1090
+2026-02-08 13:29:20 - INFO - [apscheduler.scheduler] - Added job "check_and_send_reminders" to job store "default"
+/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/apscheduler/schedulers/base.py:1090
+2026-02-08 13:29:20 - INFO - [apscheduler.scheduler] - Scheduler started
+/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/apscheduler/schedulers/base.py:214
+2026-02-08 13:29:20 - INFO - [scheduler] - ✅ Zamanlayıcı (Scheduler) başarıyla başlatıldı.
+/Users/ozanozak/PycharmProjects/deneme/scheduler.py:230
+2026-02-08 13:29:20 - DEBUG - [apscheduler.scheduler] - Looking for jobs to run
+/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/apscheduler/schedulers/base.py:1151
+2026-02-08 13:29:20 - DEBUG - [apscheduler.scheduler] - Next wakeup is due at 2026-02-08 14:29:20.860135+03:00 (in 3599.997492 seconds)
+/opt/homebrew/Caskroom/miniconda/base/lib/python3.13/site-packages/apscheduler/schedulers/base.py:1258
+2026-02-08 13:29:50 - INFO - [auth] - OAuth callback for email <EMAIL_REDACTED> from google
+/Users/ozanozak/PycharmProjects/deneme/auth.py:123
+2026-02-08 13:29:50 - INFO - [auth] - Linking OAuth account google to user 24fda725-792d-4602-9837-0703a128fa20
+/Users/ozanozak/PycharmProjects/deneme/auth.py:150
+2026-02-08 13:29:50 - INFO - [auth] - 🔐 CustomAuthBackend.login called for user: <EMAIL_REDACTED>, role: superadmin
+/Users/ozanozak/PycharmProjects/deneme/auth.py:50
+2026-02-08 13:29:50 - INFO - [auth] - 🚀 Redirecting superadmin <EMAIL_REDACTED> to /superadmin
+/Users/ozanozak/PycharmProjects/deneme/auth.py:54
+2026-02-08 13:29:50 - INFO - [auth] - 📍 Final redirect location: /superadmin
+/Users/ozanozak/PycharmProjects/deneme/auth.py:67
+2026-02-08 13:29:50 - WARNING - [exception_handlers] - HTTP 404 | request_id=6abac011 | path=/api/v1/users/me | detail=Not Found
+/Users/ozanozak/PycharmProjects/deneme/exception_handlers.py:94

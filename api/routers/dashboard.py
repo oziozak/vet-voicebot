@@ -13,7 +13,16 @@ import datetime
 import pytz
 
 from rate_limiting import limiter, API_LIMIT
-from database import get_async_session, find_or_create_user, find_or_create_pet, Appointment, remove_idempotent_key, Clinic, User
+from database import (
+    get_async_session,
+    find_or_create_user,
+    find_or_create_pet,
+    Appointment,
+    remove_idempotent_key,
+    Clinic,
+    User,
+    CallbackRequest,
+)
 import database
 from api.dependencies import get_current_personel_user, get_clinic_ctx_from_request  # Güncellendi
 from services import appointment_service as svc
@@ -382,3 +391,46 @@ async def delete_appointment_from_dashboard(
         logger.warning(f"Slot cache güncellenemedi: {e}")
 
     return None
+
+
+@router.get("/{clinic_slug}/callbacks")
+@limiter.limit(API_LIMIT)
+async def list_callbacks_for_dashboard(
+        request: Request,
+        clinic_slug: ClinicSlugPath,
+        db: AsyncSession = Depends(get_async_session),
+):
+    """List pending callback requests for the clinic, latest first."""
+    clinic = (
+        await db.execute(
+            select(Clinic).where(
+                Clinic.slug == clinic_slug,
+                Clinic.is_active == True,
+            )
+        )
+    ).scalar_one_or_none()
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+
+    callbacks = (
+        await db.execute(
+            select(CallbackRequest)
+            .where(
+                CallbackRequest.clinic_id == clinic.id,
+                CallbackRequest.status == "pending",
+            )
+            .order_by(CallbackRequest.created_at.desc())
+        )
+    ).scalars().all()
+
+    return [
+        {
+            "id": cb.id,
+            "caller_phone": cb.caller_phone,
+            "caller_name": cb.caller_name,
+            "reason": cb.reason,
+            "status": cb.status,
+            "created_at": cb.created_at.isoformat() if cb.created_at else None,
+        }
+        for cb in callbacks
+    ]

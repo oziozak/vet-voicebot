@@ -18,6 +18,7 @@ from context import user_call_context
 from database import ConversationLog, find_clinic_by_phone_number, find_user_by_phone, get_async_session
 from langchain_core.messages import AIMessage, HumanMessage
 from schemas import ClinicCtx
+from settings import settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Vapi Custom LLM"])
@@ -237,6 +238,9 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     call = payload.get("call") if isinstance(payload, dict) else None
     call = call if isinstance(call, dict) else {}
     call_id = call.get("id")
+    requested_model = payload.get("model") if isinstance(payload, dict) else None
+    requested_model = requested_model if isinstance(requested_model, str) and requested_model else "gpt-4o"
+    stream = bool(payload.get("stream")) if isinstance(payload, dict) else False
 
     # DEBUG: Log the call object structure to diagnose phone number extraction
     if call:
@@ -270,12 +274,22 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             logger.info(f"📞 Caller phone extracted from customer.name: {_safe_preview(caller_phone, 20)}")
     # Fallback for Web Call testing (browser-based, no phone number)
     if not caller_phone:
-        logger.warning("⚠️ Web Call detected: missing caller_phone. Using default test number.")
-        caller_phone = "+905555555555"
+        if settings.STRICT_TENANT_RESOLUTION:
+            logger.warning("⚠️ STRICT MODE: caller_phone missing, setting to None (SMS will be skipped)")
+            caller_phone = None
+        else:
+            logger.warning("⚠️ Web Call detected: missing caller_phone. Using default test number.")
+            caller_phone = "+905555555555"
 
     clinic_phone = phone_number_obj.get("number")
     # Fallback for Web Call testing
     if not clinic_phone:
+        if settings.STRICT_TENANT_RESOLUTION:
+            logger.error("❌ STRICT MODE: clinic_phone missing, rejecting request")
+            return _fallback_openai_json(
+                "Üzgünüm, salon bilgisi bulunamadı. Lütfen tekrar deneyin.",
+                model=requested_model,
+            )
         logger.warning("⚠️ Web Call detected: missing clinic_phone. Using default test number.")
         clinic_phone = "+908502425452"
 
@@ -283,10 +297,6 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     messages = payload.get("messages") if isinstance(payload, dict) else None
     messages = messages if isinstance(messages, list) else []
     user_input = _extract_last_user_input(messages)
-
-    requested_model = payload.get("model") if isinstance(payload, dict) else None
-    requested_model = requested_model if isinstance(requested_model, str) and requested_model else "gpt-4o"
-    stream = bool(payload.get("stream")) if isinstance(payload, dict) else False
 
     logger.info(
         "📞 Vapi call_id=%s caller_phone=%s clinic_phone=%s user_input=%s",

@@ -166,7 +166,7 @@ async def query_price(user_query: str) -> str:
 
 @tool
 async def query_price_beauty(user_query: str) -> str:
-    """Bir guzellik salonu hizmetinin (sac kesimi, manikur, fon gibi) fiyatini ogrenmek icin kullanilir. Kullanicinin sorusunu girdi olarak alir. Ornek: 'Sac kesimi ne kadar?'"""
+    """Bir güzellik salonu hizmetinin (sac kesimi, manikur, fon gibi) fiyatini ogrenmek icin kullanilir. Kullanicinin sorusunu girdi olarak alir. Ornek: 'Sac kesimi ne kadar?'"""
 
     increment_metric("tool_calls", {"tool": "query_price_beauty"})
     log_tool_start("query_price_beauty", user_query_preview=(user_query or "")[:64])

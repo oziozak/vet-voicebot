@@ -348,20 +348,6 @@ async def get_service_price_for_clinic(
     return None
 
 
-async def get_service_price_flat(db: AsyncSession, clinic_id: int | None, service_name: str) -> str | None:
-    """Get flat price for a service (used by beauty salons)."""
-    stmt = (
-        select(ClinicServicePrice.price)
-        .join(Service, Service.id == ClinicServicePrice.service_id)
-        .where(Service.service_name == service_name)
-    )
-    if clinic_id is not None:
-        stmt = stmt.where(ClinicServicePrice.clinic_id == clinic_id)
-
-    result = await db.execute(stmt)
-    return result.scalar_one_or_none()
-
-
 async def get_all_service_names(db: AsyncSession) -> List[str]:
     """Tüm hizmet isimlerini döndürür (katalog)"""
     result = await db.execute(select(Service.service_name))
@@ -381,6 +367,18 @@ async def get_service_price_flat(db: AsyncSession, clinic_id: Optional[int], ser
         )
     )
     return result.scalar_one_or_none()
+
+
+async def get_service_names_for_clinic(db: AsyncSession, clinic_id: int) -> List[str]:
+    """Return distinct service names priced for a specific clinic."""
+    result = await db.execute(
+        select(Service.service_name)
+        .join(ClinicServicePrice, Service.id == ClinicServicePrice.service_id)
+        .where(ClinicServicePrice.clinic_id == clinic_id)
+        .distinct()
+        .order_by(Service.service_name)
+    )
+    return result.scalars().all()
 
 
 async def find_or_create_user(

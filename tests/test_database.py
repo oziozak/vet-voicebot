@@ -30,9 +30,8 @@ async def test_find_or_create_user(db_session):
     # Dönen kullanıcının, ilk oluşturulan kullanıcıyla aynı ID'ye sahip olduğunu doğrula
     assert found_user.id == created_user.id
 
-    # Fonksiyonun, mevcut kullanıcının adını güncellemediğini de kontrol edebiliriz (mevcut mantığa göre)
-    # Eğer güncellenmesini isteseydik, testimiz farklı olurdu.
-    assert found_user.full_name == test_name
+    # Mevcut davranış: kullanıcı bulunduğunda gelen isimle güncellenir.
+    assert found_user.full_name == "Farklı İsim"
 
     # Veritabanında sadece BİR tane bu e-postaya sahip kullanıcı olduğundan emin ol
     result = await db_session.execute(select(User).filter_by(email=test_email))

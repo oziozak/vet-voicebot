@@ -12,6 +12,14 @@ import httpx
 import json
 import uuid
 import sys
+import os
+import pytest
+
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("RUN_INTEGRATION_TESTS") != "1",
+    reason="Integration test requires a running local API server",
+)
 
 # Configuration
 BASE_URL = "http://localhost:8000"

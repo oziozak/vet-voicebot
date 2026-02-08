@@ -1,6 +1,7 @@
 import pytest
 from unittest.mock import AsyncMock
 import uuid
+import asyncio
 
 from schemas import ClinicCtx
 from context import clinic_context
@@ -40,7 +41,10 @@ class TestBeautyCreateAppointment:
         mocker.patch("tools.appointments.database.find_user_by_phone", new_callable=AsyncMock, return_value=None)
         mocker.patch("tools.appointments.database.find_user_by_name", new_callable=AsyncMock, return_value=[])
         mocker.patch("tools.appointments.database.find_or_create_pet", new_callable=AsyncMock)
-        mocker.patch("tools.appointments.asyncio.create_task", lambda *args, **kwargs: None)
+        mocker.patch(
+            "tools.appointments.asyncio.create_task",
+            side_effect=lambda coro, *args, **kwargs: asyncio.get_running_loop().create_task(coro),
+        )
         mocker.patch("tools.appointments.verimor_send_sms", lambda *args, **kwargs: None)
 
         fake_user = User(id=uuid.uuid4(), email="test@example.com", full_name="Test User")
@@ -78,7 +82,10 @@ class TestBeautyCreateAppointment:
         mocker.patch("tools.appointments.database.find_user_by_phone", new_callable=AsyncMock, return_value=None)
         mocker.patch("tools.appointments.database.find_user_by_name", new_callable=AsyncMock, return_value=[])
         mocker.patch("tools.appointments.database.find_or_create_pet", new_callable=AsyncMock)
-        mocker.patch("tools.appointments.asyncio.create_task", lambda *args, **kwargs: None)
+        mocker.patch(
+            "tools.appointments.asyncio.create_task",
+            side_effect=lambda coro, *args, **kwargs: asyncio.get_running_loop().create_task(coro),
+        )
         mocker.patch("tools.appointments.verimor_send_sms", lambda *args, **kwargs: None)
 
         fake_user = User(id=uuid.uuid4(), email="test@example.com", full_name="Test User")
@@ -155,11 +162,11 @@ class TestBeautyPricingTool:
         result = await pricing_tools.query_price_beauty.ainvoke({"user_query": "Sac kesimi ne kadar?"})
         clinic_context.reset(token)
 
-        assert result == "'Sac Kesimi' hizmetinin ucreti: 250 TL Turk Lirasidir."
+        assert result == "'Sac Kesimi' hizmetinin ücreti: 250 TL Türk Lirasıdır."
 
     async def test_query_price_beauty_blank_query(self, mocker):
         token = clinic_context.set(_clinic_ctx("beauty"))
         result = await pricing_tools.query_price_beauty.ainvoke({"user_query": "   "})
         clinic_context.reset(token)
 
-        assert result == "Ne hakkinda fiyat bilgisi istediginizi anlayamadim."
+        assert result == "Ne hakkında fiyat bilgisi istediğinizi anlayamadım."

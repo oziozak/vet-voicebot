@@ -176,14 +176,14 @@ async def query_price_beauty(user_query: str) -> str:
         dur = (perf_counter() - _t0) * 1000
         observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "invalid"})
         log_tool_end("query_price_beauty", status="invalid", duration_ms=dur, reason="blank_query")
-        return "Ne hakkinda fiyat bilgisi istediginizi anlayamadim."
+        return "Ne hakkında fiyat bilgisi istediğinizi anlayamadım."
 
     clinic = clinic_context.get()
     if not clinic:
         dur = (perf_counter() - _t0) * 1000
         observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "error"})
         log_tool_end("query_price_beauty", status="error", duration_ms=dur, reason="no_clinic_context")
-        return "Salon bilgisi bulunamadi. Lutfen tekrar deneyin."
+        return "Salon bilgisi bulunamadı. Lütfen tekrar deneyin."
 
     clinic_id = None if clinic.id == 'default' else int(clinic.id)
 
@@ -193,7 +193,7 @@ async def query_price_beauty(user_query: str) -> str:
             dur = (perf_counter() - _t0) * 1000
             observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "not_found"})
             log_tool_end("query_price_beauty", status="not_found", duration_ms=dur, reason="no_services")
-            return "Bu salon icin tanimli hizmet bulunamadi."
+            return "Bu salon için tanımlı hizmet bulunamadı."
 
         normalized_query = _normalize_beauty_text(user_query)
         normalized_by_service = {
@@ -220,13 +220,13 @@ async def query_price_beauty(user_query: str) -> str:
                     continue
                 price_for_tts = price_val.replace('.', '').replace(',', '')
                 if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
-                    price_for_tts = price_for_tts.upper().replace("TL", " Turk Lirasi").strip()
+                    price_for_tts = price_for_tts.upper().replace("TL", " Türk Lirası").strip()
                 lines.append(f"- {svc}: {price_for_tts}")
             if lines:
                 dur = (perf_counter() - _t0) * 1000
                 observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "success"})
                 log_tool_end("query_price_beauty", status="success", duration_ms=dur, service="multi_haircut")
-                return "Sac kesimi icin birden fazla secenek var:\n" + "\n".join(lines)
+                return "Saç kesimi için birden fazla seçenek var:\n" + "\n".join(lines)
 
         # 2) Direct single candidate
         if len(direct_candidates) == 1:
@@ -262,14 +262,14 @@ async def query_price_beauty(user_query: str) -> str:
             dur = (perf_counter() - _t0) * 1000
             observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "ambiguous"})
             log_tool_end("query_price_beauty", status="ambiguous", duration_ms=dur, reason="low_score_or_no_price")
-            return "Sordugunuz hizmeti tam anlayamadim. Lutfen daha net belirtir misiniz? (Orn: 'Sac kesimi ne kadar?')"
+            return "Sorduğunuz hizmeti tam anlayamadım. Lütfen daha net belirtir misiniz? (Örn: 'Saç kesimi ne kadar?')"
         logger.info("Beauty fuzzy match sonucu: '%s' (skor=%s)", detected_service, detected_score)
 
         price_for_tts = price.replace('.', '').replace(',', '')
         if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
-            price_for_tts = price_for_tts.upper().replace("TL", " Turk Lirasi").strip()
+            price_for_tts = price_for_tts.upper().replace("TL", " Türk Lirası").strip()
 
         dur = (perf_counter() - _t0) * 1000
         observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "success"})
         log_tool_end("query_price_beauty", status="success", duration_ms=dur, service=detected_service)
-        return f"'{detected_service}' hizmetinin ucreti: {price_for_tts} Turk Lirasidir."
+        return f"'{detected_service}' hizmetinin ücreti: {price_for_tts} Türk Lirasıdır."

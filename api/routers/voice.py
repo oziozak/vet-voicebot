@@ -1,9 +1,11 @@
+import asyncio
 import json
 import logging
 import os
 import re
 import time
 import uuid
+from typing import Dict
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -20,6 +22,10 @@ from schemas import ClinicCtx
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Vapi Custom LLM"])
 
+# ---- Per-call-id lock to prevent concurrent processing of same call ----------
+_call_locks: Dict[str, asyncio.Lock] = {}
+_call_lock_access = asyncio.Lock()  # Protects access to _call_locks dict
+
 # ---- Logging controls (safe defaults for production) -------------------------
 # NOTE: Vapi payload can contain highly sensitive info (SIP raw headers, emails, phones).
 # Keep logging minimal by default; enable deep logs only when debugging.
@@ -27,6 +33,7 @@ LOG_VAPI_PAYLOAD = os.getenv("LOG_VAPI_PAYLOAD", "0") == "1"          # full pay
 LOG_VAPI_MESSAGES = os.getenv("LOG_VAPI_MESSAGES", "0") == "1"        # messages transcript (recommended)
 LOG_REDACT_PII = os.getenv("LOG_REDACT_PII", "1") != "0"              # redact emails/phones in logs
 LOG_USER_INPUT_MAX = int(os.getenv("LOG_USER_INPUT_MAX", "200"))      # truncate user_input in summary logs
+
 
 
 _EMAIL_RE = re.compile(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b")
@@ -69,6 +76,22 @@ def _extract_last_user_input(messages: list[dict]) -> str:
     return last.get("content") or ""
 
 
+async def _get_call_lock(call_id: str) -> asyncio.Lock:
+    """Get or create a lock for the given call_id."""
+    async with _call_lock_access:
+        if call_id not in _call_locks:
+            _call_locks[call_id] = asyncio.Lock()
+        return _call_locks[call_id]
+
+
+async def _cleanup_call_lock(call_id: str):
+    """Remove lock for call_id if no longer held."""
+    async with _call_lock_access:
+        lock = _call_locks.get(call_id)
+        if lock and not lock.locked():
+            _call_locks.pop(call_id, None)
+
+
 # Agent'ı lazy loading ile yükle (import-time failure should not crash the app)
 try:
     agent = LangChainAgent()
@@ -90,6 +113,42 @@ def _openai_chat_completion_payload(content: str, model: str | None = None) -> d
                 "index": 0,
                 "message": {"role": "assistant", "content": content},
                 "finish_reason": "stop",
+            }
+        ],
+    }
+
+
+def _openai_tool_call_payload(
+    function_name: str,
+    arguments: dict | None = None,
+    model: str | None = None,
+    content: str | None = None,
+) -> dict:
+    now = int(time.time())
+    tool_call_id = f"call_{uuid.uuid4().hex}"
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex}",
+        "object": "chat.completion",
+        "created": now,
+        "model": model or "gpt-4o",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [
+                        {
+                            "id": tool_call_id,
+                            "type": "function",
+                            "function": {
+                                "name": function_name,
+                                "arguments": json.dumps(arguments or {}, ensure_ascii=False),
+                            },
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
             }
         ],
     }
@@ -156,13 +215,38 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     call = payload.get("call") if isinstance(payload, dict) else None
     call = call if isinstance(call, dict) else {}
     call_id = call.get("id")
-    
+
+    # DEBUG: Log the call object structure to diagnose phone number extraction
+    if call:
+        logger.info("🔍 DEBUG call object keys: %s", list(call.keys()))
+        if call.get("customer"):
+            logger.info("🔍 DEBUG customer: %s", call.get("customer"))
+        if call.get("phoneNumber"):
+            logger.info("🔍 DEBUG phoneNumber: %s", call.get("phoneNumber"))
+        if call.get("phone_number"):
+            logger.info("🔍 DEBUG phone_number: %s", call.get("phone_number"))
+        # Log monitor for controlUrl (needed for transfer)
+        if call.get("monitor"):
+            logger.info("🔍 DEBUG monitor: %s", call.get("monitor"))
+
+
     # Extract call metadata with fallbacks for Vapi Web Call testing
+    # NOTE: Vapi uses camelCase (phoneNumber, not phone_number)
     customer = call.get("customer") if isinstance(call.get("customer"), dict) else {}
-    phone_number_obj = call.get("phone_number") if isinstance(call.get("phone_number"), dict) else {}
+    phone_number_obj = call.get("phoneNumber") if isinstance(call.get("phoneNumber"), dict) else {}
+    # Fallback to snake_case for backwards compatibility
+    if not phone_number_obj:
+        phone_number_obj = call.get("phone_number") if isinstance(call.get("phone_number"), dict) else {}
 
     caller_phone = customer.get("number")
-    # Fallback for Web Call testing
+    # Vapi phone calls put caller ID in 'name' field, not 'number'
+    if not caller_phone:
+        name_value = customer.get("name", "")
+        # Check if name looks like a phone number (digits only, possibly with +)
+        if name_value and name_value.replace("+", "").isdigit() and len(name_value) >= 10:
+            caller_phone = "+" + name_value.lstrip("+")
+            logger.info(f"📞 Caller phone extracted from customer.name: {_safe_preview(caller_phone, 20)}")
+    # Fallback for Web Call testing (browser-based, no phone number)
     if not caller_phone:
         logger.warning("⚠️ Web Call detected: missing caller_phone. Using default test number.")
         caller_phone = "+905555555555"
@@ -254,6 +338,9 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         calendar_id=clinic_model.google_calendar_id,
     )
 
+    # Store emergency phone for potential transfer
+    emergency_phone = getattr(clinic_model, "emergency_phone_number", None)
+
     # Identify user (if possible)
     user = None
     try:
@@ -296,41 +383,139 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         except Exception as e:
             logger.warning(f"⚠️ ConversationLog query failed: {e}", exc_info=True)
 
-    # ContextVar for tools
-    ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
+    # Acquire per-call-id lock to prevent concurrent processing of duplicate requests
+    call_lock = await _get_call_lock(call_id) if call_id else None
+
+    if call_lock:
+        if call_lock.locked():
+            logger.info("⏳ Call %s already processing, waiting for lock...", call_id)
+        await call_lock.acquire()
+
     try:
-        # Provide structured user context to the agent (critical for owner_phone rule in prompt).
-        # This prevents the agent from inventing phone numbers and reduces need for email capture.
-        user_context_payload = {
-            "owner": {
-                "phone": caller_phone,
-                "full_name": getattr(user, "full_name", None) if user is not None else None,
-                "email": getattr(user, "email", None) if user is not None else None,
-            },
-            "is_known_customer": bool(user is not None),
-        }
-        logger.info("🤖 Agent running (Vapi)...")
-        result = await agent.run(
-            user_input=user_input,
-            clinic=clinic,
-            chat_history=chat_history,
-            long_term_memory=long_term_memory,
-            user_context=json.dumps(user_context_payload, ensure_ascii=False),
-        )
-        agent_reply = (result or {}).get("output") or ""
-        status = (result or {}).get("status") or "continue"
-    except Exception as e:
-        logger.error(f"❌ Agent execution failed: {e}", exc_info=True)
-        agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
-        status = "error"
+        # ContextVar for tools
+        ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
+        try:
+            # Provide structured user context to the agent (critical for owner_phone rule in prompt).
+            # This prevents the agent from inventing phone numbers and reduces need for email capture.
+            user_context_payload = {
+                "owner": {
+                    "phone": caller_phone,
+                    "full_name": getattr(user, "full_name", None) if user is not None else None,
+                    "email": getattr(user, "email", None) if user is not None else None,
+                },
+                "is_known_customer": bool(user is not None),
+            }
+            logger.info("🤖 Agent running (Vapi)...")
+            result = await agent.run(
+                user_input=user_input,
+                clinic=clinic,
+                chat_history=chat_history,
+                long_term_memory=long_term_memory,
+                user_context=json.dumps(user_context_payload, ensure_ascii=False),
+            )
+            agent_reply = (result or {}).get("output") or ""
+            status = (result or {}).get("status") or "continue"
+        except Exception as e:
+            logger.error(f"❌ Agent execution failed: {e}", exc_info=True)
+            agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
+            status = "error"
+        finally:
+            user_call_context.reset(ctx_token)
     finally:
-        user_call_context.reset(ctx_token)
+        if call_lock:
+            call_lock.release()
+            # Schedule cleanup asynchronously to avoid blocking the response
+            asyncio.create_task(_cleanup_call_lock(call_id))
 
     # NOTE: Redis history persistence was removed. Rely on Vapi-provided `messages` for continuity.
 
-    # Emergency marker
-    if status == "emergency" and agent_reply:
-        agent_reply = f"{agent_reply} [TRANSFER_CALL]"
+    # Emergency: Handle call transfer to veterinarian (OpenAI-compatible tool_calls for Vapi)
+    if status == "emergency":
+        emergency_message = agent_reply or "Sizi hemen veteriner hekime bağlıyorum. Lütfen hatta kalın."
+
+        logger.warning(
+            "🚨 Emergency detected - clinic=%s, emergency_phone=%s",
+            clinic.id,
+            emergency_phone or "from_vapi_config",
+        )
+
+        transfer_args: dict = {}
+        if emergency_phone:
+            if _E164_RE.fullmatch(emergency_phone):
+                transfer_args["destination"] = {"type": "number", "number": emergency_phone}
+            else:
+                logger.warning("⚠️ Emergency phone is not valid E.164: %s", _safe_preview(emergency_phone, 32))
+
+        tool_call_id = f"call_{uuid.uuid4().hex}"
+        tool_call = {
+            "index": 0,
+            "id": tool_call_id,
+            "type": "function",
+            "function": {
+                "name": "transferCall",
+                "arguments": json.dumps(transfer_args or {}, ensure_ascii=False),
+            },
+        }
+        function_call_payload = _openai_tool_call_payload(
+            function_name="transferCall",
+            arguments=transfer_args,
+            model=requested_model,
+            content=emergency_message,
+        )
+        logger.info(
+            "📤 Vapi transferCall response: %s",
+            json.dumps(function_call_payload, ensure_ascii=False),
+        )
+
+        if stream:
+            async def event_gen():
+                stream_id = f"chatcmpl-{uuid.uuid4().hex}"
+                created = int(time.time())
+                # Establish assistant role
+                yield _sse_format(
+                    {
+                        "id": stream_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": requested_model,
+                        "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+                    }
+                )
+                if emergency_message:
+                    yield _sse_format(
+                        {
+                            "id": stream_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": requested_model,
+                            "choices": [{"index": 0, "delta": {"content": emergency_message}, "finish_reason": None}],
+                        }
+                    )
+                # Stream tool call in OpenAI-compatible format
+                yield _sse_format(
+                    {
+                        "id": stream_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": requested_model,
+                        "choices": [{"index": 0, "delta": {"tool_calls": [tool_call]}, "finish_reason": None}],
+                    }
+                )
+                # Finalize with tool_calls finish_reason
+                yield _sse_format(
+                    {
+                        "id": stream_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": requested_model,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                    }
+                )
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+        return JSONResponse(content=function_call_payload)
 
     # If Vapi requests streaming, return OpenAI-compatible SSE (even if we stream as a single chunk).
     if stream:

@@ -10,6 +10,7 @@ from schemas import UserCreate
 from fastapi.responses import Response, RedirectResponse
 from fastapi import Depends, Request, status
 from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin
+from fastapi_users import exceptions as fastapi_users_exceptions
 from fastapi_users.authentication import (
     AuthenticationBackend,
     CookieTransport,
@@ -30,7 +31,8 @@ logger = logging.getLogger(__name__)
 cookie_transport = CookieTransport(
     cookie_name="vetiapp",
     cookie_max_age=3600,
-    cookie_secure=not settings.DEBUG,  # Secure cookies in production (HTTPS only)
+    # Only require Secure cookies in production; localhost dev typically uses HTTP.
+    cookie_secure=settings.is_production,
     cookie_httponly=True,              # Prevent JavaScript access
     cookie_samesite="lax",             # CSRF protection
 )
@@ -100,7 +102,10 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
             .where(self.user_db.user_table.email == email.lower())
         )
         results = await self.user_db.session.execute(statement)
-        return results.scalar_one_or_none()
+        user = results.scalar_one_or_none()
+        if user is None:
+            raise fastapi_users_exceptions.UserNotExists()
+        return user
 
     async def oauth_callback(
             self,
@@ -119,7 +124,10 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
             f"OAuth callback for email {account_email} from {oauth_name}"
         )
 
-        user = await self.get_by_email(account_email)
+        try:
+            user = await self.get_by_email(account_email)
+        except fastapi_users_exceptions.UserNotExists:
+            user = None
 
         # --- DÜZELTİLMİŞ BÖLÜM ---
         # OAuth hesabı bilgilerini bir sözlük olarak hazırlıyoruz.
@@ -152,15 +160,17 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
             user = await self.create(user_create_data, safe=True, request=request)
             logger.info(f"New user created via OAuth: {user.id}")
 
-            user = await self.get_by_email(account_email)
-            if user is None:
+            try:
+                user = await self.get_by_email(account_email)
+            except fastapi_users_exceptions.UserNotExists:
                 # Bu durumun yaşanmaması gerekir ama bir güvenlik kontrolü.
                 raise Exception("Yeni oluşturulan kullanıcı bulunamadı.")
 
             await self.user_db.add_oauth_account(user, oauth_account_dict)
 
-        final_user = await self.get_by_email(account_email)
-        if final_user is None:
+        try:
+            final_user = await self.get_by_email(account_email)
+        except fastapi_users_exceptions.UserNotExists:
             raise Exception("Kullanıcı oturum açma işlemi sırasında bulunamadı.")
 
         return final_user

@@ -76,7 +76,10 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
         pet_label = (details.get("pet_name") or "Evcil Dostunuz").strip().capitalize()
 
         summary = f"{pet_label} - {summary_service_part}"
-        description = f"Sahip: {full_name or 'Belirtilmedi'} ({owner_email})\nHayvan: {pet_label}"
+        owner_phone = details.get('owner_phone')
+        # Include phone in description for lookup (email is optional now)
+        contact_info = owner_phone or owner_email or 'Belirtilmedi'
+        description = f"Sahip: {full_name or 'Belirtilmedi'} (Tel: {contact_info})\nHayvan: {pet_label}"
 
 
         start = datetime.datetime.fromisoformat(f"{appointment_date}T{appointment_time}")
@@ -119,14 +122,19 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
 
             # TRANSACTION SAFETY: DB first, then Google Calendar
             # 1. Create DB record first (without event ID), add to session but don't commit
+            # NOTE: Convert to naive datetime for DB (TIMESTAMP WITHOUT TIME ZONE column)
+            # We keep the localized versions for Google Calendar which needs timezone info
+            start_naive = start_localized.replace(tzinfo=None)
+            end_naive = end_localized.replace(tzinfo=None)
+
             new_db_appointment = Appointment(
                 google_calendar_event_id=None,  # Will be updated after Google Calendar succeeds
                 clinic_id=int(clinic.id),
                 user_id=user_id,
                 pet_id=pet_id,
                 service_name=service,
-                start_time=start_localized,
-                end_time=end_localized,
+                start_time=start_naive,
+                end_time=end_naive,
                 created_by_user_id=None  # Sesli asistan tarafından oluşturuldu
             )
 
@@ -138,7 +146,9 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
 
                     # 2. Create Google Calendar event
                     try:
-                        event = await calendar.create_calendar_event(clinic, summary, description, start, end, attendees=[{'email': owner_email}])
+                        # Only add attendees if we have a valid email
+                        attendees = [{'email': owner_email}] if owner_email else None
+                        event = await calendar.create_calendar_event(clinic, summary, description, start, end, attendees=attendees)
                         logger.info(f"Google Calendar etkinliği oluşturuldu: {event.get('id')}")
                     except Exception as calendar_error:
                         # Google Calendar failed - rollback DB transaction
@@ -175,45 +185,7 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
             day_str = start.strftime("%Y-%m-%d")
             time_str = start.strftime("%H:%M")
             drop_slot(clinic.id, day_str, time_str)
-            human_time = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
-            
-            # Veritabanına Appointment kaydı ekle
-            try:
-                # Kliniğin timezone'ını al
-                clinic_timezone = pytz.timezone(clinic.timezone)
-                if start.tzinfo is None:
-                    start_localized = clinic_timezone.localize(start)
-                else:
-                    start_localized = start
-                    
-                if end.tzinfo is None:
-                    end_localized = clinic_timezone.localize(end)
-                else:
-                    end_localized = end
-                
-                new_db_appointment = Appointment(
-                    google_calendar_event_id=event.get("id"),
-                    clinic_id=int(clinic.id),
-                    user_id=user_id,
-                    pet_id=pet_id,
-                    service_name=service,
-                    start_time=start_localized,
-                    end_time=end_localized,
-                    created_by_user_id=None  # Sesli asistan tarafından oluşturuldu
-                )
-                
-                async with SessionLocal() as db:
-                    db.add(new_db_appointment)
-                    await db.commit()
-                    logger.info(f"Randevu, {new_db_appointment.id} ID ile yerel veritabanına kaydedildi.")
-            except Exception as db_error:
-                # Log the error and re-raise to avoid silent failures
-                if "UNIQUE constraint failed" in str(db_error):
-                    logger.warning(f"⚠️ Google Calendar event ID zaten veritabanında mevcut: {event.get('id')} - Randevu Google'da oluşturuldu, DB kaydı atlanıyor.")
-                else:
-                    logger.error(f"Google randevusu oluşturuldu (ID: {event.get('id')}) ANCAK veritabanına kayıtta hata oluştu: {db_error}", exc_info=True)
-                    raise
-            
+
             # E-POSTA GÖNDERİMİ (SendGrid ile arkaplanda)
             # event.get("htmlLink") takvime ekleme linkini içerir
             if owner_email and event.get("htmlLink"):
@@ -343,11 +315,11 @@ async def handle_appointment_request(clinic: ClinicCtx, user_id: uuid.UUID, pet_
 
 
 
-async def find_future_events(clinic: ClinicCtx, user_email: Optional[str] = None, target_date: str = None, target_time: str = None) -> list:
+async def find_future_events(clinic: ClinicCtx, owner_phone: Optional[str] = None, target_date: str = None, target_time: str = None) -> list:
     """
     Gelecekteki takvim etkinliklerini arar.
-    Eğer user_email verilirse, sadece o kullanıcıya ait etkinlikleri filtreler.
-    Eğer user_email verilmezse, tüm gelecek etkinlikleri döndürür.
+    Eğer owner_phone verilirse, sadece o kullanıcıya ait etkinlikleri filtreler.
+    Eğer owner_phone verilmezse, tüm gelecek etkinlikleri döndürür.
     Tarih veya saat verilirse, sonuçları bunlara göre daha da filtreler.
     """
 
@@ -366,13 +338,17 @@ async def find_future_events(clinic: ClinicCtx, user_email: Optional[str] = None
         all_future_events = events_result.get('items', [])
         logger.info(f"Takvimden toplam {len(all_future_events)} adet gelecek randevu çekildi.")
 
-        if user_email:
-            # 1. Sadece bu kullanıcıya ait olanları al
-            cleaned_email = is_valid_email(user_email)
-            owner_tag = f"({cleaned_email})"
+        if owner_phone:
+            # Telefon numarasını normalize et ve son 10 haneyi al (karşılaştırma için)
+            from utils import _normalize_e164
+            normalized_phone = _normalize_e164(owner_phone)
+            # Son 10 hane ile eşleştirme yap (ülke kodu farkları için)
+            phone_suffix = normalized_phone[-10:] if len(normalized_phone) >= 10 else normalized_phone
+
+            # Sadece bu kullanıcıya ait olanları al (telefon numarası description'da)
             all_future_events = [
                 event for event in all_future_events
-                if owner_tag in event.get('description', '')
+                if phone_suffix in event.get('description', '')
             ]
 
         # 2. Tarih verilmişse, tarihe göre filtrele

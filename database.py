@@ -241,7 +241,8 @@ class Appointment(Base):
     id = Column(Integer, primary_key=True, index=True)
     
     # Google Calendar ile senkronizasyon
-    google_calendar_event_id = Column(String, nullable=False, unique=True, index=True)
+    # Nullable because transaction-safe flow inserts with None first, then updates after Calendar event creation
+    google_calendar_event_id = Column(String, nullable=True, unique=True, index=True)
     
     # Randevu detayları
     clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)

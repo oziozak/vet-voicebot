@@ -162,6 +162,9 @@ def setup_logging(
     logging.getLogger('sqlalchemy.engine').setLevel(logging.WARNING)
     logging.getLogger('googleapiclient').setLevel(logging.WARNING)
     logging.getLogger('google.auth').setLevel(logging.WARNING)
+    logging.getLogger('openai').setLevel(logging.WARNING)
+    logging.getLogger('openai._base_client').setLevel(logging.WARNING)
+    logging.getLogger('aiosqlite').setLevel(logging.WARNING)
     
     # Log startup message
     logger = logging.getLogger(__name__)

@@ -2,7 +2,6 @@ import datetime
 import re
 import logging
 from typing import Optional, Tuple
-from zemberek import TurkishMorphology
 
 
 _EMAIL_RE = re.compile(r"\(([^()@\s]+@[^()\s]+)\)")
@@ -73,6 +72,8 @@ def initialize_zemberek():
     logger = logging.getLogger(__name__)
     logger.info("⏳ Zemberek NLP motoru merkezi yerden başlatılıyor...")
     try:
+        # Lazy import to avoid Python 3.13 compatibility issues with antlr4
+        from zemberek import TurkishMorphology
         morphology = TurkishMorphology.create_with_defaults()
         logger.info("✅ Zemberek NLP motoru hazır.")
         return morphology

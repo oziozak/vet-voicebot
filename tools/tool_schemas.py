@@ -77,21 +77,18 @@ class AppointmentCreateInput(BaseModel):
         return None if v is None else str(v).strip()
 
 class ModifyAppointmentInput(BaseModel):
-    owner_email: str | None = None
+    owner_phone: str | None = None
     current_date: str | None = None
     current_time: str | None = None
     new_date: str | None = None
     new_time: str | None = None
     specific_event_id: str | None = None
 
-    @fv("owner_email", mode="before")
-    def _email_ok(cls, v: str | None) -> str | None:
+    @fv("owner_phone", mode="before")
+    def _phone_ok(cls, v: str | None) -> str | None:
         if v is None or not str(v).strip():
             return None
-        v = str(v).strip().lower()
-        if not _EMAIL_RE.match(v):
-            raise ValueError("geçersiz e-posta")
-        return v
+        return str(v).strip()
 
     @fv("current_date", "new_date", mode="before")
     def _date_iso(cls, v: str | None) -> str | None:
@@ -124,15 +121,15 @@ class ModifyAppointmentInput(BaseModel):
         return str(v).strip()
 
 class FindCancellationInput(BaseModel):
-    owner_email: str
+    owner_phone: str
     appointment_date: str | None = None  # YYYY-MM-DD (opsiyonel)
     appointment_time: str | None = None  # HH:MM (opsiyonel)
 
-    @fv("owner_email", mode="before")
-    def _email_ok(cls, v: str) -> str:
-        v = (v or "").strip().lower()
-        if not _EMAIL_RE.match(v):
-            raise ValueError("geçersiz e-posta")
+    @fv("owner_phone", mode="before")
+    def _phone_ok(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("telefon numarası gerekli")
         return v
 
     @fv("appointment_date", mode="before")
@@ -158,17 +155,17 @@ class FindCancellationInput(BaseModel):
         return v
 
 class CancellationInput(BaseModel):
-    owner_email: str
+    owner_phone: str
     reason: str
     appointment_date: str | None = None
     appointment_time: str | None = None
     event_id: str | None = None
 
-    @fv("owner_email", mode="before")
-    def _email_ok(cls, v: str) -> str:
-        v = (v or "").strip().lower()
-        if not _EMAIL_RE.match(v):
-            raise ValueError("geçersiz e-posta")
+    @fv("owner_phone", mode="before")
+    def _phone_ok(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("telefon numarası gerekli")
         return v
 
     @fv("appointment_date", mode="before")
@@ -203,14 +200,13 @@ class CancellationInput(BaseModel):
         return v
 
 class ListAppointmentsInput(BaseModel):
-    owner_email: str
+    owner_phone: str | None = None
 
-    @fv("owner_email", mode="before")
-    def _email_ok(cls, v: str) -> str:
-        v = (v or "").strip().lower()
-        if not _EMAIL_RE.match(v):
-            raise ValueError("geçersiz e-posta")
-        return v
+    @fv("owner_phone", mode="before")
+    def _phone_ok(cls, v: str | None) -> str | None:
+        if v is None or not str(v).strip():
+            return None
+        return str(v).strip()
 
 class PricingQueryInput(BaseModel):
     user_query: str

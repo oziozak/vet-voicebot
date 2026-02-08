@@ -124,7 +124,8 @@ class LangChainAgent:
                     break
                 if hasattr(action, 'tool') and action.tool == 'trigger_emergency_transfer':
                     logger.warning(f"🚨 ACİL DURUM TESPİT EDİLDİ! Transfer başlatılıyor. Klinik: {clinic.id}")
-                    return {"output": "Sizi acil durumlar için hekimimize aktarıyorum.", "status": "emergency"}
+                    # Use the LLM's actual response instead of hardcoded message
+                    return {"output": response.get("output"), "status": "emergency"}
 
         if exit_tool_called:
             return {"output": response.get("output"), "status": "exit"}

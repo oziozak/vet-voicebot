@@ -67,8 +67,23 @@ async def create_appointment(
                 return "Bu isimle kayıtlı birden fazla kişi var. Lütfen e-posta veya telefon numarası ile tekrar deneyin."
 
         if not user_obj:
-            logger.warning("Kullanıcı kimliği tespit edilemedi. Agent'a yeniden sorması için yönlendiriliyor.")
-            return "Randevuyu kaydedebilmem için sizi sistemde bulamadım. Lütfen adınızı ve e-posta adresinizi paylaşır mısınız?"
+            # Telefon numarası varsa yeni kullanıcı oluştur (email olmadan)
+            if owner_phone:
+                # Yeni müşteri için isim gerekli
+                if not owner_name:
+                    logger.info("Yeni müşteri için isim gerekli.")
+                    return "Randevuyu oluşturabilmem için adınızı öğrenebilir miyim?"
+                logger.info(f"Yeni kullanıcı telefon numarasından oluşturuluyor: {owner_phone}")
+                user_obj = await database.find_or_create_guest_user_by_phone(
+                    db=db,
+                    phone=owner_phone,
+                    clinic_id=clinic_id_for_user,
+                    name=owner_name
+                )
+                logger.info(f"Yeni kullanıcı oluşturuldu: {user_obj.id}")
+            else:
+                logger.warning("Kullanıcı kimliği tespit edilemedi ve telefon numarası yok.")
+                return "Randevu oluşturabilmem için telefon numaranıza ihtiyacım var."
 
         pet = await database.find_or_create_pet(db, user_id=user_obj.id, clinic_id=clinic_id_for_user, pet_name=pet_name, species="")
         final_owner_name = user_obj.full_name or owner_name
@@ -80,7 +95,8 @@ async def create_appointment(
             "pet_name": pet_name,
             "service": service,
             "full_name": final_owner_name,
-            "owner_email": final_owner_email
+            "owner_email": final_owner_email,
+            "owner_phone": owner_phone
         }
 
         result = await svc.handle_appointment_request(clinic=clinic, user_id=user_obj.id, pet_id=pet.id,
@@ -99,9 +115,9 @@ async def create_appointment(
                     asyncio.create_task(asyncio.to_thread(verimor_send_sms, owner_phone, sms_text))
                 except Exception as e:
                     logger.error("❌ Verimor SMS fire-and-forget failed: %s", e, exc_info=True)
-            return f"Randevu başarıyla oluşturuldu. Onay {final_owner_email or 'bilgileri'} adresine gönderildi."
+            return f"Randevu başarıyla oluşturuldu. Onay SMS'i gönderildi."
         if status == "duplicate":
-            return f"Bu randevu zaten mevcut. {final_owner_email or 'E-posta adresinize'} daha önce onay bilgisi gönderilmişti."
+            return f"Bu randevu zaten mevcut."
         if status == "suggestion":
             alt_start = result.get("suggested_slot", {}).get("start")
             human = format_datetime_for_speech(alt_start)
@@ -111,19 +127,28 @@ async def create_appointment(
 
 
 @tool
-async def find_and_confirm_cancellation(owner_email: str, appointment_date: Optional[str] = None,
-                                        appointment_time: Optional[str] = None) -> str:
+async def find_and_confirm_cancellation(
+    owner_phone: str,
+    appointment_date: Optional[str] = None,
+    appointment_time: Optional[str] = None
+) -> str:
     """
-    Bir müşterinin bilgilerine göre mevcut randevusunu bulur ve iptal için bir onay sorusu döndürür.
+    Bir müşterinin telefon numarasına göre mevcut randevusunu bulur ve iptal için bir onay sorusu döndürür.
     Bu araç SİLMEZ, sadece bulur ve onay sorusu hazırlar.
     """
     clinic = clinic_context.get()
+    call_context = user_call_context.get()
+
+    # Telefon numarasını al (parametre veya context'ten)
+    if not owner_phone and call_context:
+        owner_phone = call_context.get("caller_phone")
+
     logger.info(
-        f"Tool 'find_and_confirm_cancellation' çağrıldı. Detaylar: tarih={appointment_date}, saat={appointment_time}, email={owner_email}")
+        f"Tool 'find_and_confirm_cancellation' çağrıldı. Detaylar: tarih={appointment_date}, saat={appointment_time}, phone={owner_phone}")
 
     found_events = await svc.find_future_events(
         clinic=clinic,
-        user_email=owner_email,
+        owner_phone=owner_phone,
         target_date=appointment_date,
         target_time=appointment_time
     )
@@ -146,7 +171,7 @@ async def find_and_confirm_cancellation(owner_email: str, appointment_date: Opti
 
 @tool(args_schema=CancellationInput)
 async def confirm_cancellation(
-    owner_email: str,
+    owner_phone: str,
     reason: str,
     appointment_date: Optional[str] = None,
     appointment_time: Optional[str] = None,
@@ -158,16 +183,20 @@ async def confirm_cancellation(
     'reason' parametresi kullanıcının onaylama ifadesidir (örneğin 'evet, onayla').
     """
     clinic = clinic_context.get()
+    call_context = user_call_context.get()
 
-    owner_email = (owner_email or "").strip().lower()
-    if not owner_email:
-        return "Randevunuzu iptal edebilmem için e-posta adresinizi paylaşır mısınız?"
+    # Telefon numarasını al (parametre veya context'ten)
+    if not owner_phone and call_context:
+        owner_phone = call_context.get("caller_phone")
+
+    if not owner_phone:
+        return "Randevunuzu iptal edebilmem için telefon numaranıza ihtiyacım var."
 
     # If caller didn't provide event_id, re-find deterministically using the same criteria.
     if not event_id:
         found_events = await svc.find_future_events(
             clinic=clinic,
-            user_email=owner_email,
+            owner_phone=owner_phone,
             target_date=appointment_date,
             target_time=appointment_time,
         )
@@ -177,7 +206,7 @@ async def confirm_cancellation(
             return "Birden fazla randevu buldum. Lütfen iptal etmek istediğiniz randevunun tarih ve saatini söyleyin."
         event_id = found_events[0].get("id")
 
-    logger.info("Tool 'confirm_cancellation' çağrıldı. Event ID: %s (email=%s)", event_id, owner_email)
+    logger.info("Tool 'confirm_cancellation' çağrıldı. Event ID: %s (phone=%s)", event_id, owner_phone)
 
     if not event_id:
         return "İptal edilecek randevu bulunamadı. Lütfen işlemi baştan başlatın."
@@ -229,96 +258,89 @@ async def confirm_cancellation(
 # Aşağıdaki kodları değiştirmeden olduğu gibi bırakın.
 
 @tool
-async def list_appointments(owner_email: str | None = None, owner_phone: str | None = None) -> str:
+async def list_appointments(owner_phone: str | None = None) -> str:
     """
-    Bir kullanıcının e-posta adresine göre gelecekteki tüm randevularını listelemek için kullanılır.
+    Bir kullanıcının telefon numarasına göre gelecekteki tüm randevularını listelemek için kullanılır.
     Kullanıcı randevularını ('randevularım neler?', 'yaklaşan görüşmelerim') sorduğunda bu aracı kullan.
     """
     clinic = clinic_context.get()
-    logger.info(f"Tool 'list_appointments' çağrıldı. E-posta: {owner_email}")
+    call_context = user_call_context.get()
 
-    async with database.SessionLocal() as db:
-        if not owner_email and owner_phone:
-            user = await database.find_user_by_phone(db, owner_phone, clinic_id=int(clinic.id))
-            if user and user.email:
-                owner_email = user.email
+    # Telefon numarasını al (parametre veya context'ten)
+    if not owner_phone and call_context:
+        owner_phone = call_context.get("caller_phone")
 
-        if not owner_email:
-            return "Randevularınızı listeleyebilmem için e-posta adresinizi paylaşır mısınız?"
+    logger.info(f"Tool 'list_appointments' çağrıldı. Telefon: {owner_phone}")
 
-        found_events = await svc.find_future_events(clinic=clinic, user_email=owner_email)
+    if not owner_phone:
+        return "Randevularınızı listeleyebilmem için telefon numaranıza ihtiyacım var."
 
-        if not found_events:
-            return f"{owner_email} adresine kayıtlı gelecek bir randevu bulunamadı."
+    found_events = await svc.find_future_events(clinic=clinic, owner_phone=owner_phone)
 
-        lines = [f"- {ev.get('summary', 'Randevu')}, {format_datetime_for_speech(ev['start'].get('dateTime'))}" for ev in found_events]
-        return "Elbette, yaklaşan randevularınız:\n" + "\n".join(lines)
+    if not found_events:
+        return "Size ait gelecek bir randevu bulunamadı."
+
+    lines = [f"- {ev.get('summary', 'Randevu')}, {format_datetime_for_speech(ev['start'].get('dateTime'))}" for ev in found_events]
+    return "Elbette, yaklaşan randevularınız:\n" + "\n".join(lines)
 
 @tool(args_schema=ModifyAppointmentInput)
 async def modify_appointment(
-    owner_email: str | None = None,
-    current_date: str | None = None, 
-    current_time: str | None = None, 
-    new_date: str | None = None, 
+    owner_phone: str | None = None,
+    current_date: str | None = None,
+    current_time: str | None = None,
+    new_date: str | None = None,
     new_time: str | None = None,
     specific_event_id: str | None = None
 ) -> str:
     """
     Bir kullanıcının mevcut bir randevusunu farklı bir tarih ve saate taşımak için kullanılır.
-    
-    Kullanım 1 (İlk arama): owner_email + (current_date/current_time) + (new_date/new_time) verin.
+
+    Kullanım 1 (İlk arama): owner_phone + (current_date/current_time) + (new_date/new_time) verin.
         - Tek randevu bulunursa direkt değiştirir
         - Birden fazla bulunursa ID'li liste döndürür
-    
+
     Kullanım 2 (Seçim sonrası): specific_event_id + (new_date/new_time) verin.
         - Direkt o randevuyu değiştirir
     """
     clinic = clinic_context.get()
     call_context = user_call_context.get()
-    
-    # Telefon numarasından owner_email'i bulmaya çalış (eğer verilmemişse)
-    if not owner_email and call_context:
-        caller_phone = call_context.get("caller_phone")
-        if caller_phone:
-            async with database.SessionLocal() as db:
-                clinic_id_for_user = None if clinic.id == 'default' else int(clinic.id)
-                user = await database.find_user_by_phone(db, caller_phone, clinic_id=clinic_id_for_user)
-                if user:
-                    owner_email = user.email
-                    logger.info(f"📧 Telefon numarasından e-posta bulundu: {owner_email}")
-    
-    if not owner_email:
-        return "Randevunuzu değiştirmek için e-posta adresinize ihtiyacım var. Lütfen e-posta adresinizi paylaşır mısınız?"
-    
-    logger.info(f"🔄 modify_appointment: email={owner_email}, current={current_date} {current_time}, new={new_date} {new_time}, event_id={specific_event_id}")
+
+    # Telefon numarasını al (parametre veya context'ten)
+    if not owner_phone and call_context:
+        owner_phone = call_context.get("caller_phone")
+
+    if not owner_phone:
+        return "Randevunuzu değiştirmek için telefon numaranıza ihtiyacım var."
+
+    logger.info(f"🔄 modify_appointment: phone={owner_phone}, current={current_date} {current_time}, new={new_date} {new_time}, event_id={specific_event_id}")
 
     # Senaryo 2: Belirli bir event_id ile direkt güncelleme
     if specific_event_id:
         if not new_date or not new_time:
             return "Randevuyu değiştirmek için yeni tarih ve saat bilgisine ihtiyacım var."
-        
+
         logger.info(f"🎯 Belirli event ID ile güncelleme: {specific_event_id}")
         return await _update_single_appointment(
             clinic=clinic,
             event_id=specific_event_id,
-            owner_email=owner_email,
+            owner_phone=owner_phone,
             new_date=new_date,
             new_time=new_time
         )
-    
+
     # Senaryo 1: Orijinal randevuyu bul
     if not current_date:
         return "Hangi randevunuzu değiştirmek istediğinizi belirtmelisiniz. Lütfen randevunuzun tarihini (ve varsa saatini) söyler misiniz?"
-    
+
     if not new_date or not new_time:
         return "Randevunuzu hangi tarihe ve saate almak istersiniz?"
-    
+
     # Orijinal randevuları ara
     # NOT: current_time None olabilir, o zaman sadece tarihe göre arar
     events_to_modify = await svc.find_future_events(
-        clinic=clinic, 
-        user_email=owner_email, 
-        target_date=current_date, 
+        clinic=clinic,
+        owner_phone=owner_phone,
+        target_date=current_date,
         target_time=current_time if current_time else None
     )
     
@@ -342,12 +364,12 @@ async def modify_appointment(
     # Tek randevu bulundu - Direkt değiştir
     event_to_modify = events_to_modify[0]
     event_id = event_to_modify.get('id')
-    
+
     logger.info(f"✅ Tek randevu bulundu, güncelleniyor: {event_id}")
     return await _update_single_appointment(
         clinic=clinic,
         event_id=event_id,
-        owner_email=owner_email,
+        owner_phone=owner_phone,
         new_date=new_date,
         new_time=new_time
     )
@@ -356,7 +378,7 @@ async def modify_appointment(
 async def _update_single_appointment(
     clinic: ClinicCtx,
     event_id: str,
-    owner_email: str,
+    owner_phone: str,
     new_date: str,
     new_time: str
 ) -> str:
@@ -364,17 +386,17 @@ async def _update_single_appointment(
     Tek bir randevuyu günceller (internal helper function)
     """
     logger.info(f"🔄 _update_single_appointment: event_id={event_id}, new={new_date} {new_time}")
-    
+
     # Event'i Google Calendar'dan al
     try:
         # Event bilgilerini al
-        all_events = await svc.find_future_events(clinic=clinic, user_email=owner_email)
+        all_events = await svc.find_future_events(clinic=clinic, owner_phone=owner_phone)
         event_to_modify = None
         for evt in all_events:
             if evt.get('id') == event_id:
                 event_to_modify = evt
                 break
-        
+
         if not event_to_modify:
             logger.error(f"❌ Event bulunamadı: {event_id}")
             return "Üzgünüm, belirtilen randevu bulunamadı. Lütfen tekrar deneyin."
@@ -454,37 +476,23 @@ async def _update_single_appointment(
             logger.error(f"❌ Veritabanı güncelleme hatası: {db_error}", exc_info=True)
             # Google Calendar güncellemesi başarılı olduğu için devam et
 
-        # Kullanıcıya bildirim gönder (SMS ve E-posta)
+        # Kullanıcıya bildirim gönder (SMS)
         try:
             human_new_time = format_datetime_for_speech(new_start_dt.isoformat())
-            
+
             # SMS gönder
-            from notifications import sms_to_owner
-            sms_body = (f"Randevunuz güncellendi! '{event_summary}' randevunuz "
-                       f"{human_new_time} olarak değiştirildi. VetiAsistan")
-            await sms_to_owner(owner_email, sms_body, int(clinic.id))
-            logger.info(f"📱 SMS bildirimi gönderildi")
-            
-            # E-posta gönder (direkt await ile)
-            from email_utils import send_appointment_email
-            try:
-                await send_appointment_email(
-                    clinic=clinic,
-                    recipient_email=owner_email,
-                    summary=f"Güncellendi: {event_summary}",
-                    start_time_str=human_new_time,
-                    event_link=updated_event.get("htmlLink", "")
-                )
-                logger.info(f"📧 E-posta bildirimi gönderildi")
-            except Exception as email_error:
-                logger.error(f"❌ E-posta gönderme hatası: {email_error}", exc_info=True)
-                # E-posta hatası ana işlemi etkilemesin ama log'a yazalım
+            if owner_phone:
+                clinic_name = getattr(clinic, "name", None) or "İstanbul Veteriner Kliniği"
+                sms_body = (f"Randevunuz güncellendi! '{event_summary}' randevunuz "
+                           f"{human_new_time} olarak değiştirildi. {clinic_name}")
+                asyncio.create_task(asyncio.to_thread(verimor_send_sms, owner_phone, sms_body))
+                logger.info(f"📱 SMS bildirimi gönderildi")
         except Exception as notif_error:
             logger.error(f"⚠️ Bildirim gönderme hatası: {notif_error}", exc_info=True)
             # Bildirim hatası ana işlemi etkilemesin
 
         # Başarı mesajı döndür
-        return f"Harika! '{event_summary}' randevunuz başarıyla {human_new_time} olarak güncellendi. Onay SMS'i ve e-postası gönderildi."
+        return f"Harika! '{event_summary}' randevunuz başarıyla {human_new_time} olarak güncellendi. Onay SMS'i gönderildi."
         
     except Exception as e:
         logger.error(f"❌ Randevu güncelleme genel hatası: {e}", exc_info=True)

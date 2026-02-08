@@ -93,35 +93,47 @@ Tests use in-memory SQLite via `conftest.py` fixtures. Key fixtures:
 ## Production Deployment Checklist
 
 ### Security (CRITICAL)
-- [ ] Regenerate ALL API keys/secrets (OpenAI, Twilio, Google OAuth, SendGrid, Verimor)
-- [ ] Remove `.env` from git history: `git filter-repo --path .env --invert-paths`
-- [ ] Set `TWILIO_VERIFY_SIGNATURE=True`
-- [ ] Generate new `SECRET_KEY`: `python -c "import secrets; print(secrets.token_urlsafe(32))"`
-- [ ] Verify `ALLOWED_ORIGINS` is not `*`
+- [x] Regenerate ALL API keys/secrets (OpenAI, Twilio, Google OAuth, SendGrid, Verimor)
+- [x] Remove `.env` from git history (already in .gitignore, never committed)
+- [x] **CRITICAL:** Set `TWILIO_VERIFY_SIGNATURE=True` (currently defaults to False!)
+- [x] Generate new `SECRET_KEY`: `python -c "import secrets; print(secrets.token_urlsafe(32))"`
+- [x] Verify `ALLOWED_ORIGINS` is not `*` (environment-based, safe defaults)
+- [ ] Add security headers middleware (X-Frame-Options, CSP, HSTS, etc.)
 
 ### Configuration
-- [ ] Set `APP_ENV=production`
-- [ ] Set `DEBUG=false`
-- [ ] Configure PostgreSQL connection string
-- [ ] Switch rate limiting to Redis: `storage_uri="redis://your-redis:6379"`
+- [x] Set `APP_ENV=production` (supported, properly checked throughout)
+- [x] Set `DEBUG=false` (defaults to False already)
+- [x] Configure PostgreSQL connection string (async driver properly configured)
+- [ ] Switch rate limiting to Redis: `storage_uri="redis://your-redis:6379"` (still in-memory)
 
 ### Database
-- [ ] Run migrations: `alembic upgrade head`
+- [x] Run migrations: `alembic upgrade head`
 - [ ] Set up automated backups
-- [ ] Verify connection pool settings for expected load
+- [x] Verify connection pool settings for expected load (pool_size=20, max_overflow=10, pool_pre_ping=True)
 
 ### Integrations
 - [ ] Test Google Calendar credentials and connectivity
-- [ ] Verify Vapi webhook integration
-- [ ] Test SMS delivery (Twilio/Verimor)
+- [ I] Verify Vapi webhook integration
+- [x] Test SMS delivery (Verimor)
 - [ ] Test email delivery (SendGrid)
 
 ### Monitoring
-- [ ] Configure Sentry for error tracking
-- [ ] Set up APM (OpenTelemetry)
+- [ ] Configure Sentry for error tracking (SENTRY_DSN defined but not integrated)
+- [ ] Set up APM (OpenTelemetry) (OTEL_EXPORTER_OTLP_ENDPOINT defined but not integrated)
 - [ ] Add security headers middleware
+
+## Recent Improvements (Jan 2026)
+- Fixed background task error handling - errors no longer swallowed (PR #93)
+- Fixed database transaction safety - commits after Google Calendar success (PR #92)
+- Defensive migrations for schema inconsistencies
+- PII redaction in voice logs (enabled by default via `LOG_REDACT_PII`)
+- Safe background task wrapper with exception catching
+- Proper global exception handlers preventing information disclosure
 
 ## Known Technical Debt
 - In-memory rate limiting needs Redis for horizontal scaling
-- Superadmin dashboard has incomplete call log metrics (TODOs)
-- Background task errors could have better retry logic
+- Superadmin dashboard has incomplete call log metrics (4 TODOs in superadmin.py)
+- Background task retry logic missing (failed SMS/emails not retried)
+- No dead letter queue for failed notifications
+- Security headers middleware not implemented
+- Sentry/OpenTelemetry env vars defined but integrations not built

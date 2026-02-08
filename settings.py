@@ -229,6 +229,7 @@ class Settings:
     SLOT_CACHE_ENABLED: bool = _get_env_bool("SLOT_CACHE_ENABLED", default=True)
     SLOT_CACHE_HORIZON_DAYS: int = int(os.getenv("SLOT_CACHE_HORIZON_DAYS", "7"))
     STRICT_TENANT_RESOLUTION: bool = _get_env_bool("STRICT_TENANT_RESOLUTION", default=False)
+    INTERNAL_METRICS_TOKEN: str = os.getenv("INTERNAL_METRICS_TOKEN", "").strip()
 
     # ============================================================================
     # RETRY SETTINGS

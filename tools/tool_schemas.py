@@ -37,7 +37,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 class AppointmentCreateInput(BaseModel):
     appointment_date: str = Field(..., description="YYYY-MM-DD")
     appointment_time: str = Field(..., description="HH:MM")
-    pet_name: str
+    pet_name: str | None = None
     service: str
     owner_name: str | None = None
     owner_email: str | None = None
@@ -217,4 +217,3 @@ class PricingQueryInput(BaseModel):
         if not v:
             raise ValueError("boş olamaz")
         return v
-

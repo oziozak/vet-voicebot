@@ -15,10 +15,47 @@ import database
 from settings import settings
 from time import perf_counter
 from observability import increment_metric, observe_duration, log_tool_start, log_tool_end
+import re
 
 
 logger = logging.getLogger(__name__)
 MATCH_THRESHOLD = 70
+BEAUTY_MATCH_THRESHOLD = 55
+
+_TR_ASCII_MAP = str.maketrans({
+    "ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u",
+    "Ç": "c", "Ğ": "g", "İ": "i", "Ö": "o", "Ş": "s", "Ü": "u",
+})
+_BEAUTY_STOP_WORDS = {
+    "ne", "kadar", "fiyat", "fiyati", "ucret", "ucreti", "ucreti", "ucretsiz",
+    "kac", "tl", "lira", "lirasi", "nedir", "acaba", "mi", "midir"
+}
+_MALE_HINTS = {"erkek", "bay", "adam"}
+_FEMALE_HINTS = {"kadin", "bayan", "kiz"}
+
+
+def _normalize_beauty_text(text: str) -> str:
+    """
+    Normalize free-text queries and service names for robust fuzzy matching.
+    Handles Turkish characters and strips filler words like "ne kadar".
+    """
+    t = (text or "").strip().lower().translate(_TR_ASCII_MAP)
+    t = re.sub(r"\(.*?\)", " ", t)
+    t = re.sub(r"[^a-z0-9\s]", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t:
+        return ""
+    tokens = [tok for tok in t.split() if tok not in _BEAUTY_STOP_WORDS]
+    return " ".join(tokens) if tokens else t
+
+
+def _beauty_gender_hint(normalized_query: str) -> str | None:
+    toks = set((normalized_query or "").split())
+    if toks & _MALE_HINTS:
+        return "male"
+    if toks & _FEMALE_HINTS:
+        return "female"
+    return None
 
 @tool
 async def query_price(user_query: str) -> str:
@@ -132,33 +169,107 @@ async def query_price_beauty(user_query: str) -> str:
     """Bir guzellik salonu hizmetinin (sac kesimi, manikur, fon gibi) fiyatini ogrenmek icin kullanilir. Kullanicinin sorusunu girdi olarak alir. Ornek: 'Sac kesimi ne kadar?'"""
 
     increment_metric("tool_calls", {"tool": "query_price_beauty"})
+    log_tool_start("query_price_beauty", user_query_preview=(user_query or "")[:64])
     _t0 = perf_counter()
 
     if not user_query or not user_query.strip():
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "invalid"})
+        log_tool_end("query_price_beauty", status="invalid", duration_ms=dur, reason="blank_query")
         return "Ne hakkinda fiyat bilgisi istediginizi anlayamadim."
 
     clinic = clinic_context.get()
     if not clinic:
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "error"})
+        log_tool_end("query_price_beauty", status="error", duration_ms=dur, reason="no_clinic_context")
         return "Salon bilgisi bulunamadi. Lutfen tekrar deneyin."
 
     clinic_id = None if clinic.id == 'default' else int(clinic.id)
 
     async with database.SessionLocal() as db:
         all_services = await database.get_all_service_names(db)
+        if not all_services:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "not_found"})
+            log_tool_end("query_price_beauty", status="not_found", duration_ms=dur, reason="no_services")
+            return "Bu salon icin tanimli hizmet bulunamadi."
 
-        best_match = process.extractOne(user_query.lower(), all_services, scorer=WRatio)
+        normalized_query = _normalize_beauty_text(user_query)
+        normalized_by_service = {
+            svc: _normalize_beauty_text(svc) for svc in all_services if isinstance(svc, str) and svc.strip()
+        }
 
-        if not best_match or best_match[1] <= MATCH_THRESHOLD:
+        # 1) Prefer direct containment matches ("sac kesimi" -> "Sac Kesimi (Erkek/Kadin)")
+        direct_candidates = [
+            svc for svc, norm in normalized_by_service.items()
+            if norm and (normalized_query == norm or normalized_query in norm or norm in normalized_query)
+        ]
+        gender = _beauty_gender_hint(normalized_query)
+        if gender == "male":
+            direct_candidates = [svc for svc in direct_candidates if "erkek" in _normalize_beauty_text(svc)]
+        elif gender == "female":
+            direct_candidates = [svc for svc in direct_candidates if "kadin" in _normalize_beauty_text(svc)]
+
+        # Generic "sac kesimi" query with multiple variants -> return both priced options
+        if len(direct_candidates) > 1 and "sac kesim" in normalized_query:
+            lines = []
+            for svc in sorted(direct_candidates):
+                price_val = await database.get_service_price_flat(db, clinic_id=clinic_id, service_name=svc)
+                if not price_val:
+                    continue
+                price_for_tts = price_val.replace('.', '').replace(',', '')
+                if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
+                    price_for_tts = price_for_tts.upper().replace("TL", " Turk Lirasi").strip()
+                lines.append(f"- {svc}: {price_for_tts}")
+            if lines:
+                dur = (perf_counter() - _t0) * 1000
+                observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "success"})
+                log_tool_end("query_price_beauty", status="success", duration_ms=dur, service="multi_haircut")
+                return "Sac kesimi icin birden fazla secenek var:\n" + "\n".join(lines)
+
+        # 2) Direct single candidate
+        if len(direct_candidates) == 1:
+            scored_services = [(100, direct_candidates[0])]
+        else:
+            # 3) Fuzzy fallback over normalized strings
+            scored_services = sorted(
+                (
+                    (WRatio(normalized_query, norm), svc)
+                    for svc, norm in normalized_by_service.items()
+                    if norm
+                ),
+                key=lambda x: x[0],
+                reverse=True
+            )
+
+        detected_service = None
+        detected_score = 0
+        price = None
+        for score, service_name in scored_services:
+            if score < BEAUTY_MATCH_THRESHOLD:
+                break
+            candidate_price = await database.get_service_price_flat(
+                db, clinic_id=clinic_id, service_name=service_name
+            )
+            if candidate_price:
+                detected_service = service_name
+                detected_score = score
+                price = candidate_price
+                break
+
+        if not detected_service or not price:
+            dur = (perf_counter() - _t0) * 1000
+            observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "ambiguous"})
+            log_tool_end("query_price_beauty", status="ambiguous", duration_ms=dur, reason="low_score_or_no_price")
             return "Sordugunuz hizmeti tam anlayamadim. Lutfen daha net belirtir misiniz? (Orn: 'Sac kesimi ne kadar?')"
-
-        detected_service = best_match[0]
-
-        price = await database.get_service_price_flat(db, clinic_id=clinic_id, service_name=detected_service)
-        if not price:
-            return f"'{detected_service}' hizmeti icin fiyat bilgisi bulunamadi."
+        logger.info("Beauty fuzzy match sonucu: '%s' (skor=%s)", detected_service, detected_score)
 
         price_for_tts = price.replace('.', '').replace(',', '')
         if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
             price_for_tts = price_for_tts.upper().replace("TL", " Turk Lirasi").strip()
 
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "success"})
+        log_tool_end("query_price_beauty", status="success", duration_ms=dur, service=detected_service)
         return f"'{detected_service}' hizmetinin ucreti: {price_for_tts} Turk Lirasidir."

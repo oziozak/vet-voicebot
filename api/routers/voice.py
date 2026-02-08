@@ -313,14 +313,6 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         except Exception as e:
             logger.warning("⚠️ Failed to log Vapi transcript: %s", e, exc_info=True)
 
-    # Resolve agent for this clinic's business type (will be updated after clinic lookup below)
-    if agent is None:
-        logger.error("❌ LangChainAgent not initialized; cannot serve Vapi request")
-        return _fallback_openai_json(
-            "Üzgünüm, şu anda teknik bir sorun yaşıyorum. Lütfen birazdan tekrar deneyin.",
-            model=requested_model,
-        )
-
     if not call_id or not isinstance(call_id, str):
         logger.error("❌ Missing/invalid call.id in Vapi payload")
         return _fallback_openai_json(
@@ -367,8 +359,8 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Resolve agent for this clinic's business type
     business_type = getattr(clinic_model, "business_type", "vet") or "vet"
-    agent = _get_agent(business_type)
-    if agent is None:
+    call_agent = _get_agent(business_type)
+    if call_agent is None:
         logger.error("❌ LangChainAgent (%s) not available for clinic %s", business_type, clinic.id)
         return _fallback_openai_json(
             "Üzgünüm, şu anda teknik bir sorun yaşıyorum. Lütfen birazdan tekrar deneyin.",
@@ -440,7 +432,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
                 "is_known_customer": bool(user is not None),
             }
             logger.info("🤖 Agent running (Vapi)...")
-            result = await agent.run(
+            result = await call_agent.run(
                 user_input=user_input,
                 clinic=clinic,
                 chat_history=chat_history,

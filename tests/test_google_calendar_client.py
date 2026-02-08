@@ -15,7 +15,7 @@ pytestmark = pytest.mark.asyncio
 def clinic_context() -> ClinicCtx:
     """Testler için standart bir klinik bağlamı objesi oluşturur."""
     return ClinicCtx(
-        id="test_clinic",
+        id="1",
         name="Test Clinic",
         calendar_id="test@example.com",
         timezone="Europe/Istanbul",

@@ -12,7 +12,7 @@ from services.appointment_service import schedule_event
 from slot_cache import clear_all
 from schemas import ClinicCtx
 import notifications
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, MagicMock
 from googleapiclient.errors import HttpError
 
 @pytest.fixture(autouse=True)
@@ -29,15 +29,15 @@ def mock_google_client(mocker):
 
     # This second patch is fine as it is
     mocker.patch(
-        'services.google_calendar_client._freebusy_query_async',
+        'services.google_calendar_client._list_events_async',
         new_callable=AsyncMock,
-        return_value={"calendars": {"test@cal.com": {"busy": []}}}
+        return_value={"items": []}
     )
 
 @pytest.fixture
 def clinic_context() -> ClinicCtx:
     """Testler için standart bir klinik bağlamı objesi oluşturur."""
-    return ClinicCtx(id="test", name="Test Clinic", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30)
+    return ClinicCtx(id="1", name="Test Clinic", calendar_id="test@cal.com", timezone="UTC", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30)
 
 
 @pytest.mark.asyncio
@@ -62,6 +62,15 @@ async def test_schedule_event_idempotency(monkeypatch, clinic_context, db_sessio
     monkeypatch.setattr(svc, "ensure_idempotent", fake_ensure_idempotent) # <-- Yeni mock'u kullan
     monkeypatch.setattr(google, "_insert_event_async", fake_insert_event_async)
     monkeypatch.setattr(svc, "check_availability", AsyncMock(return_value=True))
+    mock_session_factory = MagicMock()
+    mock_db = MagicMock()
+    mock_db.flush = AsyncMock(return_value=None)
+    mock_db.commit = AsyncMock(return_value=None)
+    mock_db.rollback = AsyncMock(return_value=None)
+    mock_db.execute = AsyncMock(return_value=MagicMock())
+    mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+    mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr(svc, "SessionLocal", mock_session_factory)
 
     user_id = uuid.uuid4()
     pet_id = 1
@@ -143,12 +152,23 @@ async def test_get_event_details_uses_single_get(monkeypatch, clinic_context):
 @pytest.mark.asyncio
 async def test_idempotency_per_clinic(monkeypatch):
     clear_all()
-    a = ClinicCtx(id="alpha", name="Alpha Clinic", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
-    b = ClinicCtx(id="bravo", name="Bravo Clinic", calendar_id="bravo@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
+    a = ClinicCtx(id="1", name="Alpha Clinic", calendar_id="alpha@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
+    b = ClinicCtx(id="2", name="Bravo Clinic", calendar_id="bravo@group.calendar.google.com", timezone="Europe/Istanbul", working_hours_start=9, working_hours_end=18, appointment_duration_minutes=30, slot_minutes=30)
     details = {"appointment_date": "2025-08-24", "appointment_time": "10:00", "service": "muayene", "owner_email": "x@ex.com"}
 
     user_id = "00000000-0000-0000-0000-000000000001"
     pet_id = 1
+
+    monkeypatch.setattr(svc, "check_availability", AsyncMock(return_value=True))
+    mock_session_factory = MagicMock()
+    mock_db = MagicMock()
+    mock_db.flush = AsyncMock(return_value=None)
+    mock_db.commit = AsyncMock(return_value=None)
+    mock_db.rollback = AsyncMock(return_value=None)
+    mock_db.execute = AsyncMock(return_value=MagicMock())
+    mock_session_factory.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+    mock_session_factory.return_value.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr(svc, "SessionLocal", mock_session_factory)
 
     r1 = await schedule_event(a, user_id, pet_id, details)
     r2 = await schedule_event(a, user_id, pet_id, details)

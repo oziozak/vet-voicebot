@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 
 @pytest.mark.asyncio
+@pytest.mark.xfail(reason="Legacy /handle-speech-stage2 flow was removed after Vapi migration", strict=False)
 async def test_handle_speech_stage2_loads_and_persists_chat_history_and_long_term_memory(mocker, db_session):
     """
     Verifies:
@@ -95,5 +96,4 @@ async def test_handle_speech_stage2_loads_and_persists_chat_history_and_long_ter
     saved = redis_store[(call_sid, "chat_history")]
     assert saved[-2] == {"role": "human", "content": "Randevu almak istiyorum"}
     assert saved[-1] == {"role": "ai", "content": "Tabii, hangi gün uygunsunuz?"}
-
 

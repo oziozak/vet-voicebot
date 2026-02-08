@@ -384,7 +384,7 @@ async def get_service_names_for_clinic(db: AsyncSession, clinic_id: int) -> List
 async def find_or_create_user(
         db: AsyncSession,
         email: EmailStr | str,
-        clinic_id: Optional[int],
+        clinic_id: Optional[int] = None,
         name: str | None = None,
         phone: str | None = None,
         role: str = "customer"

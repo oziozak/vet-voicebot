@@ -150,7 +150,7 @@ async def test_update_event_not_found(monkeypatch,clinic_context):
 @pytest.mark.asyncio
 async def test_check_availability_free(monkeypatch,clinic_context):
     # list -> items=[] => boş slot => True
-    ops = {"freebusy": {"result": {"calendars": {"test@cal.com": {"busy": []}}}}}
+    ops = {"list": {"result": {"items": []}}}
     monkeypatch.setattr(mod, "calendar_service", FakeCalendarService(ops))
     test_start_time = datetime(2025, 10, 27, 14, 0, tzinfo=timezone.utc)  # 27 Ekim 2025, 14:00
     test_end_time = test_start_time + timedelta(minutes=30)

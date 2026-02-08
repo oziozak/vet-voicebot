@@ -42,6 +42,11 @@ class TestBeautyCreateAppointment:
         mocker.patch("tools.appointments.database.find_user_by_name", new_callable=AsyncMock, return_value=[])
         mocker.patch("tools.appointments.database.find_or_create_pet", new_callable=AsyncMock)
         mocker.patch(
+            "tools.appointments.database.get_service_names_for_clinic",
+            new_callable=AsyncMock,
+            return_value=["Sac Kesimi"],
+        )
+        mocker.patch(
             "tools.appointments.asyncio.create_task",
             side_effect=lambda coro, *args, **kwargs: asyncio.get_running_loop().create_task(coro),
         )
@@ -82,6 +87,11 @@ class TestBeautyCreateAppointment:
         mocker.patch("tools.appointments.database.find_user_by_phone", new_callable=AsyncMock, return_value=None)
         mocker.patch("tools.appointments.database.find_user_by_name", new_callable=AsyncMock, return_value=[])
         mocker.patch("tools.appointments.database.find_or_create_pet", new_callable=AsyncMock)
+        mocker.patch(
+            "tools.appointments.database.get_service_names_for_clinic",
+            new_callable=AsyncMock,
+            return_value=["Sac Kesimi"],
+        )
         mocker.patch(
             "tools.appointments.asyncio.create_task",
             side_effect=lambda coro, *args, **kwargs: asyncio.get_running_loop().create_task(coro),

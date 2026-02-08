@@ -352,6 +352,21 @@ async def get_all_service_names(db: AsyncSession) -> List[str]:
     return result.scalars().all()
 
 
+async def get_service_price_flat(db: AsyncSession, clinic_id: Optional[int], service_name: str) -> Optional[str]:
+    """Get flat price for a service (used by beauty salons — no animal type needed)."""
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+
+    result = await db.execute(
+        select(ClinicServicePrice.price)
+        .join(Service)
+        .filter(
+            Service.service_name == service_name,
+            ClinicServicePrice.clinic_id == actual_clinic_id
+        )
+    )
+    return result.scalar_one_or_none()
+
+
 async def find_or_create_user(
         db: AsyncSession,
         email: EmailStr | str,

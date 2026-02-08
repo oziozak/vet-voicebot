@@ -11,7 +11,7 @@ from langchain_core.messages import BaseMessage
 from functools import partial
 from schemas import ClinicCtx
 from tools.appointments import create_appointment, list_appointments, modify_appointment, confirm_cancellation, find_and_confirm_cancellation
-from tools.pricing import query_price
+from tools.pricing import query_price, query_price_beauty
 from tools.nlp import get_zemberek
 from tools.misc import exit_conversation, trigger_emergency_transfer
 from tools.knowledge import query_knowledge_base
@@ -20,6 +20,7 @@ from tools.knowledge import query_knowledge_base
 from settings import settings
 from observability import configure_logging
 from prompts.agent_prompt import SYSTEM_PROMPT
+from prompts.agent_prompt_beauty import BEAUTY_SYSTEM_PROMPT
 from context import clinic_context
 
 
@@ -34,20 +35,39 @@ from context import clinic_context
 # yeniden kullanıyoruz. Bu yapı daha sonra iyileştirilecek.
 logger = logging.getLogger(__name__)
 configure_logging()
-get_zemberek()
+try:
+    get_zemberek()
+except Exception:
+    logger.warning("Zemberek init failed, continuing without morphology")
 __all__ = ["create_appointment","list_appointments","modify_appointment","confirm_cancellation","find_and_confirm_cancellation","query_price", "exit_conversation"]
 
 
 # --- AJAN SINIFI ---
 class LangChainAgent:
-    def __init__(self):
-        # Ajan'ın kullanabileceği tüm araçları listele
-        self.tools = [query_price, create_appointment, find_and_confirm_cancellation, confirm_cancellation, exit_conversation,
-                      list_appointments, modify_appointment, trigger_emergency_transfer, query_knowledge_base]
+    def __init__(self, business_type: str = "vet"):
+        self.business_type = business_type
+
+        # İş türüne göre araçları ve prompt'u seç
+        if business_type == "beauty":
+            system_prompt = BEAUTY_SYSTEM_PROMPT
+            self.tools = [
+                query_price_beauty, create_appointment,
+                find_and_confirm_cancellation, confirm_cancellation,
+                exit_conversation, list_appointments, modify_appointment,
+                query_knowledge_base
+            ]
+        else:
+            system_prompt = SYSTEM_PROMPT
+            self.tools = [
+                query_price, create_appointment,
+                find_and_confirm_cancellation, confirm_cancellation,
+                exit_conversation, list_appointments, modify_appointment,
+                trigger_emergency_transfer, query_knowledge_base
+            ]
 
         # Ajan'a talimat veren Prompt'u oluştur
         self.prompt = ChatPromptTemplate.from_messages([
-            ("system", SYSTEM_PROMPT + "\n\nGeçmiş Özet Hafıza (long-term memory):\n{long_term_memory}"),
+            ("system", system_prompt + "\n\nGeçmiş Özet Hafıza (long-term memory):\n{long_term_memory}"),
 
             # MessagesPlaceholder, hafızanın bu noktaya ekleneceğini belirtir.
             MessagesPlaceholder(variable_name="chat_history"),

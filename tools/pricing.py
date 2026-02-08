@@ -125,3 +125,44 @@ async def query_price(user_query: str) -> str:
             log_tool_end("query_price", status="not_found", duration_ms=dur, service=detected_service,
                          animal=detected_animal)
             return f"'{detected_service}' hizmeti için {detected_animal} türünde bir fiyat bilgisi bulunamadı."
+
+
+@tool
+async def query_price_beauty(user_query: str) -> str:
+    """Bir güzellik salonu hizmetinin (saç kesimi, manikür, fön gibi) fiyatını öğrenmek için kullanılır. Kullanıcının sorusunu girdi olarak alır. Örnek: 'Saç kesimi ne kadar?'"""
+
+    increment_metric("tool_calls", {"tool": "query_price_beauty"})
+    _t0 = perf_counter()
+
+    if not user_query or not user_query.strip():
+        return "Ne hakkında fiyat bilgisi istediğinizi anlayamadım."
+
+    clinic = clinic_context.get()
+    if not clinic:
+        return "Salon bilgisi bulunamadı. Lütfen tekrar deneyin."
+
+    clinic_id = None if clinic.id == 'default' else int(clinic.id)
+
+    async with database.SessionLocal() as db:
+        all_services = await database.get_all_service_names(db)
+
+        best_match = process.extractOne(user_query.lower(), all_services, scorer=WRatio)
+
+        if not best_match or best_match[1] <= MATCH_THRESHOLD:
+            return "Sorduğunuz hizmeti tam anlayamadım. Lütfen daha net belirtir misiniz? (Örn: 'Saç kesimi ne kadar?')"
+
+        detected_service = best_match[0]
+
+        price = await database.get_service_price_flat(db, clinic_id=clinic_id, service_name=detected_service)
+        if not price:
+            return f"'{detected_service}' hizmeti için fiyat bilgisi bulunamadı."
+
+        price_for_tts = price.replace('.', '').replace(',', '')
+        if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
+            price_for_tts = price_for_tts.upper().replace("TL", " Türk Lirası").strip()
+
+        dur = (perf_counter() - _t0) * 1000
+        observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "success"})
+        log_tool_end("query_price_beauty", status="success", duration_ms=dur, service=detected_service)
+
+        return f"'{detected_service}' hizmetinin ücreti: {price_for_tts} Türk Lirasıdır."

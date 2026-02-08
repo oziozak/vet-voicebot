@@ -10,3 +10,4 @@ clinic_context: ContextVar[Optional[ClinicCtx]] = ContextVar("clinic_context", d
 # --- YENİ EKLENECEK SATIRLAR ---
 # Bu, arama boyunca arayanın telefon numarası gibi bilgileri güvenle taşır.
 user_call_context: ContextVar[Optional[Dict[str, Any]]] = ContextVar("user_call_context", default=None)
+# test

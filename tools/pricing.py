@@ -129,17 +129,17 @@ async def query_price(user_query: str) -> str:
 
 @tool
 async def query_price_beauty(user_query: str) -> str:
-    """Bir güzellik salonu hizmetinin (saç kesimi, manikür, fön gibi) fiyatını öğrenmek için kullanılır. Kullanıcının sorusunu girdi olarak alır. Örnek: 'Saç kesimi ne kadar?'"""
+    """Bir guzellik salonu hizmetinin (sac kesimi, manikur, fon gibi) fiyatini ogrenmek icin kullanilir. Kullanicinin sorusunu girdi olarak alir. Ornek: 'Sac kesimi ne kadar?'"""
 
     increment_metric("tool_calls", {"tool": "query_price_beauty"})
     _t0 = perf_counter()
 
     if not user_query or not user_query.strip():
-        return "Ne hakkında fiyat bilgisi istediğinizi anlayamadım."
+        return "Ne hakkinda fiyat bilgisi istediginizi anlayamadim."
 
     clinic = clinic_context.get()
     if not clinic:
-        return "Salon bilgisi bulunamadı. Lütfen tekrar deneyin."
+        return "Salon bilgisi bulunamadi. Lutfen tekrar deneyin."
 
     clinic_id = None if clinic.id == 'default' else int(clinic.id)
 
@@ -149,20 +149,16 @@ async def query_price_beauty(user_query: str) -> str:
         best_match = process.extractOne(user_query.lower(), all_services, scorer=WRatio)
 
         if not best_match or best_match[1] <= MATCH_THRESHOLD:
-            return "Sorduğunuz hizmeti tam anlayamadım. Lütfen daha net belirtir misiniz? (Örn: 'Saç kesimi ne kadar?')"
+            return "Sordugunuz hizmeti tam anlayamadim. Lutfen daha net belirtir misiniz? (Orn: 'Sac kesimi ne kadar?')"
 
         detected_service = best_match[0]
 
         price = await database.get_service_price_flat(db, clinic_id=clinic_id, service_name=detected_service)
         if not price:
-            return f"'{detected_service}' hizmeti için fiyat bilgisi bulunamadı."
+            return f"'{detected_service}' hizmeti icin fiyat bilgisi bulunamadi."
 
         price_for_tts = price.replace('.', '').replace(',', '')
         if "TL" in price_for_tts.upper() and not price_for_tts.endswith(" TL"):
-            price_for_tts = price_for_tts.upper().replace("TL", " Türk Lirası").strip()
+            price_for_tts = price_for_tts.upper().replace("TL", " Turk Lirasi").strip()
 
-        dur = (perf_counter() - _t0) * 1000
-        observe_duration("tool_duration_ms", dur, {"tool": "query_price_beauty", "status": "success"})
-        log_tool_end("query_price_beauty", status="success", duration_ms=dur, service=detected_service)
-
-        return f"'{detected_service}' hizmetinin ücreti: {price_for_tts} Türk Lirasıdır."
+        return f"'{detected_service}' hizmetinin ucreti: {price_for_tts} Turk Lirasidir."

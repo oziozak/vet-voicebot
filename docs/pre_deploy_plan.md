@@ -347,3 +347,30 @@ Before real salon deployment:
 - Gate beauty service validation with a feature flag if rollout issues appear.
 - Metrics endpoint can be disabled by router removal or token enforcement.
 - Vet behavior remains isolated and unchanged throughout.
+
+---
+
+## Phase 5: Launch Gate (Operational)
+
+This phase is operational hardening before first real salon deployment.
+
+### Required artifacts
+
+1. Preflight script:
+   - `scripts/utils/launch_gate_preflight.py`
+2. Launch checklist:
+   - `docs/launch_gate_checklist.md`
+
+### Verification
+
+```bash
+python scripts/utils/launch_gate_preflight.py --require-production
+pytest -q
+```
+
+### Exit criteria
+
+1. Preflight returns zero fail items.
+2. Full test suite remains green.
+3. API smoke scenarios in `docs/launch_gate_checklist.md` pass.
+4. Canary rollout to 1 salon is stable for 24h.

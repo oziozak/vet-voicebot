@@ -35,8 +35,8 @@ class TestBeautyPrompt:
         from prompts.agent_prompt_beauty import BEAUTY_SYSTEM_PROMPT
         assert "trigger_emergency_transfer" not in BEAUTY_SYSTEM_PROMPT
         assert "acil durum" not in BEAUTY_SYSTEM_PROMPT.lower().replace("acil durum kurali", "").replace("acil durum", "")
-        # The prompt should have a "talk to human" rule instead
-        assert "Numaranızı aldım" in BEAUTY_SYSTEM_PROMPT
+        # The prompt should call callback tool for human handoff
+        assert "request_callback" in BEAUTY_SYSTEM_PROMPT
 
     def test_beauty_prompt_has_service_normalization(self):
         from prompts.agent_prompt_beauty import BEAUTY_SYSTEM_PROMPT
@@ -110,6 +110,7 @@ class TestAgentRouting:
         assert "confirm_cancellation" in tool_names
         assert "exit_conversation" in tool_names
         assert "query_knowledge_base" in tool_names
+        assert "request_callback" in tool_names
 
     @patch("agent.ChatOpenAI")
     @patch("agent.create_openai_tools_agent")

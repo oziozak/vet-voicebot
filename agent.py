@@ -13,7 +13,7 @@ from schemas import ClinicCtx
 from tools.appointments import create_appointment, list_appointments, modify_appointment, confirm_cancellation, find_and_confirm_cancellation
 from tools.pricing import query_price, query_price_beauty
 from tools.nlp import get_zemberek
-from tools.misc import exit_conversation, trigger_emergency_transfer
+from tools.misc import exit_conversation, trigger_emergency_transfer, request_callback
 from tools.knowledge import query_knowledge_base
 
 
@@ -39,7 +39,16 @@ try:
     get_zemberek()
 except Exception:
     logger.warning("Zemberek init failed, continuing without morphology")
-__all__ = ["create_appointment","list_appointments","modify_appointment","confirm_cancellation","find_and_confirm_cancellation","query_price", "exit_conversation"]
+__all__ = [
+    "create_appointment",
+    "list_appointments",
+    "modify_appointment",
+    "confirm_cancellation",
+    "find_and_confirm_cancellation",
+    "query_price",
+    "exit_conversation",
+    "request_callback",
+]
 
 
 # --- AJAN SINIFI ---
@@ -54,7 +63,7 @@ class LangChainAgent:
                 query_price_beauty, create_appointment,
                 find_and_confirm_cancellation, confirm_cancellation,
                 exit_conversation, list_appointments, modify_appointment,
-                query_knowledge_base
+                query_knowledge_base, request_callback
             ]
         else:
             system_prompt = SYSTEM_PROMPT

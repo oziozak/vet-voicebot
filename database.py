@@ -118,6 +118,7 @@ class Clinic(Base):
 
     # İletişim bilgileri
     emergency_phone_number = Column(String, nullable=True)
+    owner_phone = Column(String, nullable=True)  # Callback notification target for beauty salons
     email = Column(String, nullable=True)
     address = Column(String, nullable=True)
 
@@ -287,6 +288,21 @@ class ConversationLog(Base):
 
     user: Mapped["User"] = relationship("User", back_populates="conversation_logs", lazy="joined")
     clinic: Mapped["Clinic"] = relationship("Clinic", lazy="joined")
+
+
+class CallbackRequest(Base):
+    """☎️ Callback requests when caller asks to speak with a human."""
+    __tablename__ = "callback_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False, index=True)
+    caller_phone = Column(String, nullable=True)
+    caller_name = Column(String, nullable=True)
+    reason = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="pending", server_default="pending")
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+    clinic = relationship("Clinic")
 
 
 class CustomSQLAlchemyUserDatabase(SQLAlchemyUserDatabase[User, uuid.UUID]):
@@ -589,6 +605,26 @@ async def find_user_by_email_for_sms(db: AsyncSession, email: str, clinic_id: in
         )
     )
     return result.unique().scalar_one_or_none()
+
+
+async def create_callback_request(
+    db: AsyncSession,
+    clinic_id: int,
+    caller_phone: str | None,
+    caller_name: str | None,
+    reason: str | None,
+) -> CallbackRequest:
+    """Create and persist a callback request."""
+    cb = CallbackRequest(
+        clinic_id=clinic_id,
+        caller_phone=caller_phone,
+        caller_name=caller_name,
+        reason=reason,
+    )
+    db.add(cb)
+    await db.commit()
+    await db.refresh(cb)
+    return cb
 
 
 def normalize_phone(raw: str | None) -> str | None:

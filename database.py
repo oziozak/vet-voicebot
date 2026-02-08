@@ -1,4 +1,5 @@
 # DOSYA: database.py (MULTI-TENANT - TAM DÜZELTİLMİŞ HAL)
+# trying this comment
 
 from dotenv import load_dotenv
 from fastapi import Depends

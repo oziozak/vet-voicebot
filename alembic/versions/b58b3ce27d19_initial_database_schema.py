@@ -26,7 +26,7 @@ def upgrade() -> None:
     sa.Column('slug', sa.String(), nullable=False),
     sa.Column('name', sa.String(), nullable=False),
     sa.Column('google_calendar_id', sa.String(), nullable=False),
-    sa.Column('twilio_phone_number', sa.String(), nullable=False),
+    sa.Column('phone_number', sa.String(), nullable=False),
     sa.Column('timezone', sa.String(), nullable=False),
     sa.Column('working_hours_start', sa.Time(), nullable=False),
     sa.Column('working_hours_end', sa.Time(), nullable=False),
@@ -39,7 +39,7 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('google_calendar_id'),
     sa.UniqueConstraint('name'),
-    sa.UniqueConstraint('twilio_phone_number')
+    sa.UniqueConstraint('phone_number')
     )
     with op.batch_alter_table('clinics', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_clinics_slug'), ['slug'], unique=True)

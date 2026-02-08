@@ -34,7 +34,7 @@
                     <input class="border rounded p-2" name="name" placeholder="Klinik Adı" required>
                     <input class="border rounded p-2" name="slug" placeholder="Slug" required>
                     <input class="border rounded p-2" name="google_calendar_id" placeholder="Google Calendar ID" required>
-                    <input class="border rounded p-2" name="twilio_phone_number" placeholder="Twilio Telefon Numarası" required>
+                    <input class="border rounded p-2" name="phone_number" placeholder="Telefon Numarası" required>
                     <input class="border rounded p-2" name="admin_email" placeholder="Admin Email" required>
                     <input class="border rounded p-2" name="admin_password" type="password" placeholder="Admin Şifre" required>
                     <input class="border rounded p-2" name="personel_email" placeholder="Personel Email (opsiyonel)">
@@ -88,7 +88,7 @@
                 <td class="px-6 py-4">${c.slug}</td>
                 <td class="px-6 py-4">${c.admin_email || '-'}</td>
                 <td class="px-6 py-4">${c.user_count}</td>
-                <td class="px-6 py-4">${c.twilio_phone_number || '-'}</td>
+                <td class="px-6 py-4">${c.phone_number || '-'}</td>
                 <td class="px-6 py-4 text-right space-x-2">
                     <a class="text-indigo-600 hover:text-indigo-800" target="_blank" href="/clinic/${c.slug}/dashboard">Panele Git</a>
                     <button class="text-gray-700 underline hover:text-gray-900" onclick="toggleClinicStatus(${c.id}, ${c.is_active})">${c.is_active ? 'Pasif Yap' : 'Aktif Yap'}</button>
@@ -118,7 +118,7 @@
         const data = Object.fromEntries(new FormData(form).entries());
         
         // Validation
-        if (!data.name || !data.slug || !data.google_calendar_id || !data.twilio_phone_number || !data.admin_email || !data.admin_password) {
+        if (!data.name || !data.slug || !data.google_calendar_id || !data.phone_number || !data.admin_email || !data.admin_password) {
             alert('Lütfen tüm zorunlu alanları doldurun');
             return;
         }

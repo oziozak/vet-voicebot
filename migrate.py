@@ -59,14 +59,14 @@ async def run_migration():
                     "slug": "istanbul-vet",
                     "name": "İstanbul Veteriner Kliniği",
                     "google_calendar_id": istanbul_calendar_id_for_insert,
-                    "twilio_phone_number": "+908502425452",
+                    "phone_number": "+908502425452",
                     "timezone": "Europe/Istanbul",
                 },
                 {
                     "slug": "ankara-petclinic",
                     "name": "Ankara Pet Clinic",
                     "google_calendar_id": ankara_calendar_id_for_insert,
-                    "twilio_phone_number": "+905559876543",
+                    "phone_number": "+905559876543",
                     "timezone": "Europe/Istanbul",
                 },
             ]
@@ -77,7 +77,7 @@ async def run_migration():
                 if existing:
                     # Keep phone numbers in sync (critical for tenant resolution)
                     changed = False
-                    keys_to_sync = ["name", "twilio_phone_number", "timezone"]
+                    keys_to_sync = ["name", "phone_number", "timezone"]
                     if existing.slug == "istanbul-vet" and istanbul_calendar_id_env:
                         keys_to_sync.append("google_calendar_id")
                     if existing.slug == "ankara-petclinic" and ankara_calendar_id_env:

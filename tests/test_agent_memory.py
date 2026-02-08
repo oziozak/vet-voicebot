@@ -23,7 +23,7 @@ async def test_handle_speech_stage2_loads_and_persists_chat_history_and_long_ter
         slug="test-klinik",
         name="Test Klinik",
         google_calendar_id="test-cal",
-        twilio_phone_number="+15005550006",
+        phone_number="+15005550006",
         timezone="UTC",
     )
     db_session.add(clinic)

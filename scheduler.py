@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+import inspect
 from datetime import datetime, timedelta
 
 import pytz
@@ -151,7 +152,12 @@ async def _get_all_clinic_ctxs() -> list[ClinicCtx]:
     async with SessionLocal() as db:
         stmt = select(Clinic).where(Clinic.is_active == True)
         result = await db.execute(stmt)
-        clinic_models = result.scalars().all()
+        scalars_result = result.scalars()
+        if inspect.isawaitable(scalars_result):
+            scalars_result = await scalars_result
+        clinic_models = scalars_result.all()
+        if inspect.isawaitable(clinic_models):
+            clinic_models = await clinic_models
         
         if not clinic_models:
             logger.warning("⚠️ Veritabanında aktif klinik bulunamadı!")
@@ -167,8 +173,9 @@ async def _get_all_clinic_ctxs() -> list[ClinicCtx]:
                 working_hours_start=clinic_model.working_hours_start.hour,
                 working_hours_end=clinic_model.working_hours_end.hour,
                 appointment_duration_minutes=clinic_model.appointment_duration_minutes,
-                phone_number=clinic_model.twilio_phone_number,
+                phone_number=clinic_model.phone_number,
                 email=clinic_model.email,
+                business_type=clinic_model.business_type,
             )
             for clinic_model in clinic_models
         ]

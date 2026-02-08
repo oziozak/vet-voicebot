@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 async def create_appointment(
     appointment_date: str,
     appointment_time: str,
-    pet_name: str,
     service: str,
+    pet_name: str | None = None,
     owner_name: str | None = None,
     owner_email: str | None = None,
     owner_phone: str | None = None,

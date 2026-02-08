@@ -35,6 +35,44 @@ def _clinic_ctx(business_type: str) -> ClinicCtx:
 
 
 class TestBeautyCreateAppointment:
+    async def test_beauty_skips_pet_requirement_when_pet_name_omitted(self, mocker):
+        mocker.patch("tools.appointments.database.SessionLocal", return_value=_DummySession())
+        mocker.patch("tools.appointments.database.find_user_by_phone", new_callable=AsyncMock, return_value=None)
+        mocker.patch("tools.appointments.database.find_user_by_name", new_callable=AsyncMock, return_value=[])
+        mocker.patch("tools.appointments.database.find_or_create_pet", new_callable=AsyncMock)
+        mocker.patch("tools.appointments.asyncio.create_task", lambda *args, **kwargs: None)
+        mocker.patch("tools.appointments.verimor_send_sms", lambda *args, **kwargs: None)
+
+        fake_user = User(id=uuid.uuid4(), email="test@example.com", full_name="Test User")
+        mocker.patch("tools.appointments.database.find_or_create_user", return_value=fake_user)
+
+        mock_handle = mocker.patch(
+            "tools.appointments.svc.handle_appointment_request",
+            new_callable=AsyncMock,
+            return_value={"status": "success"},
+        )
+
+        token = clinic_context.set(_clinic_ctx("beauty"))
+        result = await appointment_tools.create_appointment.ainvoke(
+            {
+                "appointment_date": "2025-10-20",
+                "appointment_time": "14:00",
+                "service": "Sac Kesimi",
+                "owner_email": "test@example.com",
+                "owner_name": "Test User",
+            }
+        )
+        clinic_context.reset(token)
+
+        assert "Randevu başarıyla oluşturuldu" in result
+        assert mock_handle.call_count == 1
+        _, kwargs = mock_handle.call_args
+        assert kwargs["pet_id"] is None
+        assert "pet_name" not in kwargs["details"]
+
+        tools_find_or_create_pet = getattr(appointment_tools.database, "find_or_create_pet")
+        assert tools_find_or_create_pet.call_count == 0
+
     async def test_beauty_skips_pet_requirement(self, mocker):
         mocker.patch("tools.appointments.database.SessionLocal", return_value=_DummySession())
         mocker.patch("tools.appointments.database.find_user_by_phone", new_callable=AsyncMock, return_value=None)

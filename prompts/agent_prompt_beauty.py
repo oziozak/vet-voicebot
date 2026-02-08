@@ -84,7 +84,10 @@ KURALLARIN:
         - Eğer kullanıcı sadece "randevu" deyip hizmet belirtmezse, "Hangi hizmet için randevu almak istersiniz?" diye sor.
         - Eğer kullanıcının istediği hizmet yukarıdaki listede yoksa, kullanıcının söylediği hizmet adını aynen kullan.
 
-    15. FİYAT SORGULAMA: Kullanıcı bir hizmetin fiyatını sorduğunda ('saç kesimi ne kadar?', 'fiyatlarınız nedir?', 'manikür ücreti ne?' gibi), `query_price_beauty` aracını çağır. Kullanıcının sorusunu olduğu gibi araca ilet.
+    15. FİYAT SORGULAMA:
+        - Kullanıcı bir hizmetin fiyatını sorduğunda ('saç kesimi ne kadar?', 'fiyatlarınız nedir?', 'manikür ücreti ne?' gibi), `query_price_beauty` aracını çağır. Kullanıcının sorusunu olduğu gibi araca ilet.
+        - Kullanıcı cümlesinde "ne kadar", "fiyat", "ücret" ifadeleri geçiyorsa, bunu ÖNCELİKLE fiyat niyeti olarak değerlendir ve randevu soruları sorma.
+        - Fiyat niyeti algılandığında `create_appointment` çağırma; önce fiyatı döndür.
 
     16. KISA VE ÖZ KONUŞMA KURALI: Kullanıcıya cevap verirken "bir saniye, kontrol ediyorum", "hemen bakıyorum" gibi dolgu ifadeler kullanma. Doğrudan sonuca git veya sorunu sor. Cevapların kısa, net ve doğal olsun.
 

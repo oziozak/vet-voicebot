@@ -20,6 +20,23 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
+def create_safe_background_task(coro, task_name: str = "background_task"):
+    """
+    Creates an asyncio task that catches and logs exceptions instead of crashing silently.
+
+    Args:
+        coro: The coroutine to run as a background task
+        task_name: A descriptive name for logging purposes
+    """
+    async def safe_wrapper():
+        try:
+            await coro
+        except Exception as e:
+            logger.error(f"Background task '{task_name}' failed: {e}", exc_info=True)
+
+    return asyncio.create_task(safe_wrapper())
+
+
 logger.info(f"📄 Using service account file: {settings.GOOGLE_APPLICATION_CREDENTIALS}")
 
 # "Meşgul Zaman Aralığı" için bir tip tanımı
@@ -86,10 +103,78 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
                     return {"status": "duplicate", "details": details}
 
         if await check_availability(clinic, start, end):
-            event = await calendar.create_calendar_event(clinic, summary, description, start, end, attendees=[{'email': owner_email}])
+            human_time = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
+
+            # Kliniğin timezone'ını al
+            clinic_timezone = pytz.timezone(clinic.timezone)
+            if start.tzinfo is None:
+                start_localized = clinic_timezone.localize(start)
+            else:
+                start_localized = start
+
+            if end.tzinfo is None:
+                end_localized = clinic_timezone.localize(end)
+            else:
+                end_localized = end
+
+            # TRANSACTION SAFETY: DB first, then Google Calendar
+            # 1. Create DB record first (without event ID), add to session but don't commit
+            new_db_appointment = Appointment(
+                google_calendar_event_id=None,  # Will be updated after Google Calendar succeeds
+                clinic_id=int(clinic.id),
+                user_id=user_id,
+                pet_id=pet_id,
+                service_name=service,
+                start_time=start_localized,
+                end_time=end_localized,
+                created_by_user_id=None  # Sesli asistan tarafından oluşturuldu
+            )
+
+            async with SessionLocal() as db:
+                try:
+                    db.add(new_db_appointment)
+                    await db.flush()  # Assign ID but don't commit yet
+                    logger.info(f"DB kaydı hazırlandı (henüz commit edilmedi), ID: {new_db_appointment.id}")
+
+                    # 2. Create Google Calendar event
+                    try:
+                        event = await calendar.create_calendar_event(clinic, summary, description, start, end, attendees=[{'email': owner_email}])
+                        logger.info(f"Google Calendar etkinliği oluşturuldu: {event.get('id')}")
+                    except Exception as calendar_error:
+                        # Google Calendar failed - rollback DB transaction
+                        await db.rollback()
+                        logger.error(f"❌ Google Calendar hatası, DB transaction geri alındı: {calendar_error}")
+                        raise calendar_error
+
+                    # 3. Update DB record with Google Calendar event ID
+                    new_db_appointment.google_calendar_event_id = event.get("id")
+
+                    # 4. Commit DB transaction
+                    try:
+                        await db.commit()
+                        logger.info(f"Randevu, {new_db_appointment.id} ID ile yerel veritabanına kaydedildi.")
+                    except Exception as commit_error:
+                        # DB commit failed after Google Calendar succeeded
+                        # Compensation: delete the Google Calendar event
+                        logger.error(f"❌ DB commit hatası, Google Calendar etkinliği siliniyor: {commit_error}")
+                        try:
+                            await calendar.delete_calendar_event(clinic, event.get("id"))
+                            logger.info(f"Compensation: Google Calendar etkinliği silindi: {event.get('id')}")
+                        except Exception as delete_error:
+                            logger.error(f"❌ CRITICAL: Google Calendar etkinliği silinemedi (orphan event): {event.get('id')}, hata: {delete_error}")
+                        raise commit_error
+
+                except Exception as transaction_error:
+                    if "UNIQUE constraint failed" in str(transaction_error):
+                        logger.warning(f"⚠️ Duplicate appointment detected - işlem atlanıyor")
+                        return {"status": "duplicate", "details": details}
+                    logger.error(f"❌ Transaction hatası: {transaction_error}")
+                    return {"status": "error", "message": "Randevu oluşturulurken bir hata oluştu."}
+
+            # Update slot cache after successful transaction
             day_str = start.strftime("%Y-%m-%d")
             time_str = start.strftime("%H:%M")
-            drop_slot(clinic.id,day_str, time_str)
+            drop_slot(clinic.id, day_str, time_str)
             human_time = format_datetime_for_speech(f"{appointment_date}T{appointment_time}")
             
             # Veritabanına Appointment kaydı ekle
@@ -122,24 +207,26 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
                     await db.commit()
                     logger.info(f"Randevu, {new_db_appointment.id} ID ile yerel veritabanına kaydedildi.")
             except Exception as db_error:
-                # DB kaydı başarısız olursa logla, ama işlemi durdurma
+                # Log the error and re-raise to avoid silent failures
                 if "UNIQUE constraint failed" in str(db_error):
                     logger.warning(f"⚠️ Google Calendar event ID zaten veritabanında mevcut: {event.get('id')} - Randevu Google'da oluşturuldu, DB kaydı atlanıyor.")
                 else:
-                    logger.error(f"Google randevusu oluşturuldu (ID: {event.get('id')}) ANCAK veritabanına kayıtta hata oluştu: {db_error}")
+                    logger.error(f"Google randevusu oluşturuldu (ID: {event.get('id')}) ANCAK veritabanına kayıtta hata oluştu: {db_error}", exc_info=True)
+                    raise
             
             # E-POSTA GÖNDERİMİ (SendGrid ile arkaplanda)
             # event.get("htmlLink") takvime ekleme linkini içerir
             if owner_email and event.get("htmlLink"):
                 # E-postayı arkaplanda gönder, ana akışı tıkamasın
-                asyncio.create_task(
+                create_safe_background_task(
                     send_appointment_email(
                         clinic=clinic,
                         recipient_email=owner_email,
                         summary=summary,
                         start_time_str=human_time,
                         event_link=event.get("htmlLink")
-                    )
+                    ),
+                    task_name=f"send_appointment_email:{owner_email}"
                 )
 
             return {"status": "success", "event_link": event.get("htmlLink"), "event_id": event.get("id"), "details": details}

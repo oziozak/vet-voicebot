@@ -1,4 +1,5 @@
 # DOSYA: database.py (MULTI-TENANT - TAM DÜZELTİLMİŞ HAL)
+# trying this comment
 
 from dotenv import load_dotenv
 from fastapi import Depends
@@ -259,6 +260,11 @@ class Appointment(Base):
     # Zaman damgası
     created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
     
+    # Prevent double-booking: only one appointment per clinic at any given start_time
+    __table_args__ = (
+        sa.UniqueConstraint('clinic_id', 'start_time', name='unique_clinic_start_time'),
+    )
+
     # İlişkiler
     clinic = relationship("Clinic")
     user = relationship("User", foreign_keys=[user_id], lazy="joined")

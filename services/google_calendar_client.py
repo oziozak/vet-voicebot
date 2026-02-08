@@ -7,6 +7,8 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from tenacity import retry, stop_after_attempt, wait_random_exponential, retry_if_exception_type, before_sleep_log
+from requests.exceptions import ConnectionError as RequestsConnectionError
+from urllib3.exceptions import ProtocolError
 from notifications import sms_to_owner
 from settings import settings
 from utils import format_datetime_for_speech, _http_status, _email_from_event, Busy
@@ -19,9 +21,17 @@ credentials = service_account.Credentials.from_service_account_file(
 )
 
 retry_google = retry(
-stop=stop_after_attempt(settings.RETRY_MAX_ATTEMPTS),
+    stop=stop_after_attempt(settings.RETRY_MAX_ATTEMPTS),
     wait=wait_random_exponential(multiplier=settings.RETRY_MIN, max=settings.RETRY_MAX),
-    retry=retry_if_exception_type(HttpError),
+    retry=retry_if_exception_type((
+        HttpError,
+        ConnectionResetError,
+        ConnectionError,
+        OSError,
+        RequestsConnectionError,
+        ProtocolError,
+        TimeoutError,
+    )),
     reraise=True,
     before_sleep=before_sleep_log(logger, logging.WARNING),
 )

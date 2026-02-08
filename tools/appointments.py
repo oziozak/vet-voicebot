@@ -34,6 +34,7 @@ async def create_appointment(
     Sistem, sahip adını (owner_name) kullanarak veritabanında mevcut bir kullanıcıyı aramayı deneyecektir.
     """
     clinic = clinic_context.get()
+    is_beauty = clinic.business_type == "beauty"
     call_context = user_call_context.get()
     # Prefer explicit tool arg; fallback to call context (multi-tenant safe).
     if not owner_phone: owner_phone = call_context.get("caller_phone") if call_context else None
@@ -85,22 +86,40 @@ async def create_appointment(
                 logger.warning("Kullanıcı kimliği tespit edilemedi ve telefon numarası yok.")
                 return "Randevu oluşturabilmem için telefon numaranıza ihtiyacım var."
 
-        pet = await database.find_or_create_pet(db, user_id=user_obj.id, clinic_id=clinic_id_for_user, pet_name=pet_name, species="")
+        if is_beauty:
+            pet = None
+            pet_id = None
+        else:
+            if not pet_name:
+                return "Randevu olusturabilmem icin evcil hayvaninizin adini ogrenebilir miyim?"
+            pet = await database.find_or_create_pet(
+                db,
+                user_id=user_obj.id,
+                clinic_id=clinic_id_for_user,
+                pet_name=pet_name,
+                species="",
+            )
+            pet_id = pet.id
         final_owner_name = user_obj.full_name or owner_name
         final_owner_email = user_obj.email or owner_email
 
         details = {
             "appointment_date": appointment_date,
             "appointment_time": appointment_time,
-            "pet_name": pet_name,
             "service": service,
             "full_name": final_owner_name,
             "owner_email": final_owner_email,
             "owner_phone": owner_phone
         }
+        if pet_name:
+            details["pet_name"] = pet_name
 
-        result = await svc.handle_appointment_request(clinic=clinic, user_id=user_obj.id, pet_id=pet.id,
-                                                      details=details)
+        result = await svc.handle_appointment_request(
+            clinic=clinic,
+            user_id=user_obj.id,
+            pet_id=pet_id if not is_beauty else None,
+            details=details,
+        )
         status = result.get("status")
 
         if status == "success":
@@ -108,10 +127,16 @@ async def create_appointment(
             if owner_phone:
                 try:
                     clinic_name = getattr(clinic, "name", None) or "İstanbul Veteriner Kliniği"
-                    sms_text = (
-                        f"Sayın {pet_name} sahibi, {appointment_date} {appointment_time} "
-                        f"tarihindeki randevunuz oluşturulmuştur. {clinic_name}."
-                    )
+                    if is_beauty:
+                        sms_text = (
+                            f"Sayin {final_owner_name or 'Musterimiz'}, {appointment_date} {appointment_time} "
+                            f"tarihindeki {service} randevunuz olusturulmustur. {clinic_name}."
+                        )
+                    else:
+                        sms_text = (
+                            f"Sayin {pet_name} sahibi, {appointment_date} {appointment_time} "
+                            f"tarihindeki randevunuz olusturulmustur. {clinic_name}."
+                        )
                     asyncio.create_task(asyncio.to_thread(verimor_send_sms, owner_phone, sms_text))
                 except Exception as e:
                     logger.error("❌ Verimor SMS fire-and-forget failed: %s", e, exc_info=True)

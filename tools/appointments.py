@@ -15,6 +15,7 @@ from database import remove_idempotent_key
 from slot_cache import add_slot, drop_slot
 from schemas import ClinicCtx
 from services.verimor_sms import send_sms as verimor_send_sms
+from tools.pricing import _normalize_beauty_text, WRatio
 logger = logging.getLogger(__name__)
 
 
@@ -100,6 +101,33 @@ async def create_appointment(
                 species="",
             )
             pet_id = pet.id
+
+        # --- Service validation for beauty salons ---
+        if is_beauty:
+            clinic_id_int = int(clinic.id) if clinic.id != "default" else None
+            if clinic_id_int:
+                available_services = await database.get_service_names_for_clinic(db, clinic_id_int)
+                if available_services:
+                    normalized_input = _normalize_beauty_text(service)
+                    exact_match = next(
+                        (svc_name for svc_name in available_services if _normalize_beauty_text(svc_name) == normalized_input),
+                        None,
+                    )
+                    if exact_match:
+                        service = exact_match
+                    else:
+                        best_score, best_match = 0, None
+                        for svc_name in available_services:
+                            score = WRatio(normalized_input, _normalize_beauty_text(svc_name))
+                            if score > best_score:
+                                best_score, best_match = score, svc_name
+
+                        if best_score >= 70 and best_match:
+                            service = best_match
+                        else:
+                            service_list = ", ".join(available_services)
+                            return f"Bu hizmeti sunmuyoruz. Sunduğumuz hizmetler: {service_list}"
+
         final_owner_name = user_obj.full_name or owner_name
         final_owner_email = user_obj.email or owner_email
 
@@ -147,6 +175,8 @@ async def create_appointment(
             alt_start = result.get("suggested_slot", {}).get("start")
             human = format_datetime_for_speech(alt_start)
             return f"Belirttiğiniz saat dolu. {human} uygun. Uyar mı?"
+        if status == "rejected":
+            return result.get("message", "Bu saat uygun değil.")
 
         return "Randevu oluşturulurken bir sorun oluştu, lütfen tekrar deneyin."
 

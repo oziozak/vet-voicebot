@@ -91,6 +91,15 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int | No
         start = datetime.datetime.fromisoformat(f"{appointment_date}T{appointment_time}")
         end = start + datetime.timedelta(minutes=duration_minutes)
 
+        # Hard guard: never allow booking outside clinic working hours.
+        wh_start = clinic.working_hours_start
+        wh_end = clinic.working_hours_end
+        if start.hour < wh_start or end.hour > wh_end or (end.hour == wh_end and end.minute > 0):
+            return {
+                "status": "rejected",
+                "message": f"Bu saat çalışma saatleri dışında. Çalışma saatlerimiz: {wh_start:02d}:00 - {wh_end:02d}:00",
+            }
+
         if settings.IDEMPOTENCY_ENABLED:
             # Daha spesifik key: clinic_id, user_id, pet_id, service, start_time
             pet_part = str(pet_id) if pet_id else "no_pet"
@@ -433,6 +442,5 @@ async def fetch_available_slots(clinic: ClinicCtx, day_iso: str) -> List[str]:
         f"✅ {len(available_slots)} adet müsait slot hesaplandı ve önbelleğe yazıldı: clinic={clinic.id}, day={day_iso}")
 
     return available_slots
-
 
 

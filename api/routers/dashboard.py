@@ -35,7 +35,7 @@ class DashboardAppointment(BaseModel):
     id: str
     date: str
     time: str
-    pet_name: str
+    pet_name: str = ""
     owner_name: str
     service: str
     vet: str = "Atanmadı"
@@ -132,7 +132,7 @@ async def get_all_appointments_for_dashboard(
                 id=appt.google_calendar_event_id, # ID olarak Google'ın ID'sini kullanıyoruz
                 date=appt.start_time.strftime("%Y-%m-%d"),
                 time=appt.start_time.strftime("%H:%M"),
-                pet_name=appt.pet.pet_name if appt.pet else "Bilinmiyor",
+                pet_name=appt.pet.pet_name if appt.pet else "",
                 owner_name=user.full_name if user and user.full_name else "Bilinmiyor",
                 service=appt.service_name or "Belirtilmemiş",
                 vet="Atanmadı",

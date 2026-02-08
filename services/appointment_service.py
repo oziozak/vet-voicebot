@@ -49,7 +49,7 @@ def _overlaps(s1: datetime.datetime, e1: datetime.datetime, busy: List[Tuple[dat
     return False
 
 
-async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, details: dict) -> dict:
+async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int | None, details: dict) -> dict:
     """
     SADECE takvimle ilgili işlemleri yapar. Kullanıcı ve hayvan bilgilerinin
     önceden oluşturulduğunu varsayar.
@@ -73,13 +73,19 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
             if svc_raw.lower() in ("randevu", "randevusu")
             else f"{svc_raw.capitalize()} Randevusu"
         )
-        pet_label = (details.get("pet_name") or "Evcil Dostunuz").strip().capitalize()
-
-        summary = f"{pet_label} - {summary_service_part}"
+        if pet_name and pet_name.strip():
+            pet_label = pet_name.strip().capitalize()
+            summary = f"{pet_label} - {summary_service_part}"
+        else:
+            pet_label = "Evcil Dostunuz"
+            summary = summary_service_part
         owner_phone = details.get('owner_phone')
         # Include phone in description for lookup (email is optional now)
         contact_info = owner_phone or owner_email or 'Belirtilmedi'
-        description = f"Sahip: {full_name or 'Belirtilmedi'} (Tel: {contact_info})\nHayvan: {pet_label}"
+        if pet_label and pet_label != "Evcil Dostunuz":
+            description = f"Sahip: {full_name or 'Belirtilmedi'} (Tel: {contact_info})\nHayvan: {pet_label}"
+        else:
+            description = f"Musteri: {full_name or 'Belirtilmedi'} (Tel: {contact_info})"
 
 
         start = datetime.datetime.fromisoformat(f"{appointment_date}T{appointment_time}")
@@ -87,7 +93,8 @@ async def schedule_event(clinic: ClinicCtx, user_id: uuid.UUID, pet_id: int, det
 
         if settings.IDEMPOTENCY_ENABLED:
             # Daha spesifik key: clinic_id, user_id, pet_id, service, start_time
-            key = f"{clinic.id}:{user_id}:{pet_id}:{service}:{start.isoformat()}"
+            pet_part = str(pet_id) if pet_id else "no_pet"
+            key = f"{clinic.id}:{user_id}:{pet_part}:{service}:{start.isoformat()}"
             async with SessionLocal() as db:
                 is_new = await ensure_idempotent(db, key)
             if not is_new:
@@ -426,7 +433,6 @@ async def fetch_available_slots(clinic: ClinicCtx, day_iso: str) -> List[str]:
         f"✅ {len(available_slots)} adet müsait slot hesaplandı ve önbelleğe yazıldı: clinic={clinic.id}, day={day_iso}")
 
     return available_slots
-
 
 
 

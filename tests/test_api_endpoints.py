@@ -1,0 +1,124 @@
+import datetime as dt
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from main import app
+
+
+client = TestClient(app)
+
+
+class FakeAgent:
+    def __init__(self, status: str, output: str):
+        self.status = status
+        self.output = output
+
+    async def run(self, user_input, clinic, chat_history, long_term_memory, user_context=""):
+        return {"output": self.output, "status": self.status}
+
+
+def build_clinic_model(*, business_type: str = "vet", emergency_phone: str | None = "+905551234567"):
+    return SimpleNamespace(
+        id=1,
+        slug="demo-clinic",
+        name="Demo Clinic",
+        phone_number="+908502425452",
+        working_hours_start=dt.time(9, 0),
+        working_hours_end=dt.time(18, 0),
+        appointment_duration_minutes=30,
+        timezone="Europe/Istanbul",
+        google_calendar_id="demo@group.calendar.google.com",
+        business_type=business_type,
+        emergency_phone_number=emergency_phone,
+    )
+
+
+def build_payload(*, call_id: str, user_text: str = "Merhaba"):
+    return {
+        "model": "gpt-4o",
+        "stream": False,
+        "messages": [{"role": "user", "content": user_text}],
+        "call": {
+            "id": call_id,
+            "customer": {"name": "905301234567"},
+            "phoneNumber": {"number": "+908502425452"},
+        },
+    }
+
+
+@pytest.fixture(autouse=True)
+def override_dependencies(mocker):
+    """Mock external side-effects for API endpoint tests."""
+    mocker.patch("api.routers.voice.find_user_by_phone", new_callable=AsyncMock, return_value=None)
+    _redis = {}
+    mocker.patch("api.routers.voice.cache_get_value", side_effect=lambda call_sid, key: _redis.get((call_sid, key)))
+    mocker.patch(
+        "api.routers.voice.cache_set_value",
+        side_effect=lambda call_sid, key, value: _redis.__setitem__((call_sid, key), value),
+    )
+
+
+def test_vapi_chat_completions_returns_normal_message(mocker):
+    mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(business_type="vet"),
+    )
+    mocker.patch("api.routers.voice._get_agent", return_value=FakeAgent(status="continue", output="Merhaba, nasıl yardımcı olabilirim?"))
+
+    response = client.post("/api/vapi/chat/completions", json=build_payload(call_id="call-normal"))
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["choices"][0]["finish_reason"] == "stop"
+    assert data["choices"][0]["message"]["content"] == "Merhaba, nasıl yardımcı olabilirim?"
+
+
+def test_vapi_chat_completions_returns_transfer_tool_call_for_vet_emergency(mocker):
+    emergency_phone = "+905559876543"
+    mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(business_type="vet", emergency_phone=emergency_phone),
+    )
+    mocker.patch(
+        "api.routers.voice._get_agent",
+        return_value=FakeAgent(status="emergency", output="Sizi hemen veteriner hekime bağlıyorum."),
+    )
+
+    response = client.post("/api/vapi/chat/completions", json=build_payload(call_id="call-vet-emergency", user_text="Acil durum"))
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["choices"][0]["finish_reason"] == "tool_calls"
+
+    tool_call = data["choices"][0]["message"]["tool_calls"][0]
+    assert tool_call["function"]["name"] == "transferCall"
+
+    args = json.loads(tool_call["function"]["arguments"])
+    assert args["destination"]["type"] == "number"
+    assert args["destination"]["number"] == emergency_phone
+
+
+def test_vapi_chat_completions_suppresses_emergency_transfer_for_beauty(mocker):
+    mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(business_type="beauty", emergency_phone="+905551234567"),
+    )
+    mocker.patch(
+        "api.routers.voice._get_agent",
+        return_value=FakeAgent(status="emergency", output="Numaranızı aldım, en kısa sürede dönüş yapılacak."),
+    )
+
+    response = client.post("/api/vapi/chat/completions", json=build_payload(call_id="call-beauty-emergency", user_text="Acil"))
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["choices"][0]["finish_reason"] == "stop"
+    assert "tool_calls" not in data["choices"][0]["message"]
+    assert "dönüş" in data["choices"][0]["message"]["content"]

@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="tr" class="h-full bg-gray-100">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Loglar & Analitikler - Superadmin</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style> body { font-family: 'Inter', sans-serif; } </style>
+</head>
+<body class="h-full">
+<div class="min-h-full">
+    <nav class="bg-blue-600">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="flex h-16 items-center justify-between">
+                <div class="flex items-center">
+                    <span class="text-white font-semibold">Loglar & Analitikler</span>
+                </div>
+                <div class="hidden md:block">
+                    <div class="ml-4 flex items-center md:ml-6">
+                        <button onclick="window.close()" class="rounded-full bg-blue-700 p-1 text-blue-200 hover:text-white" title="Kapat">✕ Kapat</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <main>
+        <div class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8 space-y-8">
+            <!-- Filtreler -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Filtreler</h2>
+                <div class="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Tarih Aralığı</label>
+                        <input type="date" id="start-date" class="border rounded p-2 w-full">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Bitiş Tarihi</label>
+                        <input type="date" id="end-date" class="border rounded p-2 w-full">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Klinik Seç</label>
+                        <select id="clinic-filter" class="border rounded p-2 w-full">
+                            <option value="">Tüm Klinikler</option>
+                        </select>
+                    </div>
+                    <div class="flex items-end">
+                        <button onclick="applyFilters()" class="bg-blue-600 text-white rounded px-4 py-2 w-full">
+                            Filtrele
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- İstatistikler -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Genel İstatistikler</h2>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                    <div class="p-4 bg-indigo-50 rounded">
+                        <div class="text-sm text-gray-500">Toplam Randevu</div>
+                        <div id="total-appointments" class="text-2xl font-bold">-</div>
+                    </div>
+                    <div class="p-4 bg-green-50 rounded">
+                        <div class="text-sm text-gray-500">Toplam Telefon Araması</div>
+                        <div id="total-calls" class="text-2xl font-bold">-</div>
+                    </div>
+                    <div class="p-4 bg-yellow-50 rounded">
+                        <div class="text-sm text-gray-500">Toplam SMS</div>
+                        <div id="total-sms" class="text-2xl font-bold">-</div>
+                    </div>
+                    <div class="p-4 bg-red-50 rounded">
+                        <div class="text-sm text-gray-500">Toplam Maliyet</div>
+                        <div id="total-cost" class="text-2xl font-bold">-</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Klinik Bazlı İstatistikler -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Klinik Bazlı İstatistikler</h2>
+                <div class="overflow-x-auto">
+                    <table id="clinic-stats-table" class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Klinik Adı</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Randevu Sayısı</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Telefon Aramaları</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SMS Sayısı</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Maliyet</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ortalama Randevu/Maliyet</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Sistem Logları -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Sistem Logları</h2>
+                <div class="mb-4">
+                    <button onclick="refreshLogs()" class="bg-gray-600 text-white rounded px-4 py-2 mr-2">
+                        Logları Yenile
+                    </button>
+                    <button onclick="exportLogs()" class="bg-green-600 text-white rounded px-4 py-2">
+                        Logları Dışa Aktar
+                    </button>
+                </div>
+                <div class="overflow-x-auto max-h-96 border rounded">
+                    <table id="logs-table" class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50 sticky top-0">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tarih</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Seviye</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Klinik</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Mesaj</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Detay</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200"></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Maliyet Analizi -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Maliyet Analizi</h2>
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div>
+                        <h3 class="text-lg font-medium mb-3">Hizmet Maliyetleri</h3>
+                        <div id="service-costs" class="space-y-2">
+                            <!-- Dinamik olarak doldurulacak -->
+                        </div>
+                    </div>
+                    <div>
+                        <h3 class="text-lg font-medium mb-3">Aylık Trend</h3>
+                        <div id="monthly-trend" class="bg-gray-50 p-4 rounded">
+                            <p class="text-gray-600">Grafik burada görüntülenecek</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+        </div>
+    </main>
+</div>
+
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        loadClinics();
+        loadStats();
+        loadClinicStats();
+        loadLogs();
+        
+        // Bugünün tarihini varsayılan olarak ayarla
+        const today = new Date().toISOString().split('T')[0];
+        const lastMonth = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+        document.getElementById('end-date').value = today;
+        document.getElementById('start-date').value = lastMonth;
+    });
+
+    async function loadClinics() {
+        const res = await fetch('/superadmin/api/v1/superadmin/clinics', { credentials: 'include' });
+        if (!res.ok) return;
+        const clinics = await res.json();
+        
+        const clinicSelect = document.getElementById('clinic-filter');
+        clinics.forEach(clinic => {
+            const option = document.createElement('option');
+            option.value = clinic.id;
+            option.textContent = clinic.name;
+            clinicSelect.appendChild(option);
+        });
+    }
+
+    async function loadStats() {
+        const startDate = document.getElementById('start-date').value;
+        const endDate = document.getElementById('end-date').value;
+        const clinicId = document.getElementById('clinic-filter').value;
+        
+        const params = new URLSearchParams();
+        if (startDate) params.append('start_date', startDate);
+        if (endDate) params.append('end_date', endDate);
+        if (clinicId) params.append('clinic_id', clinicId);
+        
+        const res = await fetch(`/superadmin/api/v1/superadmin/analytics/stats?${params}`, { credentials: 'include' });
+        if (!res.ok) return;
+        const data = await res.json();
+        
+        document.getElementById('total-appointments').textContent = data.total_appointments || '0';
+        document.getElementById('total-calls').textContent = data.total_calls || '0';
+        document.getElementById('total-sms').textContent = data.total_sms || '0';
+        document.getElementById('total-cost').textContent = `${data.total_cost || '0'} TL`;
+    }
+
+    async function loadClinicStats() {
+        const startDate = document.getElementById('start-date').value;
+        const endDate = document.getElementById('end-date').value;
+        
+        const params = new URLSearchParams();
+        if (startDate) params.append('start_date', startDate);
+        if (endDate) params.append('end_date', endDate);
+        
+        const res = await fetch(`/superadmin/api/v1/superadmin/analytics/clinic-stats?${params}`, { credentials: 'include' });
+        const tbody = document.querySelector('#clinic-stats-table tbody');
+        tbody.innerHTML = '';
+        
+        if (!res.ok) { 
+            tbody.innerHTML = '<tr><td class="px-6 py-4" colspan="6">İstatistikler yüklenemedi</td></tr>'; 
+            return; 
+        }
+        
+        const stats = await res.json();
+        for (const stat of stats) {
+            const tr = document.createElement('tr');
+            const avgCost = stat.appointments > 0 ? (stat.total_cost / stat.appointments).toFixed(2) : '0';
+            tr.innerHTML = `
+                <td class="px-6 py-4">${stat.clinic_name}</td>
+                <td class="px-6 py-4">${stat.appointments}</td>
+                <td class="px-6 py-4">${stat.calls}</td>
+                <td class="px-6 py-4">${stat.sms}</td>
+                <td class="px-6 py-4">${stat.total_cost} TL</td>
+                <td class="px-6 py-4">${avgCost} TL</td>`;
+            tbody.appendChild(tr);
+        }
+    }
+
+    async function loadLogs() {
+        const res = await fetch('/superadmin/api/v1/superadmin/logs', { credentials: 'include' });
+        const tbody = document.querySelector('#logs-table tbody');
+        tbody.innerHTML = '';
+        
+        if (!res.ok) { 
+            tbody.innerHTML = '<tr><td class="px-6 py-4" colspan="5">Loglar yüklenemedi</td></tr>'; 
+            return; 
+        }
+        
+        const logs = await res.json();
+        for (const log of logs.slice(0, 50)) { // Son 50 log
+            const tr = document.createElement('tr');
+            const levelClass = log.level === 'ERROR' ? 'text-red-600' : log.level === 'WARNING' ? 'text-yellow-600' : 'text-green-600';
+            tr.innerHTML = `
+                <td class="px-6 py-4">${new Date(log.timestamp).toLocaleString('tr-TR')}</td>
+                <td class="px-6 py-4"><span class="${levelClass} font-medium">${log.level}</span></td>
+                <td class="px-6 py-4">${log.clinic_name || '-'}</td>
+                <td class="px-6 py-4">${log.message}</td>
+                <td class="px-6 py-4">${log.details || '-'}</td>`;
+            tbody.appendChild(tr);
+        }
+    }
+
+    function applyFilters() {
+        loadStats();
+        loadClinicStats();
+        loadLogs();
+    }
+
+    function refreshLogs() {
+        loadLogs();
+    }
+
+    function exportLogs() {
+        alert('Log dışa aktarma özelliği yakında eklenecek');
+    }
+</script>
+</body>
+</html>

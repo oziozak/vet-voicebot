@@ -1,206 +1,745 @@
-import sqlite3
-import os
-import config
+# DOSYA: database.py (MULTI-TENANT - TAM DÜZELTİLMİŞ HAL)
 
-def get_db_connection():
-    """Veritabanına bir bağlantı oluşturur ve bu bağlantıyı döndürür."""
-    conn = sqlite3.connect(config.DATABASE["DB_NAME"])
-    # Sonuçları sözlük gibi (sütun adıyla) erişilebilir yapmak için
-    conn.row_factory = sqlite3.Row
-    return conn
+from dotenv import load_dotenv
+from fastapi import Depends
+import re
+import sqlalchemy as sa
+from pydantic import EmailStr
+from sqlalchemy import (
+    create_engine, Column, Integer, String, ForeignKey, Boolean,
+    func, select, MetaData, text, insert, Table, DateTime, Time
+)
+from sqlalchemy.orm import sessionmaker, relationship, declarative_base, Mapped, mapped_column, selectinload
+from typing import List, Optional, Dict, Any
+from settings import settings
+import logging
+import asyncio
+import datetime
+from schemas import ClinicCtx
+from fastapi_users.db import SQLAlchemyBaseUserTableUUID, SQLAlchemyBaseOAuthAccountTableUUID
+from fastapi_users.db import SQLAlchemyUserDatabase
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.types import UUID
+from utils import _normalize_e164
+import uuid
 
-def create_tables():
-    """Veritabanı tablolarını (şemayı) oluşturur."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
+logger = logging.getLogger(__name__)
+load_dotenv()
 
 
-
-    print("Tablolar oluşturuluyor...")
-
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS services (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        service TEXT NOT NULL UNIQUE,
-        price_for_cats TEXT,
-        price_for_dogs TEXT,
-        price_for_birds TEXT,
-        price_for_reptilians TEXT,
-        price_for_rodents TEXT,
-        price_for_exotic_animals TEXT)
-    """)
-
-    # YENİ: Kullanıcılar (hayvan sahipleri) tablosu
-    cursor.execute("""
-                   CREATE TABLE IF NOT EXISTS users
-                   (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                       full_name TEXT,
-                       phone_number TEXT UNIQUE,
-                       email TEXT UNIQUE NOT NULL
-                   )
-                   """)
-
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS pets (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        pet_name TEXT NOT NULL,
-         species TEXT,
-         FOREIGN KEY (user_id) REFERENCES users (id)
+def _create_engine():
+    """
+    Create the async database engine with proper connection pooling.
+    
+    Pool settings (configurable via environment variables):
+    - DB_POOL_SIZE: Number of connections to keep open (default 20)
+    - DB_MAX_OVERFLOW: Extra connections allowed during traffic spikes (default 10)
+    - DB_POOL_RECYCLE: Refresh connections after N seconds (default 1800 = 30 min)
+    - DB_POOL_TIMEOUT: Wait time for available connection (default 30 sec)
+    """
+    database_url = settings.DATABASE_URL
+    
+    # SQLite doesn't support connection pooling the same way
+    if "sqlite" in database_url:
+        logger.info("Using SQLite database (limited pooling)")
+        return create_async_engine(
+            database_url,
+            echo=settings.DEBUG,  # Log SQL queries in debug mode
+            pool_pre_ping=True,
+        )
+    
+    # PostgreSQL and other databases: full connection pooling
+    logger.info(
+        f"Creating database engine with connection pooling: "
+        f"pool_size={settings.DB_POOL_SIZE}, max_overflow={settings.DB_MAX_OVERFLOW}, "
+        f"pool_recycle={settings.DB_POOL_RECYCLE}s"
     )
-    """)
+    return create_async_engine(
+        database_url,
+        echo=settings.DEBUG,  # Log SQL queries in debug mode
+        # Connection pool settings (from environment)
+        pool_size=settings.DB_POOL_SIZE,
+        max_overflow=settings.DB_MAX_OVERFLOW,
+        pool_pre_ping=True,    # Check if connection is alive before using
+        pool_recycle=settings.DB_POOL_RECYCLE,
+        pool_timeout=settings.DB_POOL_TIMEOUT,
+        # Connection health settings for PostgreSQL
+        connect_args={
+            "command_timeout": 60,     # Query timeout in seconds
+            "server_settings": {
+                "statement_timeout": "60000",  # 60 second statement timeout (milliseconds)
+            }
+        } if "postgresql" in database_url else {},
+    )
 
-    conn.commit()
-    conn.close()
-    print("✅ Tablolar başarıyla oluşturuldu veya zaten mevcuttu.")
+
+engine = _create_engine()
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=AsyncSession, expire_on_commit=False)
+Base = declarative_base()
+metadata = MetaData()
+
+idempotency = Table(
+    "idempotency_keys", Base.metadata,
+    Column("key", String, primary_key=True),
+    Column("created_at", DateTime, server_default=text("CURRENT_TIMESTAMP"))
+)
 
 
-def get_service_price(service_name: str, animal_column: str):
+class OAuthAccount(SQLAlchemyBaseOAuthAccountTableUUID, Base):
+    __tablename__ = "oauth_accounts"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="cascade"),
+        nullable=False
+    )
+    user: Mapped["User"] = relationship("User", back_populates="oauth_accounts")
+
+
+class Clinic(Base):
+    """🏥 Her klinik kendi ayarlarını tutuyor"""
+    __tablename__ = "clinics"
+
+    id = Column(Integer, primary_key=True)
+    slug = Column(String, unique=True, index=True, nullable=False)
+    name = Column(String, nullable=False, unique=True)
+
+    # Google Calendar ayarları
+    google_calendar_id = Column(String, nullable=False, unique=True)
+
+    # Telefon ayarları (tenant çözümleme için)
+    phone_number = Column(String, nullable=False, unique=True)
+
+    # Çalışma saatleri
+    timezone = Column(String, nullable=False, default="Europe/Istanbul")
+    working_hours_start = Column(Time, nullable=False, default=datetime.time(9, 0))
+    working_hours_end = Column(Time, nullable=False, default=datetime.time(18, 0))
+    appointment_duration_minutes = Column(Integer, nullable=False, default=30)
+
+    # İletişim bilgileri
+    emergency_phone_number = Column(String, nullable=True)
+    owner_phone = Column(String, nullable=True)
+    email = Column(String, nullable=True)
+    address = Column(String, nullable=True)
+
+    # Durum
+    is_active = Column(Boolean, nullable=False, default=True)
+    business_type = Column(String, nullable=False, default="vet", server_default="vet")
+
+    # Zaman damgası
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+    # İlişkiler
+    users = relationship("User", back_populates="clinic")
+    service_prices = relationship("ClinicServicePrice", back_populates="clinic", cascade="all, delete-orphan")
+
+
+class User(SQLAlchemyBaseUserTableUUID, Base):
+    """👤 Kullanıcılar (personel + müşteriler)"""
+    __tablename__ = "users"
+
+    email: Mapped[str] = mapped_column(sa.String(length=320), unique=True, index=True, nullable=False)
+    hashed_password: Mapped[str] = mapped_column(sa.String(length=1024), nullable=True)
+    is_active: Mapped[bool] = mapped_column(sa.Boolean, default=True, nullable=False)
+    is_superuser: Mapped[bool] = mapped_column(sa.Boolean, default=False, nullable=False)
+    is_verified: Mapped[bool] = mapped_column(sa.Boolean, default=False, nullable=False)
+
+    full_name = Column(String, nullable=True)
+    phone_number = Column(String, nullable=True, index=True)  # ✅ unique kaldırıldı
+
+    # 🔑 Roller:
+    # "superadmin" - Tüm klinikleri yönetebilir
+    # "admin" - Kendi kliniğini yönetebilir
+    # "personel" - Randevu vs görebilir
+    # "customer" - Sadece kendi verilerini görebilir
+    role = Column(String, nullable=False, default="customer")
+
+    # 🔑 Her kullanıcı bir kliniğe bağlı (superadmin hariç)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=True)
+
+    # İlişkiler
+    clinic = relationship("Clinic", back_populates="users")
+    pets = relationship("Pet", back_populates="owner", cascade="all, delete-orphan")
+    oauth_accounts: Mapped[List["OAuthAccount"]] = relationship(
+        "OAuthAccount",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        lazy="joined"
+    )
+
+    # Long-term conversation summaries
+    conversation_logs: Mapped[List["ConversationLog"]] = relationship(
+        "ConversationLog",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+
+class Pet(Base):
+    """🐾 Hayvanlar - Kliniğe bağlı"""
+    __tablename__ = "pets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pet_name = Column(String, nullable=False)
+    species = Column(String)
+    breed = Column(String, nullable=True)
+    age = Column(Integer, nullable=True)
+
+    # İlişkiler
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"))
+    owner = relationship("User", back_populates="pets")
+
+    # 🔑 Hangi klinikte kayıtlı
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
+
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+
+class Service(Base):
+    """📋 Hizmet Kataloğu (sadece isimler - FİYAT YOK!)"""
+    __tablename__ = "services"
+
+    id = Column(Integer, primary_key=True, index=True)
+    service_name = Column(String, unique=True, index=True, nullable=False)
+    category = Column(String, nullable=True)  # Muayene, Aşı, Ameliyat vs.
+    description = Column(String, nullable=True)
+
+    # İlişkiler
+    clinic_prices = relationship("ClinicServicePrice", back_populates="service")
+
+
+class ClinicServicePrice(Base):
+    """💰 Her Kliniğin Her Hizmet için Özel Fiyatları"""
+    __tablename__ = "clinic_service_prices"
+
+    id = Column(Integer, primary_key=True)
+
+    # Hangi klinik, hangi hizmet
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
+    service_id = Column(Integer, ForeignKey("services.id"), nullable=False)
+
+    # Hayvan türüne göre fiyatlar
+    price_for_cats = Column(String, nullable=True)
+    price_for_dogs = Column(String, nullable=True)
+    price_for_birds = Column(String, nullable=True)
+    price_for_reptilians = Column(String, nullable=True)
+    price_for_rodents = Column(String, nullable=True)
+    price_for_exotic_animals = Column(String, nullable=True)
+    price = Column(String, nullable=True)  # Flat price for non-vet businesses (beauty salons etc.)
+
+    # Her klinik+hizmet kombinasyonu benzersiz olmalı
+    __table_args__ = (
+        sa.UniqueConstraint('clinic_id', 'service_id', name='unique_clinic_service'),
+    )
+
+    # İlişkiler
+    clinic = relationship("Clinic", back_populates="service_prices")
+    service = relationship("Service", back_populates="clinic_prices")
+
+
+class Appointment(Base):
+    """📅 Randevular - Google Calendar ile senkronize"""
+    __tablename__ = "appointments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    
+    # Google Calendar ile senkronizasyon
+    # Nullable because transaction-safe flow inserts with None first, then updates after Calendar event creation
+    google_calendar_event_id = Column(String, nullable=True, unique=True, index=True)
+    
+    # Randevu detayları
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    pet_id = Column(Integer, ForeignKey("pets.id"), nullable=True)
+    
+    # Randevu bilgileri
+    service_name = Column(String, nullable=True)
+    start_time = Column(DateTime, nullable=False)
+    end_time = Column(DateTime, nullable=False)
+    
+    # Kim oluşturdu
+    created_by_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    
+    # Zaman damgası
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+    
+    # Prevent double-booking: only one appointment per clinic at any given start_time
+    __table_args__ = (
+        sa.UniqueConstraint('clinic_id', 'start_time', name='unique_clinic_start_time'),
+    )
+
+    # İlişkiler
+    clinic = relationship("Clinic")
+    user = relationship("User", foreign_keys=[user_id], lazy="joined")
+    pet = relationship("Pet", lazy="joined")
+    created_by = relationship("User", foreign_keys=[created_by_user_id])
+
+
+class ConversationLog(Base):
+    """🧠 Long-term memory summaries per user/call."""
+    __tablename__ = "conversation_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False, index=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    call_sid = Column(String, nullable=True, index=True)
+    summary = Column(String, nullable=False)
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+    user: Mapped["User"] = relationship("User", back_populates="conversation_logs", lazy="joined")
+    clinic: Mapped["Clinic"] = relationship("Clinic", lazy="joined")
+
+
+class CallbackRequest(Base):
+    """📞 Human handoff callback requests."""
+    __tablename__ = "callback_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False, index=True)
+    caller_phone = Column(String, nullable=True)
+    caller_name = Column(String, nullable=True)
+    reason = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="pending")
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+    clinic = relationship("Clinic")
+
+
+class CustomSQLAlchemyUserDatabase(SQLAlchemyUserDatabase[User, uuid.UUID]):
+    async def add_oauth_account(self, user: User, create_dict: Dict[str, Any]):
+        oauth_account = self.oauth_account_table(**create_dict)
+        user.oauth_accounts.append(oauth_account)
+        self.session.add(user)
+        await self.session.commit()
+        await self.session.refresh(user)
+
+
+async def create_tables():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+
+async def get_async_session() -> AsyncSession:
+    async with SessionLocal() as session:
+        yield session
+
+
+async def get_user_db(session: AsyncSession = Depends(get_async_session)):
+    yield CustomSQLAlchemyUserDatabase(session, User, OAuthAccount)
+
+
+# ============================================================================
+# 🔧 MULTI-TENANT FONKSİYONLAR
+# ============================================================================
+
+async def get_service_price_for_clinic(
+        db: AsyncSession,
+        clinic_id: Optional[int],
+        service_name: str,
+        animal_column: str
+) -> Optional[str]:
     """
-    Verilen hizmet adı ve hayvan türü için veritabanından fiyatı sorgular.
-    Örnek: get_service_price("muayene", "price_for_cats")
+    Belirli bir klinik için belirli bir hizmetin fiyatını döndürür
+    clinic_id None ise default clinic için fiyat döndürür
+
+    Örnek:
+    price = await get_service_price_for_clinic(db, 1, "Genel Muayene", "price_for_cats")
+    # -> "200 TL" (İstanbul kliniği için)
     """
+    # Default clinic için clinic_id=1 kullan
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+    
+    result = await db.execute(
+        select(ClinicServicePrice)
+        .join(Service)
+        .filter(
+            Service.service_name == service_name,
+            ClinicServicePrice.clinic_id == actual_clinic_id
+        )
+    )
+    price_record = result.scalar_one_or_none()
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    query = f"SELECT {animal_column} FROM services WHERE service LIKE ?"
-
-    cursor.execute(query, (f'%{service_name}%',))
-    result = cursor.fetchone()
-    conn.close()
-
-    if result and result[0]:
-        return result[0]
-    else:
-        return None
-
-def get_all_service_names():
-    """Veritabanındaki tüm hizmet adlarını bir liste olarak döndürür."""
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("SELECT service FROM services")
-    services = [row['service'] for row in cursor.fetchall()] #gelen tuple'ı listeye çeviriyoruz
-    conn.close()
-    return services
+    if price_record:
+        return getattr(price_record, animal_column, None)
+    return None
 
 
-def find_or_create_user(email: str, name: str = None) -> int:
+async def get_all_service_names(db: AsyncSession) -> List[str]:
+    """Tüm hizmet isimlerini döndürür (katalog)"""
+    result = await db.execute(select(Service.service_name))
+    return result.scalars().all()
+
+
+async def get_service_price_flat(db: AsyncSession, clinic_id: Optional[int], service_name: str) -> Optional[str]:
+    """Get flat price for a service (used by beauty salons — no animal type needed)."""
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+
+    result = await db.execute(
+        select(ClinicServicePrice.price)
+        .join(Service)
+        .filter(
+            Service.service_name == service_name,
+            ClinicServicePrice.clinic_id == actual_clinic_id
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_service_names_for_clinic(db: AsyncSession, clinic_id: int) -> List[str]:
+    """Return distinct service names priced for a specific clinic."""
+    result = await db.execute(
+        select(Service.service_name)
+        .join(ClinicServicePrice, Service.id == ClinicServicePrice.service_id)
+        .where(ClinicServicePrice.clinic_id == clinic_id)
+        .distinct()
+        .order_by(Service.service_name)
+    )
+    return result.scalars().all()
+
+
+async def create_callback_request(
+        db: AsyncSession,
+        clinic_id: int,
+        caller_phone: str | None,
+        caller_name: str | None,
+        reason: str | None,
+) -> CallbackRequest:
+    """Persist a callback request for beauty handoff flow."""
+    callback = CallbackRequest(
+        clinic_id=clinic_id,
+        caller_phone=caller_phone,
+        caller_name=caller_name,
+        reason=reason,
+    )
+    db.add(callback)
+    await db.commit()
+    await db.refresh(callback)
+    return callback
+
+
+async def find_or_create_user(
+        db: AsyncSession,
+        email: EmailStr | str,
+        clinic_id: Optional[int],
+        name: str | None = None,
+        phone: str | None = None,
+        role: str = "customer"
+) -> User:
     """
-    Verilen e-postaya sahip bir kullanıcı arar. Bulamazsa yenisini oluşturur.
-    Her durumda kullanıcının ID'sini döndürür.
+    🔑 Kullanıcı artık kliniğe bağlı
+    Aynı email farklı kliniklerde kullanılabilir
+    clinic_id None ise default clinic (ID=1) için oluştur
     """
+    if not email:
+        raise ValueError("email required to create user")
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
+    email = email.lower()
+    
+    # Default clinic için clinic_id=1 kullan
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
 
-    # Önce e-postaya göre kullanıcıyı ara
-    cursor.execute("SELECT id FROM users WHERE email = ?", (email,))
-    user = cursor.fetchone()
+    # Aynı email ve aynı klinik kombinasyonunu ara
+    result = await db.execute(
+        select(User)
+        .options(selectinload(User.oauth_accounts))
+        .filter(User.email == email, User.clinic_id == actual_clinic_id)
+    )
+    user = result.unique().scalar_one_or_none()
 
     if user:
-        # Kullanıcı bulundu, ID'sini döndür
-        user_id = user['id']
-        conn.close()
-        print(f"ℹ️ Mevcut kullanıcı bulundu: ID {user_id}")
-        return user_id
-    else:
-        # Kullanıcı bulunamadı, yenisini oluştur
-        print(f"ℹ️ Yeni kullanıcı oluşturuluyor: {email}")
-        cursor.execute("INSERT INTO users (email, full_name) VALUES (?, ?)", (email, name))
-        user_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
-        print(f"✅ Yeni kullanıcı oluşturuldu: ID {user_id}")
-        return user_id
+        # Mevcut kullanıcı varsa güncelle
+        updated = False
+        if name and user.full_name != name:
+            user.full_name = name
+            updated = True
+        if phone:
+            phone_norm = normalize_phone(phone)
+            if phone_norm and user.phone_number != phone_norm:
+                user.phone_number = phone_norm
+                updated = True
+        if updated:
+            logger.info(f"Kullanıcı bilgileri güncelleniyor: ID {user.id}, Clinic {actual_clinic_id}")
+            await db.commit()
+            await db.refresh(user)
+        return user
+
+    # Yeni kullanıcı oluştur
+    logger.info(f"Yeni kullanıcı oluşturuluyor: {email}, Clinic: {actual_clinic_id}")
+    new_user = User(
+        email=email,
+        full_name=name,
+        clinic_id=actual_clinic_id,
+        role=role
+    )
+    if phone:
+        phone_norm = normalize_phone(phone)
+        if phone_norm:
+            new_user.phone_number = phone_norm
+
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
+    return new_user
 
 
-def find_or_create_pet(user_id: int, pet_name: str, species: str) -> int:
+async def find_or_create_guest_user_by_phone(
+        db: AsyncSession,
+        phone: str,
+        clinic_id: Optional[int],
+        name: str | None = None,
+) -> User:
     """
-    Belirli bir kullanıcı için verilen isimde bir hayvan arar.
-    Bulamazsa, yeni bir hayvan oluşturur. Her durumda hayvanın ID'sini döndürür.
+    Create/find a user using phone only (email is synthetic).
+    This enables SMS-only flows where capturing a real email is unreliable in voice.
     """
+    phone_norm = normalize_phone(phone)
+    if not phone_norm:
+        raise ValueError("phone required to create guest user")
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    # Kullanıcının bu isimde bir hayvanı var mı diye kontrol et
-    cursor.execute("SELECT id FROM pets WHERE user_id = ? AND pet_name = ?", (user_id, pet_name))
-    pet = cursor.fetchone()
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+    # Deterministic synthetic email; globally unique enough and machine-recognizable.
+    synthetic_email = f"guest_{actual_clinic_id}_{phone_norm.lstrip('+')}@noemail.local"
+
+    # If already exists, update name/phone and return
+    result = await db.execute(
+        select(User)
+        .options(selectinload(User.oauth_accounts))
+        .filter(User.email == synthetic_email, User.clinic_id == actual_clinic_id)
+    )
+    user = result.unique().scalar_one_or_none()
+    if user:
+        updated = False
+        if name and user.full_name != name:
+            user.full_name = name
+            updated = True
+        if user.phone_number != phone_norm:
+            user.phone_number = phone_norm
+            updated = True
+        if updated:
+            await db.commit()
+            await db.refresh(user)
+        return user
+
+    logger.info(f"Yeni guest kullanıcı oluşturuluyor (SMS-only): {synthetic_email}, Clinic: {actual_clinic_id}")
+    new_user = User(
+        email=synthetic_email,
+        full_name=name,
+        clinic_id=actual_clinic_id,
+        role="customer",
+        phone_number=phone_norm,
+    )
+    db.add(new_user)
+    await db.commit()
+    await db.refresh(new_user)
+    return new_user
+
+
+async def find_or_create_pet(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        clinic_id: Optional[int],
+        pet_name: str,
+        species: str
+) -> Pet:
+    """🔑 Hayvan artık kliniğe bağlı
+    clinic_id None ise default clinic (ID=1) için oluştur"""
+    # Default clinic için clinic_id=1 kullan
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+    
+    result = await db.execute(
+        select(Pet).filter_by(
+            user_id=user_id,
+            pet_name=pet_name,
+            clinic_id=actual_clinic_id
+        )
+    )
+    pet = result.unique().scalar_one_or_none()
 
     if pet:
-        # Hayvan bulundu, ID'sini döndür
-        pet_id = pet['id']
-        conn.close()
-        print(f"ℹ️ Mevcut hayvan bulundu: ID {pet_id} ({pet_name})")
-        return pet_id
+        logger.info(f"ℹ️ Mevcut hayvan bulundu: ID {pet.id} ({pet_name})")
+        return pet
     else:
-        # Hayvan bulunamadı, yenisini oluştur
-        print(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species})")
-        cursor.execute("INSERT INTO pets (user_id, pet_name, species) VALUES (?, ?, ?)",
-                       (user_id, pet_name, species))
-        pet_id = cursor.lastrowid
-        conn.commit()
-        conn.close()
-        print(f"✅ Yeni hayvan kaydedildi: ID {pet_id}")
-        return pet_id
+        logger.info(f"ℹ️ Yeni hayvan kaydediliyor: {pet_name} ({species}) - Clinic: {actual_clinic_id}")
+        new_pet = Pet(
+            user_id=user_id,
+            pet_name=pet_name,
+            species=species,
+            clinic_id=actual_clinic_id
+        )
+        db.add(new_pet)
+        await db.commit()
+        await db.refresh(new_pet)
+        logger.info(f"✅ Yeni hayvan kaydedildi: ID {new_pet.id}")
+        return new_pet
 
-def get_user_pets(user_id: int) -> list:
-    """Verilen kullanıcı ID'sine ait tüm hayvanları listeler."""
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT pet_name, species FROM pets WHERE user_id = ?", (user_id,))
-    pets = cursor.fetchall()
-    conn.close()
-    return [dict(pet) for pet in pets]
+async def get_user_pets(db: AsyncSession, user_id: uuid.UUID, clinic_id: Optional[int]) -> List[Pet]:
+    """🔑 Sadece belirli kliniğe ait hayvanları getir
+    clinic_id None ise default clinic (ID=1) için ara"""
+    # Default clinic için clinic_id=1 kullan
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+    
+    result = await db.execute(
+        select(Pet).filter(
+            Pet.user_id == user_id,
+            Pet.clinic_id == actual_clinic_id
+        )
+    )
+    return result.scalars().all()
 
-def find_user_by_name (full_name: str) -> dict:
-    """
-    Verilen isme sahip bir kullanıcıyı arar.
-    Kullanıcının tüm bilgilerini (e-posta dahil) bir sözlük olarak döndürür.
-    """
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    # İsim eşleşmelerinde büyük/küçük harf duyarlılığını kaldırmak için LIKE ve lower() kullanabiliriz
-    cursor.execute("SELECT * FROM users WHERE lower(full_name) LIKE ?", (f'%{full_name.lower()}%',))
-    user = cursor.fetchone()
-    conn.close()
 
-    if user:
-        return dict(user)  # sqlite3.Row objesini sözlüğe çevir
-    else:
+async def find_user_by_name(db: AsyncSession, full_name: str, clinic_id: Optional[int]) -> List[User]:
+    """Belirli bir klinikteki kullanıcıları ada göre ara
+    clinic_id None ise default clinic (ID=1) için ara"""
+    # Default clinic için clinic_id=1 kullan
+    actual_clinic_id = clinic_id if clinic_id is not None else 1
+    
+    result = await db.execute(
+        select(User).filter(
+            User.full_name.ilike(f'%{full_name}%'),
+            User.clinic_id == actual_clinic_id
+        )
+    )
+    return result.unique().scalars().all()
+
+
+async def find_users_by_pet_name(db: AsyncSession, pet_name: str, clinic_id: int) -> List[User]:
+    """Belirli bir klinikteki hayvan sahiplerini hayvan adına göre ara"""
+    result = await db.execute(
+        select(User)
+        .join(Pet)
+        .filter(
+            Pet.pet_name.ilike(f'%{pet_name}%'),
+            Pet.clinic_id == clinic_id
+        )
+    )
+    return result.unique().scalars().all()
+
+
+async def find_user_by_email_for_sms(db: AsyncSession, email: str, clinic_id: int) -> Optional[User]:
+    """Belirli bir klinikteki kullanıcıyı email ile bul"""
+    result = await db.execute(
+        select(User).filter(
+            User.email == email,
+            User.clinic_id == clinic_id
+        )
+    )
+    return result.unique().scalar_one_or_none()
+
+
+def normalize_phone(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    s = re.sub(r"[^\d+]", "", raw.strip())
+    if s.startswith("00"):
+        s = "+" + s[2:]
+    if not s.startswith("+") and s.startswith("0"):
+        pass
+    return s
+
+
+async def find_user_by_phone(db: AsyncSession, phone_number: str, clinic_id: Optional[int]) -> Optional[User]:
+    """🔑 Telefon numarası + klinik ile kullanıcı ara
+    clinic_id None ise default clinic (ID=1) için ara"""
+    try:
+        phone_norm = normalize_phone(phone_number)
+        if not phone_norm:
+            return None
+        
+        # Default clinic için clinic_id=1 kullan
+        actual_clinic_id = clinic_id if clinic_id is not None else 1
+        
+        res = await db.execute(
+            select(User).where(
+                User.phone_number == phone_norm,
+                User.clinic_id == actual_clinic_id
+            )
+        )
+        return res.unique().scalar_one_or_none()
+    except Exception as e:
+        logger.error(f"❌ DB error at find_user_by_phone({phone_number}): {e}", exc_info=True)
         return None
 
 
+async def ensure_idempotent(db: AsyncSession, key: str) -> bool:
+    try:
+        await db.execute(insert(idempotency).values(key=key))
+        await db.commit()
+        return True
+    except Exception:
+        await db.rollback()
+        return False
 
-def find_users_by_pet_name (pet_name: str) -> list:
-    """
-       Verilen hayvan adına sahip olan tüm kullanıcıları (sahipleri) bulur.
-       Aynı isimde birden fazla hayvan olabileceği için bir liste döndürür.
-       """
 
-    conn = get_db_connection()
-    cursor = conn.cursor()
+async def remove_idempotent_key(db: AsyncSession, key: str) -> bool:
+    """İdempotency key'ini siler"""
+    try:
+        from sqlalchemy import delete
+        await db.execute(delete(idempotency).where(idempotency.c.key == key))
+        await db.commit()
+        return True
+    except Exception as e:
+        logger.error(f"İdempotency key silinirken hata: {e}")
+        await db.rollback()
+        return False
 
-    query = """
-            SELECT u.*
-            FROM users u
-            JOIN pets p ON u.id = p.user_id
-            WHERE lower(p.pet_name) = ? \
-            """
 
-    cursor.execute(query, (pet_name.lower(),))
-    users = cursor.fetchall()
-    conn.close()
-    return [dict(user) for user in users]
-
-# Bu dosya doğrudan çalıştırıldığında (python database.py),
-# create_tables fonksiyonunu çağırarak veritabanını ve tabloları hazırlar.
-if __name__ == "__main__":
-    # Eğer veritabanı dosyası zaten varsa, yanlışlıkla silinmesini önlemek için
-    # ve tekrar tekrar tablo oluşturma komutunu çalıştırmamak için basit bir kontrol
-    if not os.path.exists(config.DATABASE["DB_NAME"]):
-        create_tables()
+async def find_clinic_by_phone_number(db: AsyncSession, phone_number: str) -> Optional[Clinic]:
+    """Telefon numarasına göre kliniği bul"""
+    if not phone_number:
+        return None
+    
+    logger.info(f"🔍 Telefon numarası ile klinik aranıyor: {phone_number}")
+    
+    result = await db.execute(
+        select(Clinic).filter(
+            Clinic.phone_number == phone_number,
+            Clinic.is_active == True
+        )
+    )
+    clinic = result.unique().scalar_one_or_none()
+    
+    if clinic:
+        logger.info(f"✅ Klinik bulundu: {clinic.name} (ID: {clinic.id})")
     else:
-        print("ℹ️ Veritabanı dosyası zaten mevcut.")
+        logger.warning(f"❌ Telefon numarası için klinik bulunamadı: {phone_number}")
+    
+    return clinic
+
+
+async def find_clinic_by_slug(db: AsyncSession, slug: str) -> Optional[Clinic]:
+    """URL slug'ına göre kliniği bul"""
+    if not slug:
+        return None
+    result = await db.execute(
+        select(Clinic).filter(
+            Clinic.slug == slug,
+            Clinic.is_active == True
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def load_emergency_target(db: AsyncSession, clinic: 'ClinicCtx'):
+    """Kliniğin acil durum numarasını yükle"""
+    record = None
+    if clinic.id.isdigit():
+        stmt = select(Clinic).where(Clinic.id == int(clinic.id))
+    else:
+        stmt = select(Clinic).where(Clinic.slug == clinic.id)
+    result = await db.execute(stmt)
+    record = result.scalar_one_or_none()
+
+    phone = None
+    sip = None
+    if record:
+        phone = getattr(record, "emergency_phone_number", None)
+        sip = getattr(record, "sip_uri", None)
+
+    phone = _normalize_e164(phone) if phone else None
+    return phone, sip
+
+
+if __name__ == "__main__":
+    asyncio.run(create_tables())
+    print("Veritabanı tabloları başarıyla oluşturuldu veya zaten mevcut.")

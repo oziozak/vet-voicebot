@@ -1,3 +1,7 @@
+# Test ve Geliştirme Veritabanları
+*.db
+*.sqlite3
+
 # Python'a özgü genel dosyalar
 __pycache__/
 *.pyc
@@ -10,7 +14,9 @@ __pycache__/
 
 # Hassas kimlik bilgileri ve anahtarlar
 gcloud-credentials.json
-*.json
+
+# Log dosyaları
+*.log
 
 # İşletim sistemine özgü dosyalar
 .DS_Store

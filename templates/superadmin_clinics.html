@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="tr" class="h-full bg-gray-100">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Klinik Yönetimi - Superadmin</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style> body { font-family: 'Inter', sans-serif; } </style>
+</head>
+<body class="h-full">
+<div class="min-h-full">
+    <nav class="bg-green-600">
+        <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div class="flex h-16 items-center justify-between">
+                <div class="flex items-center">
+                    <span class="text-white font-semibold">Klinik Yönetimi</span>
+                </div>
+                <div class="hidden md:block">
+                    <div class="ml-4 flex items-center md:ml-6">
+                        <button onclick="window.close()" class="rounded-full bg-green-700 p-1 text-green-200 hover:text-white" title="Kapat">✕ Kapat</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <main>
+        <div class="mx-auto max-w-7xl py-6 sm:px-6 lg:px-8 space-y-8">
+            <!-- Clinic Management -->
+            <section class="bg-white shadow rounded p-6">
+                <h2 class="text-xl font-semibold mb-4">Klinik Yönetimi</h2>
+                <form id="create-clinic-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                    <input class="border rounded p-2" name="name" placeholder="Klinik Adı" required>
+                    <input class="border rounded p-2" name="slug" placeholder="Slug" required>
+                    <input class="border rounded p-2" name="google_calendar_id" placeholder="Google Calendar ID" required>
+                    <input class="border rounded p-2" name="phone_number" placeholder="Telefon Numarası" required>
+                    <input class="border rounded p-2" name="admin_email" placeholder="Admin Email" required>
+                    <input class="border rounded p-2" name="admin_password" type="password" placeholder="Admin Şifre" required>
+                    <input class="border rounded p-2" name="personel_email" placeholder="Personel Email (opsiyonel)">
+                    <input class="border rounded p-2" name="personel_password" type="password" placeholder="Personel Şifre (opsiyonel)">
+                    <button class="bg-indigo-600 text-white rounded px-4 py-2" type="submit">Klinik Oluştur</button>
+                </form>
+
+                <div class="overflow-x-auto">
+                    <table id="clinics-table" class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Klinik Adı</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Durum</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Slug</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ana Admin</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Kullanıcı Sayısı</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Telefon</th>
+                                <th class="px-6 py-3"></th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200"></tbody>
+                    </table>
+                </div>
+            </section>
+
+        </div>
+    </main>
+</div>
+
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        loadClinics();
+        document.getElementById('create-clinic-form').addEventListener('submit', onCreateClinicSubmit);
+    });
+
+    async function loadClinics() {
+        const res = await fetch('/superadmin/api/v1/superadmin/clinics', { credentials: 'include' });
+        const tbody = document.querySelector('#clinics-table tbody');
+        tbody.innerHTML = '';
+        if (!res.ok) { tbody.innerHTML = '<tr><td class="px-6 py-4" colspan="7">Klinikler yüklenemedi</td></tr>'; return; }
+        const items = await res.json();
+        for (const c of items) {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td class="px-6 py-4">${c.name}</td>
+                <td class="px-6 py-4">
+                    <span class="px-2 py-1 text-xs rounded-full ${c.is_active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}">
+                        ${c.is_active ? 'Aktif' : 'Pasif'}
+                    </span>
+                </td>
+                <td class="px-6 py-4">${c.slug}</td>
+                <td class="px-6 py-4">${c.admin_email || '-'}</td>
+                <td class="px-6 py-4">${c.user_count}</td>
+                <td class="px-6 py-4">${c.phone_number || '-'}</td>
+                <td class="px-6 py-4 text-right space-x-2">
+                    <a class="text-indigo-600 hover:text-indigo-800" target="_blank" href="/clinic/${c.slug}/dashboard">Panele Git</a>
+                    <button class="text-gray-700 underline hover:text-gray-900" onclick="toggleClinicStatus(${c.id}, ${c.is_active})">${c.is_active ? 'Pasif Yap' : 'Aktif Yap'}</button>
+                </td>`;
+            tbody.appendChild(tr);
+        }
+    }
+
+    async function toggleClinicStatus(id, isActive) {
+        const res = await fetch(`/superadmin/api/v1/superadmin/clinics/${id}/status`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ is_active: !isActive })
+        });
+        if (res.ok) {
+            loadClinics();
+            alert(`Klinik ${!isActive ? 'aktif' : 'pasif'} yapıldı`);
+        } else {
+            alert('İşlem başarısız');
+        }
+    }
+
+    async function onCreateClinicSubmit(e) {
+        e.preventDefault();
+        const form = e.target;
+        const data = Object.fromEntries(new FormData(form).entries());
+        
+        // Validation
+        if (!data.name || !data.slug || !data.google_calendar_id || !data.phone_number || !data.admin_email || !data.admin_password) {
+            alert('Lütfen tüm zorunlu alanları doldurun');
+            return;
+        }
+        
+        const res = await fetch('/superadmin/api/v1/superadmin/clinics', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify(data)
+        });
+        if (res.ok) {
+            form.reset();
+            loadClinics();
+            alert('Klinik başarıyla oluşturuldu');
+        } else {
+            const error = await res.json();
+            alert('Hata: ' + (error.detail || 'Klinik oluşturulamadı'));
+        }
+    }
+</script>
+</body>
+</html>

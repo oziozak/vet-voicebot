@@ -1,0 +1,3 @@
+"""
+Scripts klasörü - Yönetim araçları
+"""

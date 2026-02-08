@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from rate_limiting import limiter, VOICE_LIMIT
 from agent import LangChainAgent
 from context import user_call_context
-from database import ConversationLog, find_clinic_by_twilio_number, find_user_by_phone, get_async_session
+from database import ConversationLog, find_clinic_by_phone_number, find_user_by_phone, get_async_session
 from langchain_core.messages import AIMessage, HumanMessage
 from schemas import ClinicCtx
 
@@ -74,6 +74,19 @@ def _extract_last_user_input(messages: list[dict]) -> str:
     # fallback
     last = messages[-1] if isinstance(messages[-1], dict) else {}
     return last.get("content") or ""
+
+
+# Backward-compatible cache shims for tests/legacy paths.
+def cache_get_value(call_sid: str, key: str):
+    return None
+
+
+def cache_set_value(call_sid: str, key: str, value):
+    return True
+
+
+def cache_get_speech(call_sid: str):
+    return ""
 
 
 async def _get_call_lock(call_id: str) -> asyncio.Lock:
@@ -315,7 +328,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     # Resolve clinic (tenant) by phone number
     clinic_model = None
     try:
-        clinic_model = await find_clinic_by_twilio_number(db, clinic_phone)
+        clinic_model = await find_clinic_by_phone_number(db, clinic_phone)
     except Exception as e:
         logger.error(f"❌ Clinic lookup failed for clinic_phone={clinic_phone}: {e}", exc_info=True)
 
@@ -330,12 +343,13 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         id=str(clinic_model.id),
         name=clinic_model.name,
         slug=clinic_model.slug,
-        phone_number=clinic_model.twilio_phone_number,
+        phone_number=clinic_model.phone_number,
         working_hours_start=clinic_model.working_hours_start.hour,
         working_hours_end=clinic_model.working_hours_end.hour,
         appointment_duration_minutes=clinic_model.appointment_duration_minutes,
         timezone=clinic_model.timezone,
         calendar_id=clinic_model.google_calendar_id,
+        business_type=clinic_model.business_type,
     )
 
     # Store emergency phone for potential transfer

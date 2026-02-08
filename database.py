@@ -107,8 +107,8 @@ class Clinic(Base):
     # Google Calendar ayarları
     google_calendar_id = Column(String, nullable=False, unique=True)
 
-    # Twilio ayarları
-    twilio_phone_number = Column(String, nullable=False, unique=True)
+    # Telefon ayarları (tenant çözümleme için)
+    phone_number = Column(String, nullable=False, unique=True)
 
     # Çalışma saatleri
     timezone = Column(String, nullable=False, default="Europe/Istanbul")
@@ -123,6 +123,7 @@ class Clinic(Base):
 
     # Durum
     is_active = Column(Boolean, nullable=False, default=True)
+    business_type = Column(String, nullable=False, default="vet", server_default="vet")
 
     # Zaman damgası
     created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
@@ -223,6 +224,7 @@ class ClinicServicePrice(Base):
     price_for_reptilians = Column(String, nullable=True)
     price_for_rodents = Column(String, nullable=True)
     price_for_exotic_animals = Column(String, nullable=True)
+    price = Column(String, nullable=True)  # Flat price for non-vet businesses (beauty salons etc.)
 
     # Her klinik+hizmet kombinasyonu benzersiz olmalı
     __table_args__ = (
@@ -247,7 +249,7 @@ class Appointment(Base):
     # Randevu detayları
     clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
-    pet_id = Column(Integer, ForeignKey("pets.id"), nullable=False)
+    pet_id = Column(Integer, ForeignKey("pets.id"), nullable=True)
     
     # Randevu bilgileri
     service_name = Column(String, nullable=True)
@@ -344,6 +346,20 @@ async def get_service_price_for_clinic(
     if price_record:
         return getattr(price_record, animal_column, None)
     return None
+
+
+async def get_service_price_flat(db: AsyncSession, clinic_id: int | None, service_name: str) -> str | None:
+    """Get flat price for a service (used by beauty salons)."""
+    stmt = (
+        select(ClinicServicePrice.price)
+        .join(Service, Service.id == ClinicServicePrice.service_id)
+        .where(Service.service_name == service_name)
+    )
+    if clinic_id is not None:
+        stmt = stmt.where(ClinicServicePrice.clinic_id == clinic_id)
+
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
 
 
 async def get_all_service_names(db: AsyncSession) -> List[str]:
@@ -619,16 +635,16 @@ async def remove_idempotent_key(db: AsyncSession, key: str) -> bool:
         return False
 
 
-async def find_clinic_by_twilio_number(db: AsyncSession, phone_number: str) -> Optional[Clinic]:
-    """Twilio numarasına göre kliniği bul"""
+async def find_clinic_by_phone_number(db: AsyncSession, phone_number: str) -> Optional[Clinic]:
+    """Telefon numarasına göre kliniği bul"""
     if not phone_number:
         return None
     
-    logger.info(f"🔍 Twilio numarası ile klinik aranıyor: {phone_number}")
+    logger.info(f"🔍 Telefon numarası ile klinik aranıyor: {phone_number}")
     
     result = await db.execute(
         select(Clinic).filter(
-            Clinic.twilio_phone_number == phone_number,
+            Clinic.phone_number == phone_number,
             Clinic.is_active == True
         )
     )
@@ -637,7 +653,7 @@ async def find_clinic_by_twilio_number(db: AsyncSession, phone_number: str) -> O
     if clinic:
         logger.info(f"✅ Klinik bulundu: {clinic.name} (ID: {clinic.id})")
     else:
-        logger.warning(f"❌ Twilio numarası için klinik bulunamadı: {phone_number}")
+        logger.warning(f"❌ Telefon numarası için klinik bulunamadı: {phone_number}")
     
     return clinic
 

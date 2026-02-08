@@ -86,7 +86,7 @@ class TestReminders:
             mock_clinic_model.working_hours_start.hour = 9
             mock_clinic_model.working_hours_end.hour = 18
             mock_clinic_model.appointment_duration_minutes = 30
-            mock_clinic_model.twilio_phone_number = '+1234567890'
+            mock_clinic_model.phone_number = '+1234567890'
             mock_clinic_model.email = 'test@clinic.com'
             
             # Mock: Database session  
@@ -173,7 +173,7 @@ class TestReminders:
             mock_clinic_1.working_hours_start.hour = 9
             mock_clinic_1.working_hours_end.hour = 18
             mock_clinic_1.appointment_duration_minutes = 30
-            mock_clinic_1.twilio_phone_number = '+1234567890'
+            mock_clinic_1.phone_number = '+1234567890'
             mock_clinic_1.email = 'clinic1@test.com'
             
             mock_clinic_2 = MagicMock()
@@ -185,7 +185,7 @@ class TestReminders:
             mock_clinic_2.working_hours_start.hour = 9
             mock_clinic_2.working_hours_end.hour = 18
             mock_clinic_2.appointment_duration_minutes = 30
-            mock_clinic_2.twilio_phone_number = '+0987654321'
+            mock_clinic_2.phone_number = '+0987654321'
             mock_clinic_2.email = 'clinic2@test.com'
             
             # Mock database

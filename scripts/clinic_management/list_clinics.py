@@ -26,7 +26,7 @@ async def list_clinics():
             print(f"✅ {clinic.name}")
             print(f"   ID: {clinic.id}")
             print(f"   Slug: {clinic.slug}")
-            print(f"   Telefon: {clinic.twilio_phone_number}")
+            print(f"   Telefon: {clinic.phone_number}")
             print(f"   URL: /clinic/{clinic.slug}/dashboard")
             print()
 

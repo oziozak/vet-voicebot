@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import fastapi_users
 from database import (
     find_clinic_by_slug,
-    find_clinic_by_twilio_number,
+    find_clinic_by_phone_number,
     User,
     get_async_session,
     Clinic
@@ -51,7 +51,7 @@ async def get_clinic_ctx_from_request(
                 to_number = form_data.get("To")
                 logger.info(f"🔍 Twilio 'To' numarası aranıyor: {to_number}")
                 if to_number:
-                    clinic_model = await find_clinic_by_twilio_number(db, to_number)
+                    clinic_model = await find_clinic_by_phone_number(db, to_number)
                     if clinic_model:
                         logger.info(f"✅ Klinik Twilio numarasından bulundu: {clinic_model.name} ({to_number})")
                     else:
@@ -88,8 +88,9 @@ async def get_clinic_ctx_from_request(
             working_hours_end=clinic_model.working_hours_end.hour,
             appointment_duration_minutes=clinic_model.appointment_duration_minutes,
             slot_minutes=clinic_model.appointment_duration_minutes,
-            phone_number=clinic_model.emergency_phone_number,
+            phone_number=clinic_model.phone_number,
             email=clinic_model.email,
+            business_type=clinic_model.business_type,
         )
 
     # 6. Son çare: Varsayılan klinik (geliştirme ortamı için)

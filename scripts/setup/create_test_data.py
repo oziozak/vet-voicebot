@@ -21,7 +21,7 @@ async def create_test_data():
             slug="test-clinic",
             name="Test Kliniği",
             google_calendar_id="test@calendar.com",
-            twilio_phone_number="+905551234567",
+            phone_number="+905551234567",
             timezone="Europe/Istanbul",
             working_hours_start=datetime.time(9, 0),
             working_hours_end=datetime.time(18, 0),

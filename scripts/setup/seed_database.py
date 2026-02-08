@@ -23,7 +23,7 @@ async def seed_first_clinic():
             default_clinic = Clinic(
                 name="Default Clinic",
                 google_calendar_id=settings.GOOGLE_CALENDAR_ID,
-                twilio_phone_number=settings.TWILIO_PHONE_NUMBER,
+                phone_number=settings.TWILIO_PHONE_NUMBER,
                 timezone=settings.CALENDAR_TIMEZONE,
                 working_hours_start=settings.WORKING_HOURS_START,
                 working_hours_end=settings.WORKING_HOURS_END,

@@ -44,15 +44,16 @@ class ClinicCtx:
     """
     id: str
     name: str
-    slug: str  # URL-friendly klinik tanımlayıcı
     calendar_id: str | None
     timezone: str
     working_hours_start: int
     working_hours_end: int
     appointment_duration_minutes: int
+    slug: str = "default"  # URL-friendly klinik tanımlayıcı
     slot_minutes: int = 30
     phone_number: Optional[str] = None
     email: Optional[str] = None  # Klinik e-posta adresi (SendGrid için)
+    business_type: str = "vet"
 
 def default_clinic_ctx() -> ClinicCtx:
     """
@@ -71,5 +72,6 @@ def default_clinic_ctx() -> ClinicCtx:
         working_hours_start=settings.WORKING_HOURS_START,
         working_hours_end=settings.WORKING_HOURS_END,
         slot_minutes=slot_min,
-        appointment_duration_minutes=30
+        appointment_duration_minutes=30,
+        business_type="vet",
     )

@@ -55,6 +55,7 @@ class ClinicListItem(BaseModel):
     name: str
     slug: str
     is_active: bool
+    phone_number: Optional[str] = None
     admin_email: Optional[EmailStr] = None
     user_count: int
 
@@ -84,6 +85,7 @@ async def list_clinics(db: AsyncSession = Depends(get_async_session)):
             name=c.name,
             slug=c.slug,
             is_active=bool(c.is_active),
+            phone_number=c.phone_number,
             admin_email=admin_email,
             user_count=user_count,
         ))
@@ -95,7 +97,7 @@ class CreateClinicRequest(BaseModel):
     name: str
     slug: str
     google_calendar_id: str
-    twilio_phone_number: str
+    phone_number: str
     admin_email: EmailStr
     admin_password: str
     personel_email: Optional[EmailStr] = None
@@ -109,7 +111,7 @@ async def create_clinic(req: CreateClinicRequest, db: AsyncSession = Depends(get
         name=req.name,
         slug=req.slug,
         google_calendar_id=req.google_calendar_id,
-        twilio_phone_number=req.twilio_phone_number,
+        phone_number=req.phone_number,
         is_active=True,
     )
     db.add(clinic)
@@ -150,6 +152,7 @@ async def create_clinic(req: CreateClinicRequest, db: AsyncSession = Depends(get
         name=clinic.name,
         slug=clinic.slug,
         is_active=clinic.is_active,
+        phone_number=clinic.phone_number,
         admin_email=admin_user.email,
         user_count=user_count,
     )
@@ -394,5 +397,4 @@ async def get_system_logs(
     ]
     
     return sample_logs[:limit]
-
 

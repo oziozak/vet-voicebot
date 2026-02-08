@@ -35,7 +35,7 @@ def test_voice_webhook_returns_correct_twiml_for_new_caller(mocker):
     """
     # ARRANGE (Hazırlık)
     # Klinik DB'den bulunamazsa default clinic fallback kullanılır; bunu zorlayalım.
-    mocker.patch("api.routers.voice.find_clinic_by_twilio_number", new_callable=AsyncMock, return_value=None)
+    mocker.patch("api.routers.voice.find_clinic_by_phone_number", new_callable=AsyncMock, return_value=None)
 
     # Twilio'nun göndereceği form verisini taklit ediyoruz
     twilio_form_data = {
@@ -71,7 +71,7 @@ async def test_handle_speech_stage2_emergency_transfer(mocker, db_session):
     # 1. Test veritabanına acil durum numarası olan sahte bir klinik ekle
     emergency_number = "+905559876543"
     clinic = Clinic(id=1,  slug="acil-test-klinigi",name="Acil Test Kliniği", emergency_phone_number=emergency_number, google_calendar_id="test",
-                    twilio_phone_number="+1", timezone="UTC")
+                    phone_number="+1", timezone="UTC")
     db_session.add(clinic)
     await db_session.commit()
 
@@ -128,7 +128,7 @@ async def test_emergency_dials(mocker, db_session):
         name="Acil Test Kliniği",
         emergency_phone_number=emergency_number,
         google_calendar_id="test@cal.com",
-        twilio_phone_number="+15005550006",
+        phone_number="+15005550006",
         timezone="UTC"
     )
     db_session.add(clinic)

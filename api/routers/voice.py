@@ -92,13 +92,22 @@ async def _cleanup_call_lock(call_id: str):
             _call_locks.pop(call_id, None)
 
 
-# Agent'ı lazy loading ile yükle (import-time failure should not crash the app)
-try:
-    agent = LangChainAgent()
-    logger.info("✅ LangChainAgent başarıyla yüklendi")
-except Exception as e:
-    logger.error(f"❌ LangChainAgent yüklenemedi: {e}", exc_info=True)
-    agent = None
+# Agent cache per business_type (lazy-loaded on first request)
+_agents: dict[str, LangChainAgent] = {}
+
+def _get_agent(business_type: str = "vet") -> LangChainAgent | None:
+    """Get or create a LangChainAgent for the given business type."""
+    if business_type not in _agents:
+        try:
+            _agents[business_type] = LangChainAgent(business_type=business_type)
+            logger.info("✅ LangChainAgent (%s) başarıyla yüklendi", business_type)
+        except Exception as e:
+            logger.error("❌ LangChainAgent (%s) yüklenemedi: %s", business_type, e, exc_info=True)
+            return None
+    return _agents[business_type]
+
+# Pre-load the default vet agent at startup
+agent = _get_agent("vet")
 
 
 def _openai_chat_completion_payload(content: str, model: str | None = None) -> dict:
@@ -291,6 +300,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         except Exception as e:
             logger.warning("⚠️ Failed to log Vapi transcript: %s", e, exc_info=True)
 
+    # Resolve agent for this clinic's business type (will be updated after clinic lookup below)
     if agent is None:
         logger.error("❌ LangChainAgent not initialized; cannot serve Vapi request")
         return _fallback_openai_json(
@@ -340,6 +350,16 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Store emergency phone for potential transfer
     emergency_phone = getattr(clinic_model, "emergency_phone_number", None)
+
+    # Resolve agent for this clinic's business type
+    business_type = getattr(clinic_model, "business_type", "vet") or "vet"
+    agent = _get_agent(business_type)
+    if agent is None:
+        logger.error("❌ LangChainAgent (%s) not available for clinic %s", business_type, clinic.id)
+        return _fallback_openai_json(
+            "Üzgünüm, şu anda teknik bir sorun yaşıyorum. Lütfen birazdan tekrar deneyin.",
+            model=requested_model,
+        )
 
     # Identify user (if possible)
     user = None
@@ -428,6 +448,11 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             asyncio.create_task(_cleanup_call_lock(call_id))
 
     # NOTE: Redis history persistence was removed. Rely on Vapi-provided `messages` for continuity.
+
+    # Safety net: beauty salons should never trigger emergency transfers
+    if status == "emergency" and business_type == "beauty":
+        logger.info("🛡️ Emergency status suppressed for beauty clinic %s — no transfer", clinic.id)
+        status = "continue"
 
     # Emergency: Handle call transfer to veterinarian (OpenAI-compatible tool_calls for Vapi)
     if status == "emergency":

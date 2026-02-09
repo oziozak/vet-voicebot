@@ -76,6 +76,45 @@ class TestModifyAppointment:
         assert "14:00" in result or "14.00" in result
 
     @pytest.mark.asyncio
+    async def test_time_only_change_uses_current_date(self, mock_clinic, sample_event):
+        target_date = datetime.fromisoformat(sample_event["start"]["dateTime"]).strftime("%Y-%m-%d")
+        update_mock = AsyncMock(return_value=sample_event)
+
+        token = clinic_context.set(mock_clinic)
+        try:
+            with (
+                patch("tools.appointments.svc.find_future_events", new=AsyncMock(return_value=[sample_event])),
+                patch("tools.appointments.svc.check_availability", new=AsyncMock(return_value=True)),
+                patch("tools.appointments.calendar_client.update_calendar_event", new=update_mock),
+                patch("tools.appointments.database.SessionLocal") as mock_session,
+                patch("tools.appointments.verimor_send_sms", lambda *args, **kwargs: True),
+            ):
+                mock_db = AsyncMock()
+                mock_session.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+                mock_session.return_value.__aexit__ = AsyncMock(return_value=None)
+                mock_appointment = MagicMock()
+                mock_result = MagicMock()
+                mock_result.unique.return_value.scalar_one_or_none.return_value = mock_appointment
+                mock_db.execute.return_value = mock_result
+
+                result = await modify_appointment.ainvoke(
+                    {
+                        "owner_phone": "+905551112233",
+                        "current_date": target_date,
+                        "current_time": "11:00",
+                        "new_time": "15:00",
+                    }
+                )
+        finally:
+            clinic_context.reset(token)
+
+        assert "başarıyla" in result.lower()
+        assert update_mock.await_count == 1
+        _, _, new_start_dt, _ = update_mock.await_args.args
+        assert new_start_dt.strftime("%Y-%m-%d") == target_date
+        assert new_start_dt.strftime("%H:%M") == "15:00"
+
+    @pytest.mark.asyncio
     async def test_appointment_not_found(self, mock_clinic):
         token = clinic_context.set(mock_clinic)
         try:

@@ -526,6 +526,12 @@ async def modify_appointment(
             "Randevunuzu değiştirmek için telefon numaranıza ihtiyacım var.",
         )
 
+    # Time-only move support: if new_time is provided but new_date is omitted,
+    # keep the appointment on the same day.
+    if current_date and new_time and not new_date:
+        logger.info("ℹ️ modify_appointment: new_date missing, defaulting to current_date=%s", current_date)
+        new_date = current_date
+
     logger.info(f"🔄 modify_appointment: phone={owner_phone}, current={current_date} {current_time}, new={new_date} {new_time}, event_id={specific_event_id}")
 
     # Senaryo 2: Belirli bir event_id ile direkt güncelleme

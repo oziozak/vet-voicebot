@@ -231,6 +231,19 @@ class Settings:
     STRICT_TENANT_RESOLUTION: bool = _get_env_bool("STRICT_TENANT_RESOLUTION", default=False)
     INTERNAL_METRICS_TOKEN: str = os.getenv("INTERNAL_METRICS_TOKEN", "").strip()
 
+    # University flow feature flag
+    UNIVERSITY_FLOW_ENABLED: bool = _get_env_bool("UNIVERSITY_FLOW_ENABLED", default=False)
+
+    # ============================================================================
+    # UNIVERSITY VET SYSTEM
+    # ============================================================================
+    REBOOKING_SECRET: str = os.getenv("REBOOKING_SECRET", "").strip()
+    UNIVERSITY_WEB_URL: str = os.getenv("UNIVERSITY_WEB_URL", "http://localhost:3000")
+
+    # Supabase (used for Storage uploads — vet photos)
+    SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip()
+    SUPABASE_SERVICE_KEY: str = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+
     # ============================================================================
     # RETRY SETTINGS
     # ============================================================================
@@ -270,6 +283,10 @@ class Settings:
         except ValueError as e:
             errors.append(str(e))
         
+        # Signed rebooking links rely on this secret in production.
+        if not self.REBOOKING_SECRET:
+            errors.append("REBOOKING_SECRET is required in production for signed rebooking links")
+
         # Warn about optional but recommended settings
         if not self.twilio_configured:
             errors.append("WARNING: Twilio not configured - voice/SMS features will not work")

@@ -1,10 +1,11 @@
 from langchain.tools import tool
 from typing import Optional
 import logging
+
 from sqlalchemy import select
 
-import database
 from context import clinic_context, user_call_context
+import database
 from notifications import send_sms
 
 logger = logging.getLogger(__name__)
@@ -27,23 +28,21 @@ def trigger_emergency_transfer(reason: str) -> str:
 
 @tool
 async def request_callback(caller_name: Optional[str] = None, reason: Optional[str] = None) -> str:
-    """
-    Kullanıcı bir yetkiliyle görüşmek istediğinde geri arama talebi oluşturur.
-    Geri arama kaydı veritabanına yazılır ve varsa salon sahibine SMS bilgilendirmesi gönderilir.
-    """
+    """Kullanıcı bir yetkili veya gerçek bir insanla görüşmek istediğinde geri arama talebi oluşturur."""
     clinic = clinic_context.get()
     if not clinic:
-        logger.error("request_callback: clinic context yok")
-        return "Geri arama talebi oluşturulamadı. Lütfen tekrar deneyin."
-
-    clinic_id_int = int(clinic.id) if clinic.id != "default" else None
-    if not clinic_id_int:
-        logger.error("request_callback: geçersiz clinic id: %s", clinic.id)
+        logger.error("request_callback: missing clinic context")
         return "Geri arama talebi oluşturulamadı. Lütfen tekrar deneyin."
 
     call_ctx = user_call_context.get() or {}
     caller_phone = call_ctx.get("caller_phone")
 
+    clinic_id_int = int(clinic.id) if clinic.id != "default" else None
+    if not clinic_id_int:
+        logger.error("request_callback: invalid clinic id in context=%s", clinic.id)
+        return "Geri arama talebi oluşturulamadı. Lütfen tekrar deneyin."
+
+    owner_phone: str | None = None
     try:
         async with database.SessionLocal() as db:
             await database.create_callback_request(
@@ -53,27 +52,30 @@ async def request_callback(caller_name: Optional[str] = None, reason: Optional[s
                 caller_name=caller_name,
                 reason=reason,
             )
+            # Prefer dedicated owner_phone; fallback to emergency_phone_number for backward compatibility.
+            result = await db.execute(
+                select(database.Clinic.owner_phone, database.Clinic.emergency_phone_number).where(
+                    database.Clinic.id == clinic_id_int
+                )
+            )
+            row = result.one_or_none()
+            if row:
+                owner_phone = row[0] or row[1]
     except Exception as e:
-        logger.error("request_callback: callback request kaydedilemedi: %s", e, exc_info=True)
+        logger.error("request_callback: failed to create callback request: %s", e, exc_info=True)
         return "Geri arama talebi oluşturulamadı. Lütfen tekrar deneyin."
 
-    try:
-        async with database.SessionLocal() as db:
-            owner_phone = (
-                await db.execute(
-                    select(database.Clinic.owner_phone).where(database.Clinic.id == clinic_id_int)
-                )
-            ).scalar_one_or_none()
-
-        if owner_phone:
-            sms_body = f"Geri arama talebi: {caller_name or 'Bilinmeyen'}"
-            if caller_phone:
-                sms_body += f" (Tel: {caller_phone})"
-            if reason:
-                sms_body += f" - Sebep: {reason}"
+    if owner_phone:
+        sms_body = f"Geri arama talebi: {caller_name or 'Bilinmeyen'}"
+        if caller_phone:
+            sms_body += f" (Tel: {caller_phone})"
+        if reason:
+            sms_body += f" - Sebep: {reason}"
+        try:
             await send_sms(to_number=owner_phone, body=sms_body, fire_and_forget=True)
-    except Exception as e:
-        # SMS başarısız olsa bile callback kaydı başarılıysa kullanıcıya başarısız dönmeyiz.
-        logger.error("request_callback: owner SMS gönderilemedi: %s", e, exc_info=True)
+            logger.info("request_callback: owner SMS queued clinic=%s phone=%s", clinic_id_int, owner_phone)
+        except Exception as e:
+            # Callback is already persisted; SMS errors should not fail the tool response.
+            logger.error("request_callback: failed to queue SMS: %s", e, exc_info=True)
 
     return "Geri arama talebiniz oluşturuldu. En kısa sürede sizinle iletişime geçilecektir."

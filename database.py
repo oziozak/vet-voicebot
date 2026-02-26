@@ -118,7 +118,7 @@ class Clinic(Base):
 
     # İletişim bilgileri
     emergency_phone_number = Column(String, nullable=True)
-    owner_phone = Column(String, nullable=True)
+    owner_phone = Column(String, nullable=True)  # Callback notification target for beauty salons
     email = Column(String, nullable=True)
     address = Column(String, nullable=True)
 
@@ -237,42 +237,130 @@ class ClinicServicePrice(Base):
     service = relationship("Service", back_populates="clinic_prices")
 
 
+class Vet(Base):
+    """🩺 Veteriner hekimler — university_vet klinikleri için"""
+    __tablename__ = "vets"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
+    user_id = Column(UUID(as_uuid=True), unique=True, nullable=True)  # linked FastAPI-Users account
+    full_name = Column(String, nullable=False)
+    title = Column(String, nullable=True)       # e.g. "Dr.", "Prof. Dr."
+    specialty = Column(String, nullable=True)
+    bio = Column(String, nullable=True)
+    photo_path = Column(String, nullable=True)  # Supabase Storage path
+    phone = Column(String, nullable=True)
+    email = Column(String, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    is_public = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"), onupdate=datetime.datetime.utcnow)
+
+    clinic = relationship("Clinic")
+    slots = relationship("VetAvailabilitySlot", back_populates="vet")
+
+
+class VetAvailabilitySlot(Base):
+    """🗓️ Veteriner müsaitlik slotları"""
+    __tablename__ = "vet_availability_slots"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
+    vet_id = Column(UUID(as_uuid=True), ForeignKey("vets.id"), nullable=False)
+    start_at = Column(DateTime(timezone=True), nullable=False)
+    end_at = Column(DateTime(timezone=True), nullable=False)
+    status = Column(String, nullable=False, default="available")  # available|booked|blocked|cancelled
+    created_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"), onupdate=datetime.datetime.utcnow)
+
+    vet = relationship("Vet", back_populates="slots")
+    clinic = relationship("Clinic")
+
+    __table_args__ = (
+        sa.CheckConstraint("end_at > start_at", name="ck_slot_end_after_start"),
+        # Overlap protection via exclusion constraint is added by Alembic migration (PG only).
+    )
+
+
+class RebookingToken(Base):
+    """🔗 Tek kullanımlık randevu yenileme token'ları"""
+    __tablename__ = "rebooking_tokens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    jti = Column(String, unique=True, nullable=False, index=True)
+    clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
+    appointment_id = Column(Integer, ForeignKey("appointments.id"), nullable=False)
+    # No FK to users.id intentionally — tokens must survive user deletion
+    patient_user_id = Column(UUID(as_uuid=True), nullable=False)
+    preferred_vet_id = Column(UUID(as_uuid=True), ForeignKey("vets.id"), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
+
+
+class PendingNotification(Base):
+    """📨 SMS/email retry kuyruğu"""
+    __tablename__ = "pending_notifications"
+
+    id = Column(Integer, primary_key=True)
+    channel = Column(String, nullable=False)           # "sms" | "email"
+    event_type = Column(String, nullable=False)         # e.g. "booking_confirmation"
+    payload_json = Column(String, nullable=False)       # JSON string
+    attempts = Column(Integer, nullable=False, server_default="0")
+    next_retry_at = Column(DateTime(timezone=True), nullable=False)
+    status = Column(String, nullable=False, server_default="pending")  # pending|sent|failed
+    created_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"))
+    updated_at = Column(DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP"))
+
+
 class Appointment(Base):
     """📅 Randevular - Google Calendar ile senkronize"""
     __tablename__ = "appointments"
 
     id = Column(Integer, primary_key=True, index=True)
-    
+
     # Google Calendar ile senkronizasyon
     # Nullable because transaction-safe flow inserts with None first, then updates after Calendar event creation
     google_calendar_event_id = Column(String, nullable=True, unique=True, index=True)
-    
+
     # Randevu detayları
     clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=False)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     pet_id = Column(Integer, ForeignKey("pets.id"), nullable=True)
-    
+
     # Randevu bilgileri
     service_name = Column(String, nullable=True)
     start_time = Column(DateTime, nullable=False)
     end_time = Column(DateTime, nullable=False)
-    
+
     # Kim oluşturdu
     created_by_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
-    
+
     # Zaman damgası
     created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
-    
-    # Prevent double-booking: only one appointment per clinic at any given start_time
-    __table_args__ = (
-        sa.UniqueConstraint('clinic_id', 'start_time', name='unique_clinic_start_time'),
-    )
+
+    # University vet flow — all nullable for backward compatibility
+    vet_id = Column(UUID(as_uuid=True), ForeignKey("vets.id"), nullable=True)
+    slot_id = Column(UUID(as_uuid=True), ForeignKey("vet_availability_slots.id"), nullable=True)
+    # Uniqueness NOT enforced at ORM level — handled by partial indexes in migration
+    status = Column(String, nullable=True, default=None)  # only university appointments use this
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
+    cancelled_by = Column(UUID(as_uuid=True), nullable=True)
+    cancellation_reason = Column(String, nullable=True)
+
+    # __table_args__: legacy (clinic_id, start_time) unique constraint removed.
+    # Uniqueness is now enforced via partial indexes created by Alembic migration:
+    #   uq_appt_legacy_clinic_start  — WHERE vet_id IS NULL
+    #   uq_appt_university_clinic_vet_start — WHERE vet_id IS NOT NULL
+    #   uq_appt_active_slot          — WHERE slot_id IS NOT NULL AND status NOT IN (...)
 
     # İlişkiler
     clinic = relationship("Clinic")
     user = relationship("User", foreign_keys=[user_id], lazy="joined")
     pet = relationship("Pet", lazy="joined")
     created_by = relationship("User", foreign_keys=[created_by_user_id])
+    vet = relationship("Vet", foreign_keys=[vet_id])
 
 
 class ConversationLog(Base):
@@ -291,7 +379,7 @@ class ConversationLog(Base):
 
 
 class CallbackRequest(Base):
-    """📞 Human handoff callback requests."""
+    """☎️ Callback requests when caller asks to speak with a human."""
     __tablename__ = "callback_requests"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -299,7 +387,7 @@ class CallbackRequest(Base):
     caller_phone = Column(String, nullable=True)
     caller_name = Column(String, nullable=True)
     reason = Column(String, nullable=True)
-    status = Column(String, nullable=False, default="pending")
+    status = Column(String, nullable=False, default="pending", server_default="pending")
     created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
 
     clinic = relationship("Clinic")
@@ -397,30 +485,10 @@ async def get_service_names_for_clinic(db: AsyncSession, clinic_id: int) -> List
     return result.scalars().all()
 
 
-async def create_callback_request(
-        db: AsyncSession,
-        clinic_id: int,
-        caller_phone: str | None,
-        caller_name: str | None,
-        reason: str | None,
-) -> CallbackRequest:
-    """Persist a callback request for beauty handoff flow."""
-    callback = CallbackRequest(
-        clinic_id=clinic_id,
-        caller_phone=caller_phone,
-        caller_name=caller_name,
-        reason=reason,
-    )
-    db.add(callback)
-    await db.commit()
-    await db.refresh(callback)
-    return callback
-
-
 async def find_or_create_user(
         db: AsyncSession,
         email: EmailStr | str,
-        clinic_id: Optional[int],
+        clinic_id: Optional[int] = None,
         name: str | None = None,
         phone: str | None = None,
         role: str = "customer"
@@ -625,6 +693,26 @@ async def find_user_by_email_for_sms(db: AsyncSession, email: str, clinic_id: in
         )
     )
     return result.unique().scalar_one_or_none()
+
+
+async def create_callback_request(
+    db: AsyncSession,
+    clinic_id: int,
+    caller_phone: str | None,
+    caller_name: str | None,
+    reason: str | None,
+) -> CallbackRequest:
+    """Create and persist a callback request."""
+    cb = CallbackRequest(
+        clinic_id=clinic_id,
+        caller_phone=caller_phone,
+        caller_name=caller_name,
+        reason=reason,
+    )
+    db.add(cb)
+    await db.commit()
+    await db.refresh(cb)
+    return cb
 
 
 def normalize_phone(raw: str | None) -> str | None:

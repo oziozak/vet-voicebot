@@ -1,9 +1,10 @@
 import uuid
 import os
+from datetime import datetime
 from fastapi_users import schemas
 from dataclasses import dataclass
 from settings import settings
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 
 
@@ -75,3 +76,87 @@ def default_clinic_ctx() -> ClinicCtx:
         appointment_duration_minutes=30,
         business_type="vet",
     )
+
+
+# --- University MVP: Vets ---
+class VetResponse(BaseModel):
+    id: uuid.UUID
+    full_name: str
+    title: str | None
+    specialty: str | None
+    bio: str | None
+    photo_url: str | None  # resolved from photo_path at response time
+    is_active: bool
+
+
+class VetListResponse(BaseModel):
+    vets: list[VetResponse]
+
+
+# --- University MVP: Slots ---
+class SlotCreateRequest(BaseModel):
+    start_at: datetime  # ISO 8601 with timezone
+    end_at: datetime
+
+
+class SlotBulkCreateRequest(BaseModel):
+    slots: list[SlotCreateRequest] = Field(..., max_items=50)
+
+
+class SlotResponse(BaseModel):
+    id: uuid.UUID
+    vet_id: uuid.UUID
+    start_at: datetime
+    end_at: datetime
+    status: str
+
+
+class SlotListResponse(BaseModel):
+    slots: list[SlotResponse]
+
+
+# --- University MVP: Booking ---
+class UniversityBookingRequest(BaseModel):
+    vet_id: uuid.UUID
+    slot_id: uuid.UUID
+    pet_name: str | None = None
+    pet_species: str | None = None
+    service_name: str | None = None
+    owner_name: str
+    owner_phone: str
+    owner_email: str | None = None
+
+
+class BookingResponse(BaseModel):
+    appointment_id: int
+    vet_name: str
+    start_time: datetime
+    end_time: datetime
+    status: str
+    google_calendar_link: str | None = None
+
+
+# --- University MVP: Cancellation ---
+class VetCancelRequest(BaseModel):
+    reason: str | None = None
+
+
+class VetCancelResponse(BaseModel):
+    appointment_id: int
+    rebooking_url: str
+    sms_sent: bool
+
+
+# --- University MVP: Rebooking ---
+class RebookRequest(BaseModel):
+    token: str  # signed rebooking token from SMS URL
+    vet_id: uuid.UUID
+    slot_id: uuid.UUID
+    # patient info not needed — pulled from original appointment via token
+
+
+class RebookResponse(BaseModel):
+    new_appointment_id: int
+    vet_name: str
+    start_time: datetime
+    end_time: datetime

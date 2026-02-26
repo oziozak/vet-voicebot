@@ -151,6 +151,44 @@ async def get_all_appointments_for_dashboard(
     return appointment_list
 
 
+@router.get("/{clinic_slug}/callbacks")
+@limiter.limit(API_LIMIT)
+async def list_callbacks(
+        request: Request,
+        clinic_slug: ClinicSlugPath,
+        db: AsyncSession = Depends(get_async_session),
+):
+    """List pending callback requests for a clinic."""
+    clinic = (await db.execute(
+        select(Clinic).where(Clinic.slug == clinic_slug, Clinic.is_active == True)
+    )).scalar_one_or_none()
+
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+
+    result = await db.execute(
+        select(CallbackRequest)
+        .where(
+            CallbackRequest.clinic_id == clinic.id,
+            CallbackRequest.status == "pending",
+        )
+        .order_by(CallbackRequest.created_at.desc())
+    )
+    callbacks = result.scalars().all()
+
+    return [
+        {
+            "id": cb.id,
+            "caller_phone": cb.caller_phone,
+            "caller_name": cb.caller_name,
+            "reason": cb.reason,
+            "status": cb.status,
+            "created_at": cb.created_at.isoformat() if cb.created_at else None,
+        }
+        for cb in callbacks
+    ]
+
+
 @router.post("/{clinic_slug}/appointments", response_model=DashboardAppointment, status_code=status.HTTP_201_CREATED)
 @limiter.limit(API_LIMIT)
 async def create_manual_appointment(

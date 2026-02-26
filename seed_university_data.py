@@ -1,0 +1,200 @@
+"""
+seed_university_data.py — Seed a university_vet clinic with test vets and availability slots.
+
+Usage:
+    python seed_university_data.py          # seed
+    python seed_university_data.py --revert # remove seeded data
+"""
+
+import asyncio
+import datetime
+import sys
+import uuid
+
+from sqlalchemy import select, delete
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database import (
+    Clinic,
+    SessionLocal,
+    Vet,
+    VetAvailabilitySlot,
+)
+
+CLINIC_SLUG = "istanbul-universitesi-vet"
+CLINIC_NAME = "İstanbul Üniversitesi Veteriner Kliniği"
+CLINIC_PHONE = "+902121234567"
+CLINIC_CALENDAR = "university_vet_test@group.calendar.google.com"
+
+VETS = [
+    {
+        "full_name": "Prof. Dr. Ayşe Kaya",
+        "title": "Prof. Dr.",
+        "specialty": "İç Hastalıklar",
+        "bio": "20 yıllık deneyimli iç hastalıklar uzmanı.",
+        "email": "ayse.kaya@univ-vet.edu.tr",
+        "phone": "+905301111111",
+    },
+    {
+        "full_name": "Doç. Dr. Mehmet Yılmaz",
+        "title": "Doç. Dr.",
+        "specialty": "Cerrahi",
+        "bio": "Küçük hayvan cerrahisi alanında uzman.",
+        "email": "mehmet.yilmaz@univ-vet.edu.tr",
+        "phone": "+905302222222",
+    },
+    {
+        "full_name": "Dr. Fatma Şahin",
+        "title": "Dr.",
+        "specialty": "Dermatoloji",
+        "bio": "Deri hastalıkları ve alerji konusunda uzman.",
+        "email": "fatma.sahin@univ-vet.edu.tr",
+        "phone": "+905303333333",
+    },
+    {
+        "full_name": "Dr. Ali Demir",
+        "title": "Dr.",
+        "specialty": "Kardiyoloji",
+        "bio": "Veteriner kardiyoloji alanında çalışmalar yürütmektedir.",
+        "email": "ali.demir@univ-vet.edu.tr",
+        "phone": "+905304444444",
+    },
+    {
+        "full_name": "Dr. Zeynep Arslan",
+        "title": "Dr.",
+        "specialty": "Nöroloji",
+        "bio": "Nörolojik hastalıklar ve rehabilitasyon uzmanı.",
+        "email": "zeynep.arslan@univ-vet.edu.tr",
+        "phone": "+905305555555",
+    },
+]
+
+
+def _generate_slots(
+    vet_id: uuid.UUID,
+    clinic_id: int,
+    days_ahead: int = 14,
+    slots_per_day: int = 4,
+) -> list[VetAvailabilitySlot]:
+    """Generate `slots_per_day` 30-min slots per working day for the next `days_ahead` days."""
+    slots = []
+    today = datetime.date.today()
+    slot_times = [
+        datetime.time(9, 0),
+        datetime.time(10, 0),
+        datetime.time(11, 0),
+        datetime.time(14, 0),
+    ]
+    tz = datetime.timezone.utc
+
+    for day_offset in range(1, days_ahead + 1):
+        date = today + datetime.timedelta(days=day_offset)
+        if date.weekday() >= 5:  # skip weekends
+            continue
+        for t in slot_times[:slots_per_day]:
+            start_at = datetime.datetime.combine(date, t, tzinfo=tz)
+            end_at = start_at + datetime.timedelta(minutes=30)
+            slots.append(
+                VetAvailabilitySlot(
+                    id=uuid.uuid4(),
+                    clinic_id=clinic_id,
+                    vet_id=vet_id,
+                    start_at=start_at,
+                    end_at=end_at,
+                    status="available",
+                )
+            )
+    return slots
+
+
+async def seed(db: AsyncSession) -> None:
+    # Get or create clinic
+    result = await db.execute(select(Clinic).where(Clinic.slug == CLINIC_SLUG))
+    clinic = result.scalar_one_or_none()
+
+    if not clinic:
+        clinic = Clinic(
+            slug=CLINIC_SLUG,
+            name=CLINIC_NAME,
+            phone_number=CLINIC_PHONE,
+            google_calendar_id=CLINIC_CALENDAR,
+            business_type="university_vet",
+            timezone="Europe/Istanbul",
+            working_hours_start=datetime.time(9, 0),
+            working_hours_end=datetime.time(17, 0),
+            appointment_duration_minutes=30,
+            is_active=True,
+        )
+        db.add(clinic)
+        await db.flush()  # get clinic.id
+        print(f"✅ Klinik oluşturuldu: {CLINIC_NAME} (id={clinic.id})")
+    else:
+        print(f"ℹ️  Klinik zaten mevcut: {CLINIC_NAME} (id={clinic.id})")
+
+    # Create vets and slots
+    for vet_data in VETS:
+        result = await db.execute(
+            select(Vet).where(
+                Vet.clinic_id == clinic.id,
+                Vet.email == vet_data["email"],
+            )
+        )
+        vet = result.scalar_one_or_none()
+
+        if not vet:
+            vet = Vet(
+                id=uuid.uuid4(),
+                clinic_id=clinic.id,
+                full_name=vet_data["full_name"],
+                title=vet_data["title"],
+                specialty=vet_data["specialty"],
+                bio=vet_data["bio"],
+                email=vet_data["email"],
+                phone=vet_data["phone"],
+                is_active=True,
+                is_public=True,
+            )
+            db.add(vet)
+            await db.flush()
+
+            slots = _generate_slots(vet.id, clinic.id)
+            for slot in slots:
+                db.add(slot)
+
+            print(f"  ✅ Veteriner: {vet.full_name} — {len(slots)} slot oluşturuldu")
+        else:
+            print(f"  ℹ️  Veteriner zaten mevcut: {vet.full_name}")
+
+    await db.commit()
+    print("\n🎉 Seed tamamlandı.")
+
+
+async def revert(db: AsyncSession) -> None:
+    result = await db.execute(select(Clinic).where(Clinic.slug == CLINIC_SLUG))
+    clinic = result.scalar_one_or_none()
+    if not clinic:
+        print("ℹ️  Klinik bulunamadı — revert gerekli değil.")
+        return
+
+    # Delete slots → vets → clinic (cascade order)
+    vet_result = await db.execute(select(Vet).where(Vet.clinic_id == clinic.id))
+    vets = vet_result.scalars().all()
+    for vet in vets:
+        await db.execute(delete(VetAvailabilitySlot).where(VetAvailabilitySlot.vet_id == vet.id))
+    await db.execute(delete(Vet).where(Vet.clinic_id == clinic.id))
+    await db.delete(clinic)
+    await db.commit()
+    print(f"✅ Revert tamamlandı: {CLINIC_NAME} silindi.")
+
+
+async def main() -> None:
+    # Schema should be managed by Alembic, not metadata.create_all().
+    async with SessionLocal() as db:
+        if "--revert" in sys.argv:
+            await revert(db)
+        else:
+            await seed(db)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

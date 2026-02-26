@@ -94,6 +94,8 @@ async def check_and_send_reminders():
                         )
                     )
                     user = result.scalar_one_or_none()
+                    if inspect.isawaitable(user):
+                        user = await user
 
                     if not user:
                         logger.warning(f"⚠️ Kullanıcı {owner_email} (clinic_id={clinic.id}) bulunamadı, atlanıyor.")

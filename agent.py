@@ -39,7 +39,16 @@ try:
     get_zemberek()
 except Exception:
     logger.warning("Zemberek init failed, continuing without morphology")
-__all__ = ["create_appointment","list_appointments","modify_appointment","confirm_cancellation","find_and_confirm_cancellation","query_price", "exit_conversation"]
+__all__ = [
+    "create_appointment",
+    "list_appointments",
+    "modify_appointment",
+    "confirm_cancellation",
+    "find_and_confirm_cancellation",
+    "query_price",
+    "exit_conversation",
+    "request_callback",
+]
 
 
 # --- AJAN SINIFI ---

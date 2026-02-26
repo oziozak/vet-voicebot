@@ -13,7 +13,15 @@ from database import create_tables, engine, Base, SessionLocal
 from settings import settings
 from rate_limiting import setup_rate_limiting
 from exception_handlers import setup_exception_handlers
-from api.routers import router_auth, dashboard, services, clinics, superadmin, superadmin_templates
+from api.routers import (
+    router_auth,
+    dashboard,
+    services,
+    clinics,
+    superadmin,
+    superadmin_templates,
+    metrics as metrics_router_module,
+)
 
 # Logging'i en başta yapılandır
 configure_logging()
@@ -87,6 +95,7 @@ else:
 app.include_router(superadmin.router, prefix="/superadmin")
 # Superadmin Template routes - prefix ile ekliyoruz
 app.include_router(superadmin_templates.router, prefix="/superadmin")
+app.include_router(metrics_router_module.metrics_router)
 # voice_router ile ilgili satır buradan tamamen kaldırıldı.
 
 # Health check endpoint for load balancers and monitoring

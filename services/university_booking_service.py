@@ -68,12 +68,9 @@ async def _book_appointment_in_transaction(
     if slot.vet_id != vet_id or slot.clinic_id != clinic_id:
         raise SlotMismatchError("Slot does not match clinic/vet")
 
-    # Keep compatibility with current DB schema where google_calendar_event_id
-    # may still be NOT NULL in migrated environments.
-    placeholder_event_id = f"uni-pending-{uuid.uuid4()}"
-
     appointment = Appointment(
-        google_calendar_event_id=placeholder_event_id,
+        # Calendar event is created asynchronously after DB booking succeeds.
+        google_calendar_event_id=None,
         clinic_id=clinic_id,
         user_id=user_id,
         pet_id=pet_id,

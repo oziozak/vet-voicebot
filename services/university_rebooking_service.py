@@ -2,11 +2,15 @@ import datetime
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import Appointment, RebookingToken
 from services.token_utils import InvalidTokenError, verify_rebooking_token
-from services.university_booking_service import _book_appointment_in_transaction
+from services.university_booking_service import (
+    SlotUnavailableError,
+    _book_appointment_in_transaction,
+)
 
 
 class UniversityRebookingError(Exception):
@@ -48,6 +52,10 @@ async def rebook_with_token(
     jti = claims.get("jti")
     if not jti:
         raise InvalidTokenError("Token missing jti")
+    clinic_id_claim = claims.get("clinic_id")
+    appointment_id_claim = claims.get("appointment_id")
+    if clinic_id_claim is None or appointment_id_claim is None:
+        raise InvalidTokenError("Token missing required claims")
 
     async with db.begin():
         token_result = await db.execute(
@@ -66,9 +74,9 @@ async def rebook_with_token(
             raise RebookingTokenExpiredError("Token expired")
 
         # Cross-check claims against locked token row.
-        if token.clinic_id != int(claims.get("clinic_id")):
+        if token.clinic_id != int(clinic_id_claim):
             raise InvalidTokenError("Clinic mismatch")
-        if token.appointment_id != int(claims.get("appointment_id")):
+        if token.appointment_id != int(appointment_id_claim):
             raise InvalidTokenError("Appointment mismatch")
         if str(token.patient_user_id) != str(claims.get("sub")):
             raise InvalidTokenError("User mismatch")
@@ -80,15 +88,18 @@ async def rebook_with_token(
         if not original_appt:
             raise RebookingTokenNotFoundError("Original appointment not found")
 
-        new_appt = await _book_appointment_in_transaction(
-            db=db,
-            clinic_id=token.clinic_id,
-            vet_id=new_vet_id,
-            slot_id=new_slot_id,
-            user_id=token.patient_user_id,
-            pet_id=original_appt.pet_id,
-            service_name=original_appt.service_name,
-        )
+        try:
+            new_appt = await _book_appointment_in_transaction(
+                db=db,
+                clinic_id=token.clinic_id,
+                vet_id=new_vet_id,
+                slot_id=new_slot_id,
+                user_id=token.patient_user_id,
+                pet_id=original_appt.pet_id,
+                service_name=original_appt.service_name,
+            )
+        except IntegrityError as e:
+            raise SlotUnavailableError(new_slot_id) from e
 
         token.used_at = now_utc
         await db.flush()

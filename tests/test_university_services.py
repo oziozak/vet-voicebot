@@ -3,12 +3,18 @@ import uuid
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from database import Appointment, Clinic, RebookingToken, User, Vet, VetAvailabilitySlot
+import services.university_rebooking_service as rebooking_service
 from services.storage import get_photo_url
-from services.token_utils import verify_rebooking_token
-from services.university_booking_service import book_appointment
-from services.university_cancellation_service import cancel_by_patient, cancel_by_vet
+from services.token_utils import InvalidTokenError, verify_rebooking_token
+from services.university_booking_service import SlotUnavailableError, book_appointment
+from services.university_cancellation_service import (
+    AppointmentAlreadyCancelledError,
+    cancel_by_patient,
+    cancel_by_vet,
+)
 from services.university_rebooking_service import RebookingTokenUsedError, rebook_with_token
 
 
@@ -105,6 +111,7 @@ async def test_book_appointment_sets_slot_booked_and_creates_appointment(db_sess
     assert saved_appt.status == "scheduled"
     assert saved_appt.vet_id == vet_id
     assert saved_appt.slot_id == slot_id
+    assert saved_appt.google_calendar_event_id is None
     assert saved_appt.start_time.tzinfo is None
     assert saved_appt.end_time.tzinfo is None
 
@@ -230,6 +237,93 @@ async def test_rebook_with_token_consumes_token_once(db_session):
             signed_token=signed_token,
             new_vet_id=vet_id,
             new_slot_id=new_slot.id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_cancel_rejects_non_scheduled_status(db_session):
+    clinic_id, patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    appt = await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=slot_id,
+        user_id=patient_user_id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+    appt.status = "completed"
+    await db_session.commit()
+
+    with pytest.raises(AppointmentAlreadyCancelledError):
+        await cancel_by_patient(
+            db=db_session,
+            appointment_id=appt.id,
+            patient_user_id=patient_user_id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_rebook_maps_integrity_error_to_slot_unavailable(db_session, monkeypatch):
+    clinic_id, patient_user_id, vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    appt = await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=slot_id,
+        user_id=patient_user_id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+    _token_row, signed_token, _url = await cancel_by_vet(
+        db=db_session,
+        appointment_id=appt.id,
+        vet_user_id=vet_user_id,
+        reason="Doctor unavailable",
+    )
+
+    new_start = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2)
+    new_slot = VetAvailabilitySlot(
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        start_at=new_start,
+        end_at=new_start + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add(new_slot)
+    await db_session.commit()
+
+    async def _raise_integrity_error(**_kwargs):
+        raise IntegrityError("insert appointment", {}, Exception("unique violation"))
+
+    monkeypatch.setattr(
+        rebooking_service,
+        "_book_appointment_in_transaction",
+        _raise_integrity_error,
+    )
+
+    with pytest.raises(SlotUnavailableError):
+        await rebook_with_token(
+            db=db_session,
+            signed_token=signed_token,
+            new_vet_id=vet_id,
+            new_slot_id=new_slot.id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_rebook_rejects_missing_required_claims(monkeypatch, db_session):
+    def _fake_verify(_signed_token: str):
+        return {"jti": "test-jti", "sub": str(uuid.uuid4())}
+
+    monkeypatch.setattr(rebooking_service, "verify_rebooking_token", _fake_verify)
+
+    with pytest.raises(InvalidTokenError, match="required claims"):
+        await rebook_with_token(
+            db=db_session,
+            signed_token="fake",
+            new_vet_id=uuid.uuid4(),
+            new_slot_id=uuid.uuid4(),
         )
 
 

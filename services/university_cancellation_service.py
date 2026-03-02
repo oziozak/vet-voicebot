@@ -57,8 +57,10 @@ async def _lock_appointment(db: AsyncSession, appointment_id: int) -> Appointmen
     appt = appt_result.unique().scalar_one_or_none()
     if not appt:
         raise AppointmentNotFoundError(appointment_id)
-    if appt.status in {"cancelled_by_vet", "cancelled_by_patient"}:
-        raise AppointmentAlreadyCancelledError(f"Appointment already cancelled: {appointment_id}")
+    if appt.status not in {"scheduled", None}:
+        raise AppointmentAlreadyCancelledError(
+            f"Appointment status is not cancellable: {appointment_id} ({appt.status})"
+        )
     return appt
 
 

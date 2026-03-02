@@ -1,0 +1,95 @@
+import datetime
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database import Appointment, RebookingToken
+from services.token_utils import InvalidTokenError, verify_rebooking_token
+from services.university_booking_service import _book_appointment_in_transaction
+
+
+class UniversityRebookingError(Exception):
+    """Base exception for university rebooking flow."""
+
+
+class RebookingTokenNotFoundError(UniversityRebookingError):
+    """Raised when rebooking token row does not exist."""
+
+
+class RebookingTokenExpiredError(UniversityRebookingError):
+    """Raised when token is expired."""
+
+
+class RebookingTokenUsedError(UniversityRebookingError):
+    """Raised when token is already consumed."""
+
+
+def _as_utc(dt_value: datetime.datetime) -> datetime.datetime:
+    if dt_value.tzinfo is None:
+        return dt_value.replace(tzinfo=datetime.timezone.utc)
+    return dt_value.astimezone(datetime.timezone.utc)
+
+
+def _now_utc() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+async def rebook_with_token(
+    db: AsyncSession,
+    signed_token: str,
+    new_vet_id: uuid.UUID,
+    new_slot_id: uuid.UUID,
+) -> Appointment:
+    """
+    Verify signed token first, then atomically consume token and create booking.
+    """
+    claims = verify_rebooking_token(signed_token)
+    jti = claims.get("jti")
+    if not jti:
+        raise InvalidTokenError("Token missing jti")
+
+    async with db.begin():
+        token_result = await db.execute(
+            select(RebookingToken)
+            .where(RebookingToken.jti == jti)
+            .with_for_update()
+        )
+        token = token_result.scalar_one_or_none()
+        if not token:
+            raise RebookingTokenNotFoundError("Token row not found")
+
+        now_utc = _now_utc()
+        if token.used_at is not None:
+            raise RebookingTokenUsedError("Token already used")
+        if _as_utc(token.expires_at) <= now_utc:
+            raise RebookingTokenExpiredError("Token expired")
+
+        # Cross-check claims against locked token row.
+        if token.clinic_id != int(claims.get("clinic_id")):
+            raise InvalidTokenError("Clinic mismatch")
+        if token.appointment_id != int(claims.get("appointment_id")):
+            raise InvalidTokenError("Appointment mismatch")
+        if str(token.patient_user_id) != str(claims.get("sub")):
+            raise InvalidTokenError("User mismatch")
+
+        original_result = await db.execute(
+            select(Appointment).where(Appointment.id == token.appointment_id)
+        )
+        original_appt = original_result.unique().scalar_one_or_none()
+        if not original_appt:
+            raise RebookingTokenNotFoundError("Original appointment not found")
+
+        new_appt = await _book_appointment_in_transaction(
+            db=db,
+            clinic_id=token.clinic_id,
+            vet_id=new_vet_id,
+            slot_id=new_slot_id,
+            user_id=token.patient_user_id,
+            pet_id=original_appt.pet_id,
+            service_name=original_appt.service_name,
+        )
+
+        token.used_at = now_utc
+        await db.flush()
+        return new_appt

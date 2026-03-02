@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import (
     Clinic,
     SessionLocal,
+    User,
     Vet,
     VetAvailabilitySlot,
 )
@@ -25,6 +26,7 @@ CLINIC_SLUG = "istanbul-universitesi-vet"
 CLINIC_NAME = "İstanbul Üniversitesi Veteriner Kliniği"
 CLINIC_PHONE = "+902121234567"
 CLINIC_CALENDAR = "university_vet_test@group.calendar.google.com"
+SEED_USER_PASSWORD_HASH = "$2b$12$dummy_hashed_password"
 
 VETS = [
     {
@@ -68,6 +70,59 @@ VETS = [
         "phone": "+905305555555",
     },
 ]
+
+
+async def _get_or_create_vet_user(db: AsyncSession, clinic_id: int, vet_data: dict) -> User | None:
+    """Create/find a user account for a vet and keep it aligned with clinic + role."""
+    result = await db.execute(select(User).where(User.email == vet_data["email"]))
+    user = result.scalar_one_or_none()
+
+    if not user:
+        user = User(
+            email=vet_data["email"],
+            full_name=vet_data["full_name"],
+            phone_number=vet_data["phone"],
+            role="personel",
+            clinic_id=clinic_id,
+            is_verified=True,
+            hashed_password=SEED_USER_PASSWORD_HASH,
+        )
+        db.add(user)
+        await db.flush()
+        print(f"  ✅ Vet user oluşturuldu: {user.email}")
+        return user
+
+    if user.clinic_id is not None and user.clinic_id != clinic_id:
+        print(
+            f"  ⚠️ Kullanıcı farklı kliniğe bağlı ({user.email}, clinic_id={user.clinic_id}). "
+            "Bu kullanıcıyla vet linki yapılmadı."
+        )
+        return None
+
+    updated = False
+    if user.clinic_id is None:
+        user.clinic_id = clinic_id
+        updated = True
+    if user.role != "personel":
+        user.role = "personel"
+        updated = True
+    if not user.full_name:
+        user.full_name = vet_data["full_name"]
+        updated = True
+    if not user.phone_number and vet_data["phone"]:
+        user.phone_number = vet_data["phone"]
+        updated = True
+    if not user.is_verified:
+        user.is_verified = True
+        updated = True
+    if not user.hashed_password:
+        user.hashed_password = SEED_USER_PASSWORD_HASH
+        updated = True
+
+    if updated:
+        print(f"  🔄 Vet user güncellendi: {user.email}")
+
+    return user
 
 
 def _generate_slots(
@@ -133,6 +188,8 @@ async def seed(db: AsyncSession) -> None:
 
     # Create vets and slots
     for vet_data in VETS:
+        vet_user = await _get_or_create_vet_user(db, clinic.id, vet_data)
+
         result = await db.execute(
             select(Vet).where(
                 Vet.clinic_id == clinic.id,
@@ -145,6 +202,7 @@ async def seed(db: AsyncSession) -> None:
             vet = Vet(
                 id=uuid.uuid4(),
                 clinic_id=clinic.id,
+                user_id=vet_user.id if vet_user else None,
                 full_name=vet_data["full_name"],
                 title=vet_data["title"],
                 specialty=vet_data["specialty"],
@@ -163,6 +221,15 @@ async def seed(db: AsyncSession) -> None:
 
             print(f"  ✅ Veteriner: {vet.full_name} — {len(slots)} slot oluşturuldu")
         else:
+            if vet_user:
+                if vet.user_id is None:
+                    vet.user_id = vet_user.id
+                    print(f"  🔗 Veteriner kullanıcıya bağlandı: {vet.full_name} -> {vet_user.email}")
+                elif vet.user_id != vet_user.id:
+                    print(
+                        f"  ⚠️ Veteriner farklı kullanıcıya bağlı ({vet.full_name}, user_id={vet.user_id}). "
+                        "Mevcut bağ korunuyor."
+                    )
             print(f"  ℹ️  Veteriner zaten mevcut: {vet.full_name}")
 
     await db.commit()
@@ -176,12 +243,22 @@ async def revert(db: AsyncSession) -> None:
         print("ℹ️  Klinik bulunamadı — revert gerekli değil.")
         return
 
-    # Delete slots → vets → clinic (cascade order)
+    # Delete slots → vets → users -> clinic
     vet_result = await db.execute(select(Vet).where(Vet.clinic_id == clinic.id))
     vets = vet_result.scalars().all()
     for vet in vets:
         await db.execute(delete(VetAvailabilitySlot).where(VetAvailabilitySlot.vet_id == vet.id))
     await db.execute(delete(Vet).where(Vet.clinic_id == clinic.id))
+
+    # Clinic'e bağlı kullanıcılar (vet user hesapları dahil) detached edilmeli,
+    # aksi halde clinic silme FK hatasına düşebilir.
+    user_result = await db.execute(select(User).where(User.clinic_id == clinic.id))
+    clinic_users = user_result.scalars().all()
+    for user in clinic_users:
+        user.clinic_id = None
+    if clinic_users:
+        print(f"ℹ️  {len(clinic_users)} kullanıcı klinikten ayrıldı (clinic_id -> NULL).")
+
     await db.delete(clinic)
     await db.commit()
     print(f"✅ Revert tamamlandı: {CLINIC_NAME} silindi.")

@@ -1,12 +1,13 @@
 """
 Signed rebooking token utilities.
 
-Uses python-jose (already a transitive dependency via FastAPI-Users) to
-sign and verify short-lived JWT tokens embedded in SMS rebooking links.
+Uses PyJWT (project dependency) to sign and verify short-lived JWT tokens
+embedded in SMS rebooking links.
 """
 import datetime
 
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError
 
 from settings import settings
 
@@ -31,7 +32,7 @@ def sign_rebooking_token(
         "sub": patient_user_id,
         "clinic_id": clinic_id,
         "appointment_id": appointment_id,
-        "exp": datetime.datetime.utcnow() + datetime.timedelta(hours=expires_hours),
+        "exp": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=expires_hours),
     }
     return jwt.encode(payload, settings.REBOOKING_SECRET, algorithm=ALGORITHM)
 
@@ -45,5 +46,5 @@ def verify_rebooking_token(token: str) -> dict:
     """
     try:
         return jwt.decode(token, settings.REBOOKING_SECRET, algorithms=[ALGORITHM])
-    except JWTError as e:
+    except PyJWTError as e:
         raise InvalidTokenError(str(e)) from e

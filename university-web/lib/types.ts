@@ -87,6 +87,85 @@ export interface JwtLoginResponse {
   token_type: "bearer" | string;
 }
 
+// Backend parity: schemas.py (University MVP contract)
+export interface VetResponse {
+  id: string;
+  full_name: string;
+  title?: string | null;
+  specialty?: string | null;
+  bio?: string | null;
+  photo_url?: string | null;
+  is_active: boolean;
+}
+
+export interface VetListResponse {
+  vets: VetResponse[];
+}
+
+export interface SlotCreateRequest {
+  start_at: string; // ISO 8601 datetime with timezone
+  end_at: string; // ISO 8601 datetime with timezone
+}
+
+export interface SlotBulkCreateRequest {
+  slots: SlotCreateRequest[];
+}
+
+export interface SlotResponse {
+  id: string;
+  vet_id: string;
+  start_at: string;
+  end_at: string;
+  status: string;
+}
+
+export interface SlotListResponse {
+  slots: SlotResponse[];
+}
+
+export interface UniversityBookingRequest {
+  vet_id: string;
+  slot_id: string;
+  pet_name?: string | null;
+  pet_species?: string | null;
+  service_name?: string | null;
+  owner_name: string;
+  owner_phone: string;
+  owner_email?: string | null;
+}
+
+export interface BookingResponse {
+  appointment_id: number;
+  vet_name: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  google_calendar_link?: string | null;
+}
+
+export interface VetCancelRequest {
+  reason?: string | null;
+}
+
+export interface VetCancelResponse {
+  appointment_id: number;
+  rebooking_url: string;
+  sms_sent: boolean;
+}
+
+export interface RebookRequest {
+  token: string;
+  vet_id: string;
+  slot_id: string;
+}
+
+export interface RebookResponse {
+  new_appointment_id: number;
+  vet_name: string;
+  start_time: string;
+  end_time: string;
+}
+
 export interface VetProfile {
   id: string;
   name: string;

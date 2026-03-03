@@ -160,3 +160,74 @@ class RebookResponse(BaseModel):
     vet_name: str
     start_time: datetime
     end_time: datetime
+
+
+class VetDetailResponse(VetResponse):
+    phone: str | None = None
+    email: str | None = None
+
+
+class VetCreateRequest(BaseModel):
+    full_name: str
+    title: str | None = None
+    specialty: str | None = None
+    bio: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    user_id: uuid.UUID | None = None
+    photo_path: str | None = None
+    is_public: bool = True
+    is_active: bool = True
+
+
+class VetUpdateRequest(BaseModel):
+    full_name: str | None = None
+    title: str | None = None
+    specialty: str | None = None
+    bio: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    user_id: uuid.UUID | None = None
+    photo_path: str | None = None
+    is_public: bool | None = None
+    is_active: bool | None = None
+
+
+class SlotDeleteResponse(BaseModel):
+    deleted: bool
+    slot_id: uuid.UUID
+
+
+class UniversityCancelByPatientRequest(BaseModel):
+    reason: str | None = None
+
+
+class CancelByPatientResponse(BaseModel):
+    appointment_id: int
+    sms_sent: bool
+
+
+class RebookValidateResponse(BaseModel):
+    valid: bool
+    clinic_id: int
+    appointment_id: int
+    patient_user_id: uuid.UUID
+    preferred_vet_id: uuid.UUID | None = None
+    preferred_vet_name: str | None = None
+    original_start_time: datetime | None = None
+    original_end_time: datetime | None = None
+    original_service_name: str | None = None
+
+
+class AppointmentMeItem(BaseModel):
+    appointment_id: int
+    vet_id: uuid.UUID | None = None
+    vet_name: str | None = None
+    start_time: datetime
+    end_time: datetime
+    status: str | None = None
+    service_name: str | None = None
+
+
+class AppointmentMeListResponse(BaseModel):
+    appointments: list[AppointmentMeItem]

@@ -1,4 +1,4 @@
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -6,17 +6,24 @@ from pydantic import ValidationError
 from api.routers import university_appointments, university_slots, university_vets
 from schemas import (
     BookingResponse,
+    CancelByPatientResponse,
     RebookRequest,
     RebookResponse,
+    RebookValidateResponse,
     SlotBulkCreateRequest,
     SlotCreateRequest,
+    SlotDeleteResponse,
     SlotListResponse,
     SlotResponse,
     UniversityBookingRequest,
+    UniversityCancelByPatientRequest,
     VetCancelRequest,
     VetCancelResponse,
+    VetCreateRequest,
+    VetDetailResponse,
     VetListResponse,
     VetResponse,
+    VetUpdateRequest,
 )
 
 
@@ -130,15 +137,49 @@ def test_booking_response_accepts_optional_calendar_link():
     assert resp.appointment_id == 123
 
 
-def test_university_vets_router_has_list_endpoint():
-    routes = {(route.path, tuple(route.methods or [])) for route in university_vets.router.routes}
-    assert ("/api/v1/university/vets", ("GET",)) in routes
+def test_new_university_schema_models_instantiate():
+    create_req = VetCreateRequest(full_name="Dr. A")
+    update_req = VetUpdateRequest(full_name="Dr. B")
+    detail = VetDetailResponse(
+        id=uuid4(),
+        full_name="Dr. Detail",
+        title=None,
+        specialty=None,
+        bio=None,
+        photo_url=None,
+        is_active=True,
+        phone=None,
+        email=None,
+    )
+    delete_resp = SlotDeleteResponse(deleted=True, slot_id=uuid4())
+    cancel_req = UniversityCancelByPatientRequest(reason=None)
+    cancel_resp = CancelByPatientResponse(appointment_id=1, sms_sent=True)
+    validate_resp = RebookValidateResponse(
+        valid=True,
+        clinic_id=1,
+        appointment_id=2,
+        patient_user_id=uuid4(),
+        preferred_vet_id=None,
+        preferred_vet_name=None,
+        original_start_time=None,
+        original_end_time=None,
+        original_service_name=None,
+    )
+    assert create_req.full_name == "Dr. A"
+    assert update_req.full_name == "Dr. B"
+    assert detail.full_name == "Dr. Detail"
+    assert delete_resp.deleted is True
+    assert cancel_req.reason is None
+    assert cancel_resp.sms_sent is True
+    assert validate_resp.valid is True
 
 
 def test_university_slots_router_has_expected_endpoints():
     routes = {(route.path, tuple(sorted(route.methods or []))) for route in university_slots.router.routes}
-    assert ("/api/v1/university/slots/{vet_id}", ("GET",)) in routes
-    assert ("/api/v1/university/slots/{vet_id}", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots/bulk", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots/{slot_id}", ("DELETE",)) in routes
 
 
 def test_university_appointments_router_has_expected_endpoints():
@@ -146,30 +187,18 @@ def test_university_appointments_router_has_expected_endpoints():
         (route.path, tuple(sorted(route.methods or [])))
         for route in university_appointments.router.routes
     }
-    assert ("/api/v1/university/appointments", ("POST",)) in routes
-    assert ("/api/v1/university/appointments/cancel/{appointment_id}", ("POST",)) in routes
-    assert ("/api/v1/university/appointments/rebook", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/{appointment_id}/cancel-by-vet", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/{appointment_id}/cancel-by-patient", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/rebook/validate", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/rebook", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/me", ("GET",)) in routes
 
 
-def test_university_router_stub_type_annotations_are_present():
-    # Vets router
-    assert university_vets.list_university_vets.__annotations__["return"] is VetListResponse
-
-    # Slots router
-    assert university_slots.list_university_slots.__annotations__["vet_id"] is UUID
-    assert university_slots.list_university_slots.__annotations__["return"] is SlotListResponse
-    assert university_slots.create_university_slots.__annotations__["vet_id"] is UUID
-    assert university_slots.create_university_slots.__annotations__["payload"] is SlotBulkCreateRequest
-    assert university_slots.create_university_slots.__annotations__["return"] is SlotListResponse
-
-    # Appointments router
-    assert (
-        university_appointments.create_university_booking.__annotations__["payload"]
-        is UniversityBookingRequest
-    )
-    assert university_appointments.create_university_booking.__annotations__["return"] is BookingResponse
-    assert university_appointments.cancel_university_appointment.__annotations__["appointment_id"] is int
-    assert university_appointments.cancel_university_appointment.__annotations__["payload"] is VetCancelRequest
-    assert university_appointments.cancel_university_appointment.__annotations__["return"] is VetCancelResponse
-    assert university_appointments.rebook_university_appointment.__annotations__["payload"] is RebookRequest
-    assert university_appointments.rebook_university_appointment.__annotations__["return"] is RebookResponse
+def test_university_vets_router_has_expected_endpoints():
+    routes = {(route.path, tuple(sorted(route.methods or []))) for route in university_vets.router.routes}
+    assert ("/api/v1/{clinic_slug}/university/vets", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}/slots", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/admin/vets", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/admin/vets/{vet_id}", ("PATCH",)) in routes

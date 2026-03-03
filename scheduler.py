@@ -12,6 +12,7 @@ from sqlalchemy.future import select
 from settings import settings
 from database import User, Clinic, SessionLocal
 from services.appointment_service import fetch_available_slots, find_future_events
+from services.notification_worker import process_pending_sms_notifications
 from notifications import send_sms
 from email_utils import send_appointment_email
 from utils import format_datetime_for_speech
@@ -234,6 +235,13 @@ def initialize_scheduler():
         minute=0,
         id="reminder_job",
         replace_existing=True
+    )
+    _scheduler.add_job(
+        process_pending_sms_notifications,
+        "interval",
+        seconds=60,
+        id="notification_retry_job",
+        replace_existing=True,
     )
     _scheduler.start()
     logger.info("✅ Zamanlayıcı (Scheduler) başarıyla başlatıldı.")

@@ -21,6 +21,9 @@ from api.routers import (
     superadmin,
     superadmin_templates,
     metrics as metrics_router_module,
+    university_vets,
+    university_slots,
+    university_appointments,
 )
 
 # Logging'i en başta yapılandır
@@ -96,6 +99,14 @@ app.include_router(superadmin.router, prefix="/superadmin")
 # Superadmin Template routes - prefix ile ekliyoruz
 app.include_router(superadmin_templates.router, prefix="/superadmin")
 app.include_router(metrics_router_module.metrics_router)
+
+if settings.UNIVERSITY_FLOW_ENABLED:
+    app.include_router(university_vets.router)
+    app.include_router(university_slots.router)
+    app.include_router(university_appointments.router)
+    logger.info("✅ University flow routers enabled")
+else:
+    logger.info("ℹ️ University flow routers disabled (UNIVERSITY_FLOW_ENABLED=false)")
 # voice_router ile ilgili satır buradan tamamen kaldırıldı.
 
 # Health check endpoint for load balancers and monitoring

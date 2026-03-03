@@ -99,8 +99,16 @@ async def _freebusy_query_async(calendar_id: str, start: datetime.datetime, end:
         calendar_service.freebusy().query(body=body).execute
     )
 
-async def create_calendar_event(clinic: ClinicCtx, summary: str, description: str, start_date: datetime.datetime,
-                          end_date: datetime.datetime, attendees: list = None):
+async def create_calendar_event(
+    clinic: ClinicCtx,
+    summary: str,
+    description: str,
+    start_date: datetime.datetime,
+    end_date: datetime.datetime,
+    attendees: list = None,
+    patient_name: str | None = None,
+    vet_name: str | None = None,
+):
     """
        Creates a Google Calendar event.
 
@@ -112,8 +120,12 @@ async def create_calendar_event(clinic: ClinicCtx, summary: str, description: st
        :return: Created event object
        """
 
+    event_summary = summary
+    if patient_name and vet_name:
+        event_summary = f"Randevu: {patient_name} - {vet_name}"
+
     event = {
-        'summary': summary,
+        'summary': event_summary,
         'description': description,
         'start': {
             'dateTime': start_date.isoformat(),
@@ -171,6 +183,26 @@ async def delete_calendar_event(clinic: ClinicCtx, event_id: str) -> bool:
             logger.warning(f"ℹ️ Event {event_id} not found (already deleted).")
             return True  # idempotent kabul
         logger.error(f"❌ Calendar delete error (status={status}) for {event_id}: {e}")
+        return False
+
+
+async def cancel_calendar_event_only(clinic: ClinicCtx, event_id: str) -> bool:
+    """
+    Delete a calendar event without any SMS side effect.
+    """
+    try:
+        await _delete_event_async(calendar_id=clinic.calendar_id, event_id=event_id)
+        logger.info(f"✅ Event with ID: {event_id} deleted (calendar-only cancellation).")
+        return True
+    except HttpError as e:
+        status = _http_status(e)
+        if status == 404:
+            logger.warning(f"ℹ️ Event {event_id} not found (already deleted).")
+            return True
+        logger.error(f"❌ Calendar-only delete error (status={status}) for {event_id}: {e}")
+        return False
+    except Exception as e:
+        logger.error(f"❌ Unexpected calendar-only delete error for {event_id}: {e}", exc_info=True)
         return False
     except Exception as e:
         logger.error(f"❌ Unexpected delete error for {event_id}: {e}", exc_info=True)

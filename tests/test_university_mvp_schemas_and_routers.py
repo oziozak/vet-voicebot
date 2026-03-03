@@ -6,12 +6,24 @@ from pydantic import ValidationError
 from api.routers import university_appointments, university_slots, university_vets
 from schemas import (
     BookingResponse,
+    CancelByPatientResponse,
     RebookRequest,
+    RebookResponse,
+    RebookValidateResponse,
     SlotBulkCreateRequest,
     SlotCreateRequest,
+    SlotDeleteResponse,
+    SlotListResponse,
+    SlotResponse,
     UniversityBookingRequest,
+    UniversityCancelByPatientRequest,
+    VetCancelRequest,
+    VetCancelResponse,
+    VetCreateRequest,
+    VetDetailResponse,
     VetListResponse,
     VetResponse,
+    VetUpdateRequest,
 )
 
 
@@ -71,6 +83,46 @@ def test_rebook_request_requires_token_and_ids():
     assert req.token == "signed-token"
 
 
+def test_slot_response_and_slot_list_response_accept_items():
+    slot = SlotResponse(
+        id=uuid4(),
+        vet_id=uuid4(),
+        start_at="2026-03-01T09:00:00+03:00",
+        end_at="2026-03-01T09:30:00+03:00",
+        status="available",
+    )
+    payload = SlotListResponse(slots=[slot])
+
+    assert len(payload.slots) == 1
+    assert payload.slots[0].status == "available"
+
+
+def test_vet_cancel_request_defaults_reason_to_none():
+    req = VetCancelRequest()
+    assert req.reason is None
+
+
+def test_vet_cancel_response_accepts_fields():
+    resp = VetCancelResponse(
+        appointment_id=456,
+        rebooking_url="https://university.example/rebook?token=signed-token",
+        sms_sent=True,
+    )
+    assert resp.appointment_id == 456
+    assert resp.sms_sent is True
+
+
+def test_rebook_response_accepts_required_fields():
+    resp = RebookResponse(
+        new_appointment_id=789,
+        vet_name="Dr. Jane",
+        start_time="2026-03-02T11:00:00+03:00",
+        end_time="2026-03-02T11:30:00+03:00",
+    )
+    assert resp.new_appointment_id == 789
+    assert resp.vet_name == "Dr. Jane"
+
+
 def test_booking_response_accepts_optional_calendar_link():
     resp = BookingResponse(
         appointment_id=123,
@@ -85,15 +137,49 @@ def test_booking_response_accepts_optional_calendar_link():
     assert resp.appointment_id == 123
 
 
-def test_university_vets_router_has_list_endpoint():
-    routes = {(route.path, tuple(route.methods or [])) for route in university_vets.router.routes}
-    assert ("/api/v1/university/vets", ("GET",)) in routes
+def test_new_university_schema_models_instantiate():
+    create_req = VetCreateRequest(full_name="Dr. A")
+    update_req = VetUpdateRequest(full_name="Dr. B")
+    detail = VetDetailResponse(
+        id=uuid4(),
+        full_name="Dr. Detail",
+        title=None,
+        specialty=None,
+        bio=None,
+        photo_url=None,
+        is_active=True,
+        phone=None,
+        email=None,
+    )
+    delete_resp = SlotDeleteResponse(deleted=True, slot_id=uuid4())
+    cancel_req = UniversityCancelByPatientRequest(reason=None)
+    cancel_resp = CancelByPatientResponse(appointment_id=1, sms_sent=True)
+    validate_resp = RebookValidateResponse(
+        valid=True,
+        clinic_id=1,
+        appointment_id=2,
+        patient_user_id=uuid4(),
+        preferred_vet_id=None,
+        preferred_vet_name=None,
+        original_start_time=None,
+        original_end_time=None,
+        original_service_name=None,
+    )
+    assert create_req.full_name == "Dr. A"
+    assert update_req.full_name == "Dr. B"
+    assert detail.full_name == "Dr. Detail"
+    assert delete_resp.deleted is True
+    assert cancel_req.reason is None
+    assert cancel_resp.sms_sent is True
+    assert validate_resp.valid is True
 
 
 def test_university_slots_router_has_expected_endpoints():
     routes = {(route.path, tuple(sorted(route.methods or []))) for route in university_slots.router.routes}
-    assert ("/api/v1/university/slots/{vet_id}", ("GET",)) in routes
-    assert ("/api/v1/university/slots/{vet_id}", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots/bulk", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me/slots/{slot_id}", ("DELETE",)) in routes
 
 
 def test_university_appointments_router_has_expected_endpoints():
@@ -101,6 +187,18 @@ def test_university_appointments_router_has_expected_endpoints():
         (route.path, tuple(sorted(route.methods or [])))
         for route in university_appointments.router.routes
     }
-    assert ("/api/v1/university/appointments", ("POST",)) in routes
-    assert ("/api/v1/university/appointments/cancel/{appointment_id}", ("POST",)) in routes
-    assert ("/api/v1/university/appointments/rebook", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/{appointment_id}/cancel-by-vet", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/{appointment_id}/cancel-by-patient", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/rebook/validate", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/rebook", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/me", ("GET",)) in routes
+
+
+def test_university_vets_router_has_expected_endpoints():
+    routes = {(route.path, tuple(sorted(route.methods or []))) for route in university_vets.router.routes}
+    assert ("/api/v1/{clinic_slug}/university/vets", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}/slots", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/admin/vets", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/admin/vets/{vet_id}", ("PATCH",)) in routes

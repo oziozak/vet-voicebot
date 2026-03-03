@@ -1,0 +1,100 @@
+import type { AppointmentSummary, TimeSlot, VetProfile } from "./types";
+
+export const vets: VetProfile[] = [
+  {
+    id: "1",
+    name: "Dr. Ayse Demir",
+    title: "Ic Hastaliklari Uzmani",
+    specialties: ["Kedi", "Kopek", "Acil Vaka"],
+    hospital: "Ankara Universite Hayvan Hastanesi",
+    city: "Ankara",
+    district: "Cankaya",
+    rating: 4.9,
+    reviewCount: 128,
+    bio: "10 yillik klinik deneyimi ile ozellikle kronik hastalik takibinde uzmanlasmistir.",
+    image: "AD",
+    nextAvailable: "Bugun 15:30",
+  },
+  {
+    id: "2",
+    name: "Dr. Mehmet Kaya",
+    title: "Cerrahi Uzmani",
+    specialties: ["Ortopedi", "Yumusak Doku Cerrahisi"],
+    hospital: "Istanbul Veteriner Merkezi",
+    city: "Istanbul",
+    district: "Kadikoy",
+    rating: 4.8,
+    reviewCount: 96,
+    bio: "Minimal invaziv cerrahi teknikleri ile hizli iyilesme odakli tedavi uygular.",
+    image: "MK",
+    nextAvailable: "Yarin 10:00",
+  },
+  {
+    id: "3",
+    name: "Dr. Selin Arslan",
+    title: "Dermatoloji Uzmani",
+    specialties: ["Cilt", "Alerji", "Kulak Problemleri"],
+    hospital: "Izmir Patili Dostlar Klinigi",
+    city: "Izmir",
+    district: "Karsiyaka",
+    rating: 4.7,
+    reviewCount: 74,
+    bio: "Alerji ve kronik cilt problemlerinde bireysel tedavi planlari olusturur.",
+    image: "SA",
+    nextAvailable: "Persembe 13:00",
+  },
+];
+
+export const slotsByVetId: Record<string, TimeSlot[]> = {
+  "1": [
+    { id: "1-0930", start: "09:30", end: "10:00", isAvailable: true },
+    { id: "1-1000", start: "10:00", end: "10:30", isAvailable: false },
+    { id: "1-1100", start: "11:00", end: "11:30", isAvailable: true },
+    { id: "1-1530", start: "15:30", end: "16:00", isAvailable: true },
+  ],
+  "2": [
+    { id: "2-1000", start: "10:00", end: "10:30", isAvailable: true },
+    { id: "2-1100", start: "11:00", end: "11:30", isAvailable: true },
+    { id: "2-1400", start: "14:00", end: "14:30", isAvailable: false },
+    { id: "2-1630", start: "16:30", end: "17:00", isAvailable: true },
+  ],
+  "3": [
+    { id: "3-0900", start: "09:00", end: "09:30", isAvailable: false },
+    { id: "3-1300", start: "13:00", end: "13:30", isAvailable: true },
+    { id: "3-1330", start: "13:30", end: "14:00", isAvailable: true },
+    { id: "3-1700", start: "17:00", end: "17:30", isAvailable: true },
+  ],
+};
+
+export const appointments: AppointmentSummary[] = [
+  {
+    id: "APT-1001",
+    vetId: "1",
+    vetName: "Dr. Ayse Demir",
+    service: "Genel Kontrol",
+    date: "2026-02-28",
+    time: "15:30",
+    status: "onaylandi",
+    clinic: "Ankara Universite Hayvan Hastanesi",
+  },
+  {
+    id: "APT-1002",
+    vetId: "3",
+    vetName: "Dr. Selin Arslan",
+    service: "Cilt Muayenesi",
+    date: "2026-03-03",
+    time: "13:00",
+    status: "beklemede",
+    clinic: "Izmir Patili Dostlar Klinigi",
+  },
+  {
+    id: "APT-1003",
+    vetId: "2",
+    vetName: "Dr. Mehmet Kaya",
+    service: "Kontrol",
+    date: "2026-02-20",
+    time: "10:00",
+    status: "tamamlandi",
+    clinic: "Istanbul Veteriner Merkezi",
+  },
+];

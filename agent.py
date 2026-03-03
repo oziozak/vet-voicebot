@@ -15,12 +15,15 @@ from tools.pricing import query_price, query_price_beauty
 from tools.nlp import get_zemberek
 from tools.misc import exit_conversation, trigger_emergency_transfer, request_callback
 from tools.knowledge import query_knowledge_base
+from tools.university_vets import list_vets, list_vet_slots
+from tools.university_appointments import create_university_appointment
 
 
 from settings import settings
 from observability import configure_logging
 from prompts.agent_prompt import SYSTEM_PROMPT
 from prompts.agent_prompt_beauty import BEAUTY_SYSTEM_PROMPT
+from prompts.agent_prompt_university import UNIVERSITY_SYSTEM_PROMPT
 from context import clinic_context
 
 
@@ -64,6 +67,14 @@ class LangChainAgent:
                 find_and_confirm_cancellation, confirm_cancellation,
                 exit_conversation, list_appointments, modify_appointment,
                 query_knowledge_base, request_callback
+            ]
+        elif business_type == "university_vet":
+            system_prompt = UNIVERSITY_SYSTEM_PROMPT
+            self.tools = [
+                list_vets,
+                list_vet_slots,
+                create_university_appointment,
+                exit_conversation,
             ]
         else:
             system_prompt = SYSTEM_PROMPT

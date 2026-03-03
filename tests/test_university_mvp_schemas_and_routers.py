@@ -23,6 +23,7 @@ from schemas import (
     VetDetailResponse,
     VetListResponse,
     VetResponse,
+    VetSelfUpdateRequest,
     VetUpdateRequest,
 )
 
@@ -140,6 +141,7 @@ def test_booking_response_accepts_optional_calendar_link():
 def test_new_university_schema_models_instantiate():
     create_req = VetCreateRequest(full_name="Dr. A")
     update_req = VetUpdateRequest(full_name="Dr. B")
+    self_update_req = VetSelfUpdateRequest(photo_path="vets/dr-a.png")
     detail = VetDetailResponse(
         id=uuid4(),
         full_name="Dr. Detail",
@@ -167,6 +169,7 @@ def test_new_university_schema_models_instantiate():
     )
     assert create_req.full_name == "Dr. A"
     assert update_req.full_name == "Dr. B"
+    assert self_update_req.photo_path == "vets/dr-a.png"
     assert detail.full_name == "Dr. Detail"
     assert delete_resp.deleted is True
     assert cancel_req.reason is None
@@ -192,6 +195,7 @@ def test_university_appointments_router_has_expected_endpoints():
     assert ("/api/v1/{clinic_slug}/university/appointments/{appointment_id}/cancel-by-patient", ("POST",)) in routes
     assert ("/api/v1/{clinic_slug}/university/appointments/rebook/validate", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/appointments/rebook", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/vets/me", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/appointments/me", ("GET",)) in routes
 
 
@@ -200,5 +204,7 @@ def test_university_vets_router_has_expected_endpoints():
     assert ("/api/v1/{clinic_slug}/university/vets", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}/slots", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me", ("PATCH",)) in routes
     assert ("/api/v1/{clinic_slug}/university/admin/vets", ("POST",)) in routes
     assert ("/api/v1/{clinic_slug}/university/admin/vets/{vet_id}", ("PATCH",)) in routes

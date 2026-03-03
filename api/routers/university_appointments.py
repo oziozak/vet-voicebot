@@ -136,6 +136,28 @@ async def _resolve_patient_phone(db: AsyncSession, user_id) -> str | None:
     return user.phone_number if user else None
 
 
+async def _resolve_current_vet(
+    *,
+    db: AsyncSession,
+    clinic: Clinic,
+    current_user: User,
+) -> Vet:
+    if current_user.role not in {"vet", "personel", "admin", "superadmin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Vet role required")
+
+    vet_result = await db.execute(
+        select(Vet).where(
+            Vet.clinic_id == clinic.id,
+            Vet.user_id == current_user.id,
+            Vet.is_active == True,
+        )
+    )
+    vet = vet_result.scalar_one_or_none()
+    if not vet:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vet profile not found")
+    return vet
+
+
 @router.post("", summary="Create university booking", response_model=BookingResponse, status_code=status.HTTP_201_CREATED)
 async def create_university_booking(
     clinic_slug: str,
@@ -393,6 +415,38 @@ async def rebook_university_appointment(
         vet_name=vet_name,
         start_time=appointment.start_time.replace(tzinfo=datetime.timezone.utc),
         end_time=appointment.end_time.replace(tzinfo=datetime.timezone.utc),
+    )
+
+
+@router.get("/vets/me", summary="List vet-owned university appointments", response_model=AppointmentMeListResponse)
+async def list_my_vet_university_appointments(
+    clinic_slug: str,
+    current_user: User = Depends(fastapi_users.current_user(active=True)),
+    db: AsyncSession = Depends(get_async_session),
+) -> AppointmentMeListResponse:
+    clinic = await _resolve_university_clinic(db, clinic_slug)
+    vet = await _resolve_current_vet(db=db, clinic=clinic, current_user=current_user)
+
+    appt_result = await db.execute(
+        select(Appointment)
+        .where(Appointment.clinic_id == clinic.id, Appointment.vet_id == vet.id)
+        .order_by(Appointment.start_time.desc())
+    )
+    appointments = appt_result.scalars().all()
+
+    return AppointmentMeListResponse(
+        appointments=[
+            AppointmentMeItem(
+                appointment_id=appt.id,
+                vet_id=appt.vet_id,
+                vet_name=vet.full_name,
+                start_time=appt.start_time.replace(tzinfo=datetime.timezone.utc),
+                end_time=appt.end_time.replace(tzinfo=datetime.timezone.utc),
+                status=appt.status,
+                service_name=appt.service_name,
+            )
+            for appt in appointments
+        ]
     )
 
 

@@ -193,6 +193,16 @@ class VetUpdateRequest(BaseModel):
     is_active: bool | None = None
 
 
+class VetSelfUpdateRequest(BaseModel):
+    full_name: str | None = None
+    title: str | None = None
+    specialty: str | None = None
+    bio: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    photo_path: str | None = None
+
+
 class SlotDeleteResponse(BaseModel):
     deleted: bool
     slot_id: uuid.UUID

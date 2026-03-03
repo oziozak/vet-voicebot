@@ -1,33 +1,96 @@
 "use client";
 
-import { use, useMemo, useState } from "react";
-import { notFound } from "next/navigation";
+import { use, useEffect, useMemo, useState } from "react";
 import { BookingConfirmation } from "@/components/BookingConfirmation";
 import { Navbar } from "@/components/Navbar";
 import { SlotPicker } from "@/components/SlotPicker";
-import { slotsByVetId, vets } from "@/lib/mock-data";
+import { createAppointment, getAvailableSlots, getClinicSlug, getVetDetail } from "@/lib/api";
+import { getSessionUser } from "@/lib/auth";
+import { addDaysIsoDate, formatDateTime, toTimeSlot } from "@/lib/format";
+import type { BookingResponse, SlotResponse, UserRead, VetDetailResponse } from "@/lib/types";
 
 export default function BookPage({ params }: { params: Promise<{ vetId: string }> }) {
   const { vetId } = use(params);
-  const vet = vets.find((item) => item.id === vetId);
-
-  if (!vet) {
-    notFound();
-  }
-
-  const slots = slotsByVetId[vet.id] ?? [];
+  const [vet, setVet] = useState<VetDetailResponse | null>(null);
+  const [slots, setSlots] = useState<SlotResponse[]>([]);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [ownerName, setOwnerName] = useState("");
+  const [ownerPhone, setOwnerPhone] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
   const [petName, setPetName] = useState("");
-  const [date, setDate] = useState("2026-03-01");
-  const [showSummary, setShowSummary] = useState(false);
+  const [petSpecies, setPetSpecies] = useState("");
+  const [serviceName, setServiceName] = useState("");
+  const [sessionUser, setSessionUser] = useState<UserRead | null>(null);
+  const [result, setResult] = useState<BookingResponse | null>(null);
+  const [error, setError] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    const clinicSlug = getClinicSlug();
+
+    void Promise.all([
+      getVetDetail(clinicSlug, vetId),
+      getAvailableSlots(clinicSlug, vetId, addDaysIsoDate(0), addDaysIsoDate(14)),
+      getSessionUser(),
+    ])
+      .then(([vetResponse, slotResponse, user]) => {
+        if (!active) {
+          return;
+        }
+        setVet(vetResponse);
+        setSlots(slotResponse.slots);
+        setSessionUser(user);
+        setOwnerName(user?.full_name ?? "");
+        setOwnerPhone(user?.phone_number ?? "");
+        setOwnerEmail(user?.email ?? "");
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Randevu akisi yuklenemedi.");
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setIsLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [vetId]);
+
+  const timeSlots = useMemo(() => slots.map(toTimeSlot), [slots]);
   const selectedSlot = useMemo(() => slots.find((slot) => slot.id === selectedSlotId), [selectedSlotId, slots]);
 
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedSlot || !ownerName || !petName) return;
-    setShowSummary(true);
+    if (!selectedSlotId) {
+      return;
+    }
+
+    setIsSubmitting(true);
+    setError("");
+
+    try {
+      const booking = await createAppointment(getClinicSlug(), {
+        vet_id: vetId,
+        slot_id: selectedSlotId,
+        owner_name: ownerName,
+        owner_phone: ownerPhone,
+        owner_email: ownerEmail || undefined,
+        pet_name: petName || undefined,
+        pet_species: petSpecies || undefined,
+        service_name: serviceName || undefined,
+      });
+      setResult(booking);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Randevu olusturulamadi.");
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
@@ -35,73 +98,113 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
       <Navbar />
       <main className="mx-auto w-full max-w-3xl px-4 py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900">Randevu Olustur</h1>
-        <p className="mt-1 text-sm text-slate-600">{vet.name} icin uygun tarih ve saat secin.</p>
+        <p className="mt-1 text-sm text-slate-600">{vet?.full_name || "Veteriner"} icin uygun tarih ve saat secin.</p>
+        {sessionUser ? <p className="mt-2 text-xs text-slate-500">Giris yapan kullanici: {sessionUser.email}</p> : null}
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div>
-            <label htmlFor="date" className="mb-1 block text-sm font-semibold text-slate-700">
-              Tarih
-            </label>
-            <input
-              id="date"
-              type="date"
-              value={date}
-              onChange={(event) => setDate(event.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
+        {isLoading ? <p className="mt-6 text-sm text-slate-600">Form yukleniyor...</p> : null}
+        {error ? <p className="mt-6 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
 
-          <div>
-            <p className="mb-2 text-sm font-semibold text-slate-700">Musait Saatler</p>
-            <SlotPicker slots={slots} selectedSlotId={selectedSlotId} onSelectSlot={setSelectedSlotId} />
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
+        {!isLoading && vet ? (
+          <form onSubmit={handleSubmit} className="mt-6 space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div>
-              <label htmlFor="ownerName" className="mb-1 block text-sm font-semibold text-slate-700">
-                Hasta Sahibi
-              </label>
-              <input
-                id="ownerName"
-                type="text"
-                value={ownerName}
-                onChange={(event) => setOwnerName(event.target.value)}
-                placeholder="Orn. Elif Yilmaz"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
+              <p className="mb-2 text-sm font-semibold text-slate-700">Musait Saatler</p>
+              <SlotPicker slots={timeSlots} selectedSlotId={selectedSlotId} onSelectSlot={setSelectedSlotId} />
             </div>
-            <div>
-              <label htmlFor="petName" className="mb-1 block text-sm font-semibold text-slate-700">
-                Hayvan Adi
-              </label>
-              <input
-                id="petName"
-                type="text"
-                value={petName}
-                onChange={(event) => setPetName(event.target.value)}
-                placeholder="Orn. Mia"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                required
-              />
+
+            <div className="grid gap-4 md:grid-cols-2">
+              <div>
+                <label htmlFor="ownerName" className="mb-1 block text-sm font-semibold text-slate-700">
+                  Hasta Sahibi
+                </label>
+                <input
+                  id="ownerName"
+                  type="text"
+                  value={ownerName}
+                  onChange={(event) => setOwnerName(event.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label htmlFor="ownerPhone" className="mb-1 block text-sm font-semibold text-slate-700">
+                  Telefon
+                </label>
+                <input
+                  id="ownerPhone"
+                  type="tel"
+                  value={ownerPhone}
+                  onChange={(event) => setOwnerPhone(event.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label htmlFor="ownerEmail" className="mb-1 block text-sm font-semibold text-slate-700">
+                  E-posta
+                </label>
+                <input
+                  id="ownerEmail"
+                  type="email"
+                  value={ownerEmail}
+                  onChange={(event) => setOwnerEmail(event.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="serviceName" className="mb-1 block text-sm font-semibold text-slate-700">
+                  Hizmet
+                </label>
+                <input
+                  id="serviceName"
+                  type="text"
+                  value={serviceName}
+                  onChange={(event) => setServiceName(event.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  placeholder="Genel muayene"
+                />
+              </div>
+              <div>
+                <label htmlFor="petName" className="mb-1 block text-sm font-semibold text-slate-700">
+                  Hayvan Adi
+                </label>
+                <input
+                  id="petName"
+                  type="text"
+                  value={petName}
+                  onChange={(event) => setPetName(event.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="petSpecies" className="mb-1 block text-sm font-semibold text-slate-700">
+                  Tur
+                </label>
+                <input
+                  id="petSpecies"
+                  type="text"
+                  value={petSpecies}
+                  onChange={(event) => setPetSpecies(event.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  placeholder="Kedi"
+                />
+              </div>
             </div>
-          </div>
 
-          <button
-            type="submit"
-            disabled={!selectedSlotId}
-            className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-          >
-            Randevu Talebi Olustur
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={!selectedSlotId || isSubmitting}
+              className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              {isSubmitting ? "Olusturuluyor..." : "Randevu Talebi Olustur"}
+            </button>
+          </form>
+        ) : null}
 
-        {showSummary && selectedSlot ? (
+        {result && selectedSlot ? (
           <div className="mt-4">
             <BookingConfirmation
-              vetName={vet.name}
-              date={date}
-              time={selectedSlot.start}
+              vetName={result.vet_name}
+              dateTime={formatDateTime(selectedSlot.start_at)}
               ownerName={ownerName}
               petName={petName}
             />

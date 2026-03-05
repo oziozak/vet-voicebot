@@ -49,6 +49,8 @@ export default function VetDashboardAppointmentsPage() {
   }, []);
 
   async function handleCancel(appointmentId: number) {
+    if (!window.confirm("Bu randevuyu iptal etmek istediginize emin misiniz? Hastaya yeniden rezervasyon linki gonderilecektir.")) return;
+
     setError("");
 
     try {

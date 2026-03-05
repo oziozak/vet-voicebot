@@ -47,6 +47,8 @@ export default function AppointmentsPage() {
   }, []);
 
   async function handleCancel(appointmentId: number) {
+    if (!window.confirm("Bu randevuyu iptal etmek istediginize emin misiniz?")) return;
+
     try {
       await cancelAppointment(getClinicSlug(), appointmentId);
       await loadAppointments();

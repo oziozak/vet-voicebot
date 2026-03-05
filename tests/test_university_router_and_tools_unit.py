@@ -1,0 +1,215 @@
+import datetime
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from api.routers import university_appointments, university_slots
+from context import clinic_context
+from database import Clinic, User, Vet, VetAvailabilitySlot
+from schemas import ClinicCtx, UniversityBookingRequest, VetCancelRequest
+from services.university_rate_limit import (
+    _reset_university_rate_limiter_for_tests,
+    enforce_university_rate_limit,
+)
+from tools import university_appointments as university_appointment_tools
+from tools import university_vets as university_vet_tools
+
+
+class _SessionCtx:
+    def __init__(self, session):
+        self._session = session
+
+    async def __aenter__(self):
+        return self._session
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_booking_rate_limit_allows_first_five_then_blocks():
+    _reset_university_rate_limiter_for_tests()
+
+    for _ in range(5):
+        enforce_university_rate_limit(action="booking", user_key="+905551112233", limit=5)
+
+    with pytest.raises(HTTPException) as exc_info:
+        enforce_university_rate_limit(action="booking", user_key="+905551112233", limit=5)
+
+    assert exc_info.value.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_cancel_rate_limit_allows_first_three_then_blocks():
+    _reset_university_rate_limiter_for_tests()
+
+    for _ in range(3):
+        enforce_university_rate_limit(action="cancel", user_key="user-1", limit=3)
+
+    with pytest.raises(HTTPException) as exc_info:
+        enforce_university_rate_limit(action="cancel", user_key="user-1", limit=3)
+
+    assert exc_info.value.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_booking_router_returns_429_when_rate_limited(monkeypatch):
+    def _raise_limit(**_kwargs):
+        raise HTTPException(status_code=429, detail="Too many booking requests")
+
+    monkeypatch.setattr(university_appointments, "enforce_university_rate_limit", _raise_limit)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_appointments.create_university_booking(
+            clinic_slug="clinic-slug",
+            payload=UniversityBookingRequest(
+                vet_id=uuid.uuid4(),
+                slot_id=uuid.uuid4(),
+                owner_name="Test Owner",
+                owner_phone="+905551112233",
+            ),
+            db=None,  # limiter runs before DB calls
+        )
+
+    assert exc_info.value.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_cancel_router_returns_429_when_rate_limited(monkeypatch):
+    def _raise_limit(**_kwargs):
+        raise HTTPException(status_code=429, detail="Too many cancel requests")
+
+    monkeypatch.setattr(university_appointments, "enforce_university_rate_limit", _raise_limit)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_appointments.cancel_university_appointment_by_vet(
+            clinic_slug="clinic-slug",
+            appointment_id=1,
+            payload=VetCancelRequest(reason="test"),
+            current_user=SimpleNamespace(id=uuid.uuid4()),
+            db=None,  # limiter runs before DB calls
+        )
+
+    assert exc_info.value.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_vet_cannot_delete_booked_slot(db_session):
+    clinic = Clinic(
+        slug=f"univ-{uuid.uuid4().hex[:8]}",
+        name="Univ",
+        google_calendar_id=f"{uuid.uuid4().hex[:8]}@group.calendar.google.com",
+        phone_number="+905551111111",
+        timezone="Europe/Istanbul",
+        working_hours_start=datetime.time(9, 0),
+        working_hours_end=datetime.time(18, 0),
+        appointment_duration_minutes=30,
+        is_active=True,
+        business_type="university_vet",
+    )
+    db_session.add(clinic)
+    await db_session.flush()
+
+    vet_user = User(
+        email=f"vet-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="vet",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    db_session.add(vet_user)
+    await db_session.flush()
+
+    vet = Vet(
+        clinic_id=clinic.id,
+        user_id=vet_user.id,
+        full_name="Dr. Unit Test",
+        is_active=True,
+        is_public=True,
+    )
+    db_session.add(vet)
+    await db_session.flush()
+
+    start_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+    slot = VetAvailabilitySlot(
+        clinic_id=clinic.id,
+        vet_id=vet.id,
+        start_at=start_at,
+        end_at=start_at + datetime.timedelta(minutes=30),
+        status="booked",
+    )
+    db_session.add(slot)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_slots.delete_university_my_slot(
+            clinic_slug=clinic.slug,
+            slot_id=slot.id,
+            current_user=vet_user,
+            db=db_session,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Booked or blocked slots cannot be deleted"
+
+
+@pytest.mark.asyncio
+async def test_university_list_vet_slots_suggests_retry_when_no_match(db_session, monkeypatch):
+    clinic = ClinicCtx(
+        id="1",
+        name="Univ",
+        slug="univ",
+        calendar_id=None,
+        timezone="Europe/Istanbul",
+        working_hours_start=9,
+        working_hours_end=18,
+        appointment_duration_minutes=30,
+        business_type="university_vet",
+    )
+    monkeypatch.setattr(university_vet_tools.database, "SessionLocal", lambda: _SessionCtx(db_session))
+    token = clinic_context.set(clinic)
+    try:
+        result = await university_vet_tools.list_vet_slots.ainvoke({"vet_name": "Bilinmeyen Vet"})
+    finally:
+        clinic_context.reset(token)
+
+    assert result
+    assert "farkli bir isim veya uzmanlik" in result[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_university_create_appointment_suggests_retry_when_no_match(db_session, monkeypatch):
+    clinic = ClinicCtx(
+        id="1",
+        name="Univ",
+        slug="univ",
+        calendar_id=None,
+        timezone="Europe/Istanbul",
+        working_hours_start=9,
+        working_hours_end=18,
+        appointment_duration_minutes=30,
+        business_type="university_vet",
+    )
+    monkeypatch.setattr(
+        university_appointment_tools.database,
+        "SessionLocal",
+        lambda: _SessionCtx(db_session),
+    )
+    token = clinic_context.set(clinic)
+    try:
+        result = await university_appointment_tools.create_university_appointment.ainvoke(
+            {
+                "vet_name": "Bilinmeyen Vet",
+                "slot_id": str(uuid.uuid4()),
+                "owner_name": "Hasta",
+                "owner_phone": "+905551112233",
+                "service_name": "Muayene",
+            }
+        )
+    finally:
+        clinic_context.reset(token)
+
+    assert result["status"] == "error"
+    assert "farkli bir isim veya uzmanlik" in result["message"]

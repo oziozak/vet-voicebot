@@ -33,7 +33,10 @@ async def create_university_appointment(
         )
         vets = vet_result.scalars().all()
         if not vets:
-            return {"status": "error", "message": "Veteriner bulunamadi"}
+            return {
+                "status": "error",
+                "message": "Veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin.",
+            }
 
         names = [vet.full_name for vet in vets]
         close = difflib.get_close_matches(vet_name, names, n=1, cutoff=0.5)
@@ -43,7 +46,10 @@ async def create_university_appointment(
             lowered = vet_name.lower().strip()
             candidates = [vet for vet in vets if lowered in vet.full_name.lower()]
             if not candidates:
-                return {"status": "error", "message": "Veteriner bulunamadi"}
+                return {
+                    "status": "error",
+                    "message": "Eslesen veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin.",
+                }
             selected = candidates[0]
 
         try:

@@ -310,6 +310,12 @@ async def test_rebook_maps_integrity_error_to_slot_unavailable(db_session, monke
             new_slot_id=new_slot.id,
         )
 
+    token_result = await db_session.execute(
+        select(RebookingToken).where(RebookingToken.jti == verify_rebooking_token(signed_token)["jti"])
+    )
+    token_row = token_result.scalar_one()
+    assert token_row.used_at is None
+
 
 @pytest.mark.asyncio
 async def test_rebook_rejects_missing_required_claims(monkeypatch, db_session):

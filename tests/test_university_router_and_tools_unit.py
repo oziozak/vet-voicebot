@@ -13,6 +13,12 @@ from services.university_rate_limit import (
     _reset_university_rate_limiter_for_tests,
     enforce_university_rate_limit,
 )
+from services.university_sms_templates import (
+    booking_confirmation_sms,
+    patient_cancellation_to_vet_sms,
+    rebooking_confirmation_sms,
+    vet_cancellation_with_rebooking_sms,
+)
 from tools import university_appointments as university_appointment_tools
 from tools import university_vets as university_vet_tools
 
@@ -213,3 +219,11 @@ async def test_university_create_appointment_suggests_retry_when_no_match(db_ses
 
     assert result["status"] == "error"
     assert "farkli bir isim veya uzmanlik" in result["message"]
+
+
+def test_university_sms_templates_use_turkish_diacritics():
+    assert "onaylandı" in booking_confirmation_sms(vet_name="Dr. Test")
+    assert "tarafından" in vet_cancellation_with_rebooking_sms(rebooking_url="https://example.com")
+    assert "için" in vet_cancellation_with_rebooking_sms(rebooking_url="https://example.com")
+    assert "planlandı" in rebooking_confirmation_sms()
+    assert "iptal etti" in patient_cancellation_to_vet_sms()

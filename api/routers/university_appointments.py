@@ -53,6 +53,7 @@ from services.university_rebooking_service import (
 from services.university_sms_templates import (
     booking_confirmation_sms,
     patient_cancellation_to_vet_sms,
+    rebooking_confirmation_sms,
     vet_cancellation_with_rebooking_sms,
 )
 
@@ -408,7 +409,7 @@ async def rebook_university_appointment(
 
     async def _after_rebook():
         if patient_phone:
-            await send_sms(patient_phone, "Randevunuz yeniden planlandi.", fire_and_forget=False)
+            await send_sms(patient_phone, rebooking_confirmation_sms(), fire_and_forget=False)
         async with SessionLocal() as task_db:
             slot_result = await task_db.execute(
                 select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == appointment.slot_id)

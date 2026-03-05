@@ -118,11 +118,7 @@ class Clinic(Base):
 
     # İletişim bilgileri
     emergency_phone_number = Column(String, nullable=True)
-<<<<<<< HEAD
     owner_phone = Column(String, nullable=True)  # Callback notification target for beauty salons
-=======
-    owner_phone = Column(String, nullable=True)
->>>>>>> de26527 (phase3: add real callback workflow for beauty handoff)
     email = Column(String, nullable=True)
     address = Column(String, nullable=True)
 
@@ -383,11 +379,7 @@ class ConversationLog(Base):
 
 
 class CallbackRequest(Base):
-<<<<<<< HEAD
     """☎️ Callback requests when caller asks to speak with a human."""
-=======
-    """📞 Human handoff callback requests."""
->>>>>>> de26527 (phase3: add real callback workflow for beauty handoff)
     __tablename__ = "callback_requests"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -395,11 +387,7 @@ class CallbackRequest(Base):
     caller_phone = Column(String, nullable=True)
     caller_name = Column(String, nullable=True)
     reason = Column(String, nullable=True)
-<<<<<<< HEAD
     status = Column(String, nullable=False, default="pending", server_default="pending")
-=======
-    status = Column(String, nullable=False, default="pending")
->>>>>>> de26527 (phase3: add real callback workflow for beauty handoff)
     created_at = Column(DateTime, server_default=text("CURRENT_TIMESTAMP"))
 
     clinic = relationship("Clinic")
@@ -495,26 +483,6 @@ async def get_service_names_for_clinic(db: AsyncSession, clinic_id: int) -> List
         .order_by(Service.service_name)
     )
     return result.scalars().all()
-
-
-async def create_callback_request(
-        db: AsyncSession,
-        clinic_id: int,
-        caller_phone: str | None,
-        caller_name: str | None,
-        reason: str | None,
-) -> CallbackRequest:
-    """Persist a callback request for beauty handoff flow."""
-    callback = CallbackRequest(
-        clinic_id=clinic_id,
-        caller_phone=caller_phone,
-        caller_name=caller_name,
-        reason=reason,
-    )
-    db.add(callback)
-    await db.commit()
-    await db.refresh(callback)
-    return callback
 
 
 async def find_or_create_user(

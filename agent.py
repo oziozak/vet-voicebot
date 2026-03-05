@@ -67,7 +67,6 @@ class LangChainAgent:
                 find_and_confirm_cancellation, confirm_cancellation,
                 exit_conversation, list_appointments, modify_appointment,
                 query_knowledge_base, request_callback
-<<<<<<< HEAD
             ]
         elif business_type == "university_vet":
             system_prompt = UNIVERSITY_SYSTEM_PROMPT
@@ -76,8 +75,6 @@ class LangChainAgent:
                 list_vet_slots,
                 create_university_appointment,
                 exit_conversation,
-=======
->>>>>>> de26527 (phase3: add real callback workflow for beauty handoff)
             ]
         else:
             system_prompt = SYSTEM_PROMPT

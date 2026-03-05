@@ -15,7 +15,7 @@ export default function LandingPage() {
           </h1>
           <p className="mt-4 max-w-2xl text-sm text-slate-600 md:text-base">
             Bu arayuz artik FastAPI university endpoint&apos;lerine baglidir: gercek veteriner listesi, musait slotlar,
-            JWT girisi ve yeniden planlama akislarini ayni uygulamada sunar.
+            JWT girisi ve yeniden planlama akışlarını ayni uygulamada sunar.
           </p>
 
           <div className="mt-6 flex flex-wrap gap-3">

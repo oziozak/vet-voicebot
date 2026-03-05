@@ -34,3 +34,20 @@ export function toTimeSlot(slot: SlotResponse): TimeSlot {
     isoEnd: slot.end_at,
   };
 }
+
+const STATUS_LABELS: Record<string, string> = {
+  scheduled: "Planlandi",
+  cancelled_by_patient: "Hasta iptal etti",
+  cancelled_by_vet: "Veteriner iptal etti",
+  completed: "Tamamlandi",
+  available: "Musait",
+  booked: "Dolu",
+  blocked: "Kapali",
+};
+
+export function getStatusLabel(status?: string | null): string {
+  if (!status) {
+    return "Bilinmiyor";
+  }
+  return STATUS_LABELS[status] ?? status;
+}

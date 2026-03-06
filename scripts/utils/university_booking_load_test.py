@@ -32,7 +32,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from database import Clinic, SessionLocal, User, VetAvailabilitySlot
+from database import Appointment, Clinic, SessionLocal, User, VetAvailabilitySlot
 from services.university_booking_service import SlotUnavailableError, book_appointment
 from settings import settings
 
@@ -44,6 +44,8 @@ DEFAULT_CLINIC_SLUG = "istanbul-universitesi-vet"
 class AttemptResult:
     outcome: str
     latency_ms: float
+    error_type: str | None = None
+    error_message: str | None = None
 
 
 async def _resolve_target(
@@ -139,15 +141,16 @@ async def _attempt_booking(
                 pet_id=None,
                 service_name=service_name,
             )
-        outcome = "success"
+        return AttemptResult(outcome="success", latency_ms=(time.perf_counter() - started) * 1000)
     except SlotUnavailableError:
-        outcome = "slot_unavailable"
-    except Exception:
-        outcome = "error"
-    return AttemptResult(
-        outcome=outcome,
-        latency_ms=(time.perf_counter() - started) * 1000,
-    )
+        return AttemptResult(outcome="slot_unavailable", latency_ms=(time.perf_counter() - started) * 1000)
+    except Exception as e:
+        return AttemptResult(
+            outcome="error",
+            latency_ms=(time.perf_counter() - started) * 1000,
+            error_type=type(e).__name__,
+            error_message=str(e)[:280],
+        )
 
 
 async def run_load_test(
@@ -197,10 +200,14 @@ async def run_load_test(
     latencies = [r.latency_ms for r in results]
 
     async with SessionLocal() as session:
-        appt_result = await session.execute(
+        slot_result = await session.execute(
             select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == resolved_slot_id)
         )
-        slot = appt_result.scalar_one()
+        slot = slot_result.scalar_one()
+        appointment_result = await session.execute(
+            select(Appointment.id).where(Appointment.slot_id == resolved_slot_id)
+        )
+        appointment_ids = appointment_result.scalars().all()
 
     print("\nLoad test summary")
     print("=" * 72)
@@ -208,11 +215,27 @@ async def run_load_test(
     print(f"slot_unavailable: {outcomes.get('slot_unavailable', 0)}")
     print(f"error:            {outcomes.get('error', 0)}")
     print(f"slot.status:      {slot.status}")
+    print(f"appointments_on_slot: {len(appointment_ids)}")
     print(f"latency_min_ms:   {min(latencies):.2f}")
     print(f"latency_avg_ms:   {statistics.mean(latencies):.2f}")
     print(f"latency_p50_ms:   {_percentile(latencies, 0.50):.2f}")
     print(f"latency_p95_ms:   {_percentile(latencies, 0.95):.2f}")
     print(f"latency_max_ms:   {max(latencies):.2f}")
+    error_types = Counter(r.error_type for r in results if r.error_type)
+    if error_types:
+        print("error_types:")
+        for error_type, count in error_types.most_common():
+            print(f"  - {error_type}: {count}")
+        sample_messages = []
+        for r in results:
+            if r.error_message and r.error_message not in sample_messages:
+                sample_messages.append(r.error_message)
+            if len(sample_messages) >= 3:
+                break
+        if sample_messages:
+            print("error_samples:")
+            for msg in sample_messages:
+                print(f"  - {msg}")
     print("=" * 72)
 
     expected_unavailable = requests - 1
@@ -221,6 +244,7 @@ async def run_load_test(
         and outcomes.get("slot_unavailable", 0) == expected_unavailable
         and outcomes.get("error", 0) == 0
         and slot.status == "booked"
+        and len(appointment_ids) == 1
     )
     if not is_pass:
         print("RESULT: FAIL")

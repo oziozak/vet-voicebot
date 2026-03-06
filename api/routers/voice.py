@@ -369,6 +369,16 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Resolve agent for this clinic's business type
     business_type = getattr(clinic_model, "business_type", "vet") or "vet"
+    if business_type == "university_vet" and not settings.UNIVERSITY_FLOW_ENABLED:
+        logger.warning(
+            "🚫 University voice flow disabled by feature flag for clinic %s",
+            clinic.id,
+        )
+        return _fallback_openai_json(
+            "Üniversite randevu hattı şu anda aktif değil. Lütfen daha sonra tekrar deneyin.",
+            model=requested_model,
+        )
+
     call_agent = _get_agent(business_type)
     if call_agent is None:
         logger.error("❌ LangChainAgent (%s) not available for clinic %s", business_type, clinic.id)

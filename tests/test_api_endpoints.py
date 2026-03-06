@@ -122,3 +122,23 @@ def test_vapi_chat_completions_suppresses_emergency_transfer_for_beauty(mocker):
     assert data["choices"][0]["finish_reason"] == "stop"
     assert "tool_calls" not in data["choices"][0]["message"]
     assert "dönüş" in data["choices"][0]["message"]["content"]
+
+
+def test_vapi_chat_completions_blocks_university_when_feature_flag_disabled(mocker, monkeypatch):
+    from api.routers import voice as voice_router
+
+    monkeypatch.setattr(voice_router.settings, "UNIVERSITY_FLOW_ENABLED", False)
+    mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(business_type="university_vet", emergency_phone="+905551234567"),
+    )
+    get_agent = mocker.patch("api.routers.voice._get_agent")
+
+    response = client.post("/api/vapi/chat/completions", json=build_payload(call_id="call-university-flag-off"))
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["choices"][0]["finish_reason"] == "stop"
+    assert "Üniversite randevu hattı" in data["choices"][0]["message"]["content"]
+    get_agent.assert_not_called()

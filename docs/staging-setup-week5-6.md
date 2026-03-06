@@ -66,7 +66,19 @@ APP_ENV=staging python seed_university_data.py
 pytest -q tests/test_university_services.py
 ```
 
-## 7) Deploy staging app instance
+## 7) Run concurrent booking load test (Task 5)
+
+```bash
+APP_ENV=staging python scripts/utils/university_booking_load_test.py --requests 50 --clinic-slug istanbul-universitesi-vet
+```
+
+Expected result:
+- `success: 1`
+- `slot_unavailable: 49`
+- `error: 0`
+- `RESULT: PASS`
+
+## 8) Deploy staging app instance
 
 - Deploy backend using `.env.staging`.
 - Point staging frontend to staging backend API URL.

@@ -287,6 +287,16 @@ class Settings:
         if not self.REBOOKING_SECRET:
             errors.append("REBOOKING_SECRET is required in production for signed rebooking links")
 
+        if self.UNIVERSITY_FLOW_ENABLED:
+            if not self.SUPABASE_URL:
+                errors.append(
+                    "SUPABASE_URL is required in production when UNIVERSITY_FLOW_ENABLED=true"
+                )
+            if not self.SUPABASE_SERVICE_KEY:
+                errors.append(
+                    "SUPABASE_SERVICE_KEY is required in production when UNIVERSITY_FLOW_ENABLED=true"
+                )
+
         # Warn about optional but recommended settings
         if not self.twilio_configured:
             errors.append("WARNING: Twilio not configured - voice/SMS features will not work")

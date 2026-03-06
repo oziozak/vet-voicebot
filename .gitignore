@@ -20,3 +20,4 @@ gcloud-credentials.json
 
 # İşletim sistemine özgü dosyalar
 .DS_Store
+.env.staging

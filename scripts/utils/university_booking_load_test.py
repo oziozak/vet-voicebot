@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime
 import statistics
 import sys
 import time
@@ -46,6 +47,32 @@ class AttemptResult:
     latency_ms: float
     error_type: str | None = None
     error_message: str | None = None
+
+
+def _to_utc_naive(dt_value):
+    if dt_value.tzinfo is None:
+        return dt_value
+    return dt_value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+
+
+async def _has_start_time_conflict(
+    *,
+    db: AsyncSession,
+    clinic_id: int,
+    start_time_utc_naive,
+) -> bool:
+    """
+    Check for any existing appointment at the same clinic+start_time.
+    This avoids picking a slot that is "available" but blocked by
+    historical uniqueness constraints or existing appointments.
+    """
+    conflict_result = await db.execute(
+        select(Appointment.id).where(
+            Appointment.clinic_id == clinic_id,
+            Appointment.start_time == start_time_utc_naive,
+        )
+    )
+    return conflict_result.scalars().first() is not None
 
 
 async def _resolve_target(
@@ -84,11 +111,39 @@ async def _resolve_target(
                 VetAvailabilitySlot.status == "available",
             ).order_by(VetAvailabilitySlot.start_at.asc())
         )
-    slot = slot_result.scalars().first()
-    if not slot:
+    slots = slot_result.scalars().all()
+    if not slots:
         raise RuntimeError(
             "No available slot found. Run seed_university_data.py or pass --slot-id."
         )
+
+    slot = None
+    if explicit_slot_id:
+        candidate = slots[0]
+        if await _has_start_time_conflict(
+            db=db,
+            clinic_id=clinic.id,
+            start_time_utc_naive=_to_utc_naive(candidate.start_at),
+        ):
+            raise RuntimeError(
+                "Explicit slot has an existing appointment at same start_time; "
+                "pick another slot or run without --slot-id to auto-select a clean slot."
+            )
+        slot = candidate
+    else:
+        for candidate in slots:
+            if not await _has_start_time_conflict(
+                db=db,
+                clinic_id=clinic.id,
+                start_time_utc_naive=_to_utc_naive(candidate.start_at),
+            ):
+                slot = candidate
+                break
+        if slot is None:
+            raise RuntimeError(
+                "All available slots are blocked by existing appointment start-time conflicts. "
+                "Create fresh future slots and rerun."
+            )
 
     email = user_email or f"loadtest-{uuid.uuid4().hex[:10]}@example.com"
     user = User(

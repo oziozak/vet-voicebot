@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Navbar } from "@/components/Navbar";
 import { createMyVetSlot, deleteMyVetSlot, getClinicSlug, getMyVetSlots } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
-import { addDaysIsoDate, formatDateTime } from "@/lib/format";
+import { addDaysIsoDate, formatDateTime, getStatusLabel } from "@/lib/format";
 import type { SlotResponse, UserRead } from "@/lib/types";
 
 function isVetRole(user: UserRead | null): boolean {
@@ -81,7 +81,7 @@ export default function VetDashboardSlotsPage() {
   return (
     <>
       <Navbar />
-      <main className="mx-auto w-full max-w-5xl px-4 py-8 md:px-6">
+      <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900">Slot Yonetimi</h1>
         <p className="mt-2 text-sm text-slate-600">Yeni musaitlik ekleyin ve sadece uygun durumdaki slotlari silin.</p>
 
@@ -117,7 +117,7 @@ export default function VetDashboardSlotsPage() {
                 <article key={slot.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                   <div>
                     <p className="text-sm font-semibold text-slate-900">{formatDateTime(slot.start_at)}</p>
-                    <p className="text-xs text-slate-500">{slot.status}</p>
+                    <p className="text-xs text-slate-500">{getStatusLabel(slot.status)}</p>
                   </div>
                   <button
                     type="button"

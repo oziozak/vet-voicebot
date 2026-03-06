@@ -222,7 +222,10 @@ async def delete_university_my_slot(
     if not slot:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
     if slot.status != "available":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only available slots can be deleted")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booked or blocked slots cannot be deleted",
+        )
 
     await db.delete(slot)
     await db.commit()

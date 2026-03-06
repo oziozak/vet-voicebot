@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { use, useEffect, useMemo, useState } from "react";
 import { BookingConfirmation } from "@/components/BookingConfirmation";
 import { Navbar } from "@/components/Navbar";
@@ -96,13 +97,29 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
   return (
     <>
       <Navbar />
-      <main className="mx-auto w-full max-w-3xl px-4 py-8 md:px-6">
+      <main className="mx-auto w-full max-w-3xl px-4 py-6 sm:py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900">Randevu Olustur</h1>
         <p className="mt-1 text-sm text-slate-600">{vet?.full_name || "Veteriner"} icin uygun tarih ve saat secin.</p>
         {sessionUser ? <p className="mt-2 text-xs text-slate-500">Giris yapan kullanici: {sessionUser.email}</p> : null}
 
         {isLoading ? <p className="mt-6 text-sm text-slate-600">Form yukleniyor...</p> : null}
         {error ? <p className="mt-6 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
+
+        {vet ? (
+          <section className="mt-4 flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+            {vet.photo_url ? (
+              <Image src={vet.photo_url} alt={vet.full_name} width={48} height={48} className="h-12 w-12 rounded-full object-cover" />
+            ) : (
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-700">
+                {vet.full_name.slice(0, 1)}
+              </div>
+            )}
+            <div>
+              <p className="text-sm font-semibold text-slate-900">{vet.full_name}</p>
+              <p className="text-xs text-slate-600">{vet.specialty || vet.title || "Veteriner"}</p>
+            </div>
+          </section>
+        ) : null}
 
         {!isLoading && vet ? (
           <form onSubmit={handleSubmit} className="mt-6 space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

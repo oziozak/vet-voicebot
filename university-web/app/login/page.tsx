@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Navbar } from "@/components/Navbar";
-import { loginJwt } from "@/lib/auth";
+import { getSessionUser, loginJwt } from "@/lib/auth";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -20,7 +20,12 @@ export default function LoginPage() {
 
     try {
       await loginJwt(email, password);
-      router.push("/appointments");
+      const user = await getSessionUser();
+      if (user && ["vet", "personel", "admin", "superadmin"].includes(user.role)) {
+        router.push("/vet-dashboard");
+      } else {
+        router.push("/appointments");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Beklenmeyen bir hata olustu.");
     } finally {
@@ -34,7 +39,7 @@ export default function LoginPage() {
       <main className="mx-auto flex min-h-[70vh] w-full max-w-md items-center px-4 py-8">
         <section className="w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <h1 className="text-2xl font-bold text-slate-900">Giris Yap</h1>
-          <p className="mt-1 text-sm text-slate-600">FastAPI JWT endpoint'i ile kimlik dogrulama</p>
+          <p className="mt-1 text-sm text-slate-600">FastAPI JWT endpoint&apos;i ile kimlik dogrulama</p>
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div>

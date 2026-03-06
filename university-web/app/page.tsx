@@ -14,8 +14,8 @@ export default function LandingPage() {
             Evcil hayvaniniz icin uygun veterineri bulun, dakikalar icinde randevu olusturun.
           </h1>
           <p className="mt-4 max-w-2xl text-sm text-slate-600 md:text-base">
-            Bu demo arayuzde veteriner listeleme, saat secimi, randevu akisi ve hasta paneli mock veriler ile
-            gosterilmektedir.
+            Bu arayuz artik FastAPI university endpoint&apos;lerine baglidir: gercek veteriner listesi, musait slotlar,
+            JWT girisi ve yeniden planlama akışlarını ayni uygulamada sunar.
           </p>
 
           <div className="mt-6 flex flex-wrap gap-3">

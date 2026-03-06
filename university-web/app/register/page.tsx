@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Navbar } from "@/components/Navbar";
-import { loginJwt, registerUser } from "@/lib/auth";
+import { getSessionUser, loginJwt, registerUser } from "@/lib/auth";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -32,7 +32,12 @@ export default function RegisterPage() {
       });
       await loginJwt(email, password);
       setSuccess("Kayit tamamlandi. Yonlendiriliyorsunuz...");
-      router.push("/appointments");
+      const user = await getSessionUser();
+      if (user && ["vet", "personel", "admin", "superadmin"].includes(user.role)) {
+        router.push("/vet-dashboard");
+      } else {
+        router.push("/appointments");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Kayit sirasinda hata olustu.");
     } finally {

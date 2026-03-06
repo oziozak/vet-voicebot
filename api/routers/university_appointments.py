@@ -43,11 +43,18 @@ from services.university_cancellation_service import (
     cancel_by_patient,
     cancel_by_vet,
 )
+from services.university_rate_limit import enforce_university_rate_limit
 from services.university_rebooking_service import (
     RebookingTokenExpiredError,
     RebookingTokenNotFoundError,
     RebookingTokenUsedError,
     rebook_with_token,
+)
+from services.university_sms_templates import (
+    booking_confirmation_sms,
+    patient_cancellation_to_vet_sms,
+    rebooking_confirmation_sms,
+    vet_cancellation_with_rebooking_sms,
 )
 
 logger = logging.getLogger(__name__)
@@ -103,7 +110,7 @@ async def _send_booking_side_effects(
     owner_phone: str,
     vet_name: str,
 ) -> None:
-    sms_text = f"Randevunuz olusturuldu: {vet_name}."
+    sms_text = booking_confirmation_sms(vet_name=vet_name)
     await send_sms(owner_phone, sms_text, fire_and_forget=False)
 
     async with SessionLocal() as task_db:
@@ -136,12 +143,39 @@ async def _resolve_patient_phone(db: AsyncSession, user_id) -> str | None:
     return user.phone_number if user else None
 
 
+async def _resolve_current_vet(
+    *,
+    db: AsyncSession,
+    clinic: Clinic,
+    current_user: User,
+) -> Vet:
+    if current_user.role not in {"vet", "personel", "admin", "superadmin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Vet role required")
+
+    vet_result = await db.execute(
+        select(Vet).where(
+            Vet.clinic_id == clinic.id,
+            Vet.user_id == current_user.id,
+            Vet.is_active == True,
+        )
+    )
+    vet = vet_result.scalar_one_or_none()
+    if not vet:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vet profile not found")
+    return vet
+
+
 @router.post("", summary="Create university booking", response_model=BookingResponse, status_code=status.HTTP_201_CREATED)
 async def create_university_booking(
     clinic_slug: str,
     payload: UniversityBookingRequest,
     db: AsyncSession = Depends(get_async_session),
 ) -> BookingResponse:
+    enforce_university_rate_limit(
+        action="booking",
+        user_key=payload.owner_phone.strip(),
+        limit=5,
+    )
     clinic = await _resolve_university_clinic(db, clinic_slug)
     user = await find_or_create_guest_user_by_phone(
         db=db,
@@ -200,6 +234,11 @@ async def cancel_university_appointment_by_vet(
     current_user: User = Depends(fastapi_users.current_user(active=True)),
     db: AsyncSession = Depends(get_async_session),
 ) -> VetCancelResponse:
+    enforce_university_rate_limit(
+        action="cancel",
+        user_key=str(current_user.id),
+        limit=3,
+    )
     clinic = await _resolve_university_clinic(db, clinic_slug)
     appt_result = await db.execute(
         select(Appointment).where(Appointment.id == appointment_id, Appointment.clinic_id == clinic.id)
@@ -227,7 +266,7 @@ async def cancel_university_appointment_by_vet(
         if patient_phone:
             await send_sms(
                 patient_phone,
-                f"Randevunuz hekim tarafindan iptal edildi. Yeni randevu: {rebooking_url}",
+                vet_cancellation_with_rebooking_sms(rebooking_url=rebooking_url),
                 fire_and_forget=False,
             )
         if event_id:
@@ -249,6 +288,11 @@ async def cancel_university_appointment_by_patient(
     current_user: User = Depends(fastapi_users.current_user(active=True)),
     db: AsyncSession = Depends(get_async_session),
 ) -> CancelByPatientResponse:
+    enforce_university_rate_limit(
+        action="cancel",
+        user_key=str(current_user.id),
+        limit=3,
+    )
     clinic = await _resolve_university_clinic(db, clinic_slug)
     appt_result = await db.execute(
         select(Appointment).where(Appointment.id == appointment_id, Appointment.clinic_id == clinic.id)
@@ -281,7 +325,7 @@ async def cancel_university_appointment_by_patient(
 
     async def _after_patient_cancel():
         if vet_phone:
-            await send_sms(vet_phone, "Hasta randevuyu iptal etti.", fire_and_forget=False)
+            await send_sms(vet_phone, patient_cancellation_to_vet_sms(), fire_and_forget=False)
 
     _safe_task(_after_patient_cancel(), task_name=f"cancel_by_patient_side_effects:{appointment_id}")
     return CancelByPatientResponse(appointment_id=appointment_id, sms_sent=bool(vet_phone))
@@ -365,7 +409,7 @@ async def rebook_university_appointment(
 
     async def _after_rebook():
         if patient_phone:
-            await send_sms(patient_phone, "Randevunuz yeniden planlandi.", fire_and_forget=False)
+            await send_sms(patient_phone, rebooking_confirmation_sms(), fire_and_forget=False)
         async with SessionLocal() as task_db:
             slot_result = await task_db.execute(
                 select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == appointment.slot_id)
@@ -393,6 +437,38 @@ async def rebook_university_appointment(
         vet_name=vet_name,
         start_time=appointment.start_time.replace(tzinfo=datetime.timezone.utc),
         end_time=appointment.end_time.replace(tzinfo=datetime.timezone.utc),
+    )
+
+
+@router.get("/vets/me", summary="List vet-owned university appointments", response_model=AppointmentMeListResponse)
+async def list_my_vet_university_appointments(
+    clinic_slug: str,
+    current_user: User = Depends(fastapi_users.current_user(active=True)),
+    db: AsyncSession = Depends(get_async_session),
+) -> AppointmentMeListResponse:
+    clinic = await _resolve_university_clinic(db, clinic_slug)
+    vet = await _resolve_current_vet(db=db, clinic=clinic, current_user=current_user)
+
+    appt_result = await db.execute(
+        select(Appointment)
+        .where(Appointment.clinic_id == clinic.id, Appointment.vet_id == vet.id)
+        .order_by(Appointment.start_time.desc())
+    )
+    appointments = appt_result.scalars().all()
+
+    return AppointmentMeListResponse(
+        appointments=[
+            AppointmentMeItem(
+                appointment_id=appt.id,
+                vet_id=appt.vet_id,
+                vet_name=vet.full_name,
+                start_time=appt.start_time.replace(tzinfo=datetime.timezone.utc),
+                end_time=appt.end_time.replace(tzinfo=datetime.timezone.utc),
+                status=appt.status,
+                service_name=appt.service_name,
+            )
+            for appt in appointments
+        ]
     )
 
 

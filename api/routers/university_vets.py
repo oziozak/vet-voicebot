@@ -14,6 +14,7 @@ from schemas import (
     VetDetailResponse,
     VetListResponse,
     VetResponse,
+    VetSelfUpdateRequest,
     VetUpdateRequest,
 )
 from services.storage import get_photo_url
@@ -43,6 +44,42 @@ def _serialize_vet(vet: Vet) -> VetResponse:
     )
 
 
+def _serialize_vet_detail(vet: Vet) -> VetDetailResponse:
+    return VetDetailResponse(
+        id=vet.id,
+        full_name=vet.full_name,
+        title=vet.title,
+        specialty=vet.specialty,
+        bio=vet.bio,
+        photo_url=get_photo_url(vet.photo_path),
+        is_active=vet.is_active,
+        phone=vet.phone,
+        email=vet.email,
+    )
+
+
+async def _resolve_current_vet(
+    *,
+    db: AsyncSession,
+    clinic: Clinic,
+    current_user: User,
+) -> Vet:
+    if current_user.role not in {"vet", "personel", "admin", "superadmin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Vet role required")
+
+    vet_result = await db.execute(
+        select(Vet).where(
+            Vet.clinic_id == clinic.id,
+            Vet.user_id == current_user.id,
+            Vet.is_active == True,
+        )
+    )
+    vet = vet_result.scalar_one_or_none()
+    if not vet:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vet profile not found")
+    return vet
+
+
 @router.get("/vets", summary="List public university vets", response_model=VetListResponse)
 async def list_university_vets(
     clinic_slug: str,
@@ -62,6 +99,36 @@ async def list_university_vets(
     return VetListResponse(vets=[_serialize_vet(vet) for vet in vets])
 
 
+@router.get("/vets/me", summary="Get current vet profile", response_model=VetDetailResponse)
+async def get_current_university_vet(
+    clinic_slug: str,
+    current_user: User = Depends(fastapi_users.current_user(active=True)),
+    db: AsyncSession = Depends(get_async_session),
+) -> VetDetailResponse:
+    clinic = await _resolve_university_clinic(db, clinic_slug)
+    vet = await _resolve_current_vet(db=db, clinic=clinic, current_user=current_user)
+    return _serialize_vet_detail(vet)
+
+
+@router.patch("/vets/me", summary="Update current vet profile", response_model=VetDetailResponse)
+async def update_current_university_vet(
+    clinic_slug: str,
+    payload: VetSelfUpdateRequest,
+    current_user: User = Depends(fastapi_users.current_user(active=True)),
+    db: AsyncSession = Depends(get_async_session),
+) -> VetDetailResponse:
+    clinic = await _resolve_university_clinic(db, clinic_slug)
+    vet = await _resolve_current_vet(db=db, clinic=clinic, current_user=current_user)
+
+    update_data = payload.model_dump(exclude_unset=True)
+    for field_name, value in update_data.items():
+        setattr(vet, field_name, value)
+
+    await db.commit()
+    await db.refresh(vet)
+    return _serialize_vet_detail(vet)
+
+
 @router.get("/vets/{vet_id}", summary="Get vet detail", response_model=VetDetailResponse)
 async def get_university_vet_detail(
     clinic_slug: str,
@@ -75,17 +142,7 @@ async def get_university_vet_detail(
     vet = result.scalar_one_or_none()
     if not vet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vet not found")
-    return VetDetailResponse(
-        id=vet.id,
-        full_name=vet.full_name,
-        title=vet.title,
-        specialty=vet.specialty,
-        bio=vet.bio,
-        photo_url=get_photo_url(vet.photo_path),
-        is_active=vet.is_active,
-        phone=vet.phone,
-        email=vet.email,
-    )
+    return _serialize_vet_detail(vet)
 
 
 @router.get("/vets/{vet_id}/slots", summary="List available slots for a vet", response_model=SlotListResponse)
@@ -180,17 +237,7 @@ async def create_university_vet(
     db.add(vet)
     await db.commit()
     await db.refresh(vet)
-    return VetDetailResponse(
-        id=vet.id,
-        full_name=vet.full_name,
-        title=vet.title,
-        specialty=vet.specialty,
-        bio=vet.bio,
-        photo_url=get_photo_url(vet.photo_path),
-        is_active=vet.is_active,
-        phone=vet.phone,
-        email=vet.email,
-    )
+    return _serialize_vet_detail(vet)
 
 
 @router.patch("/admin/vets/{vet_id}", summary="Update vet record", response_model=VetDetailResponse)
@@ -223,14 +270,4 @@ async def update_university_vet(
     await db.commit()
     await db.refresh(vet)
 
-    return VetDetailResponse(
-        id=vet.id,
-        full_name=vet.full_name,
-        title=vet.title,
-        specialty=vet.specialty,
-        bio=vet.bio,
-        photo_url=get_photo_url(vet.photo_path),
-        is_active=vet.is_active,
-        phone=vet.phone,
-        email=vet.email,
-    )
+    return _serialize_vet_detail(vet)

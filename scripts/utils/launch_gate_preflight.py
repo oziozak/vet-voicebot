@@ -4,6 +4,7 @@
 Usage:
   python scripts/utils/launch_gate_preflight.py
   python scripts/utils/launch_gate_preflight.py --require-production
+  python scripts/utils/launch_gate_preflight.py --require-production --require-university
   python scripts/utils/launch_gate_preflight.py --env-file .env.production --require-production
 """
 
@@ -40,6 +41,16 @@ def env_str(name: str) -> str:
     return os.getenv(name, "").strip()
 
 
+def env_int(name: str) -> int | None:
+    raw = env_str(name)
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
 def add_nonempty_check(results: list[CheckResult], name: str, severity: str = "fail") -> None:
     value = env_str(name)
     if value:
@@ -67,7 +78,11 @@ def add_file_check(
         results.append(CheckResult(name=env_name, ok=False, severity=severity, detail=f"not found: {p}"))
 
 
-def run_checks(require_production: bool, project_root: Path) -> tuple[list[CheckResult], bool]:
+def run_checks(
+    require_production: bool,
+    require_university: bool,
+    project_root: Path,
+) -> tuple[list[CheckResult], bool]:
     results: list[CheckResult] = []
 
     app_env = env_str("APP_ENV").lower() or "development"
@@ -96,6 +111,28 @@ def run_checks(require_production: bool, project_root: Path) -> tuple[list[Check
             )
 
     # Always check core secrets/providers.
+    add_nonempty_check(results, "DATABASE_URL")
+    db_url = env_str("DATABASE_URL")
+    if db_url:
+        results.append(
+            CheckResult(
+                name="DATABASE_URL scheme",
+                ok=not db_url.startswith("sqlite"),
+                severity="fail",
+                detail="production database must not use sqlite",
+            )
+        )
+        if is_production:
+            results.append(
+                CheckResult(
+                    name="DATABASE_URL driver",
+                    ok=db_url.startswith("postgresql+asyncpg://"),
+                    severity="fail",
+                    detail="expected postgresql+asyncpg URL",
+                )
+            )
+
+    add_nonempty_check(results, "SECRET_KEY")
     add_nonempty_check(results, "OPENAI_API_KEY")
     add_file_check(results, "GOOGLE_APPLICATION_CREDENTIALS", project_root=project_root)
     add_nonempty_check(results, "VERIMOR_USERNAME")
@@ -105,6 +142,13 @@ def run_checks(require_production: bool, project_root: Path) -> tuple[list[Check
     strict_tenant = env_bool("STRICT_TENANT_RESOLUTION", default=False)
     metrics_token = env_str("INTERNAL_METRICS_TOKEN")
     public_base = env_str("PUBLIC_BASE_URL")
+    allowed_origins = env_str("ALLOWED_ORIGINS")
+    allowed_hosts = env_str("ALLOWED_HOSTS")
+    log_redact_pii = env_bool("LOG_REDACT_PII", default=True)
+    university_enabled = env_bool("UNIVERSITY_FLOW_ENABLED", default=False)
+    university_web_url = env_str("UNIVERSITY_WEB_URL")
+    db_pool_size = env_int("DB_POOL_SIZE")
+    db_max_overflow = env_int("DB_MAX_OVERFLOW")
 
     if is_production:
         results.append(
@@ -133,6 +177,30 @@ def run_checks(require_production: bool, project_root: Path) -> tuple[list[Check
                 detail=public_base or "missing",
             )
         )
+        results.append(
+            CheckResult(
+                name="ALLOWED_ORIGINS",
+                ok=bool(allowed_origins) and "localhost" not in allowed_origins,
+                severity="fail",
+                detail=allowed_origins or "missing",
+            )
+        )
+        results.append(
+            CheckResult(
+                name="ALLOWED_HOSTS",
+                ok=bool(allowed_hosts) and "localhost" not in allowed_hosts and "127.0.0.1" not in allowed_hosts,
+                severity="fail",
+                detail=allowed_hosts or "missing",
+            )
+        )
+        results.append(
+            CheckResult(
+                name="LOG_REDACT_PII",
+                ok=log_redact_pii,
+                severity="fail",
+                detail="must be true in production",
+            )
+        )
     else:
         results.append(
             CheckResult(
@@ -148,6 +216,48 @@ def run_checks(require_production: bool, project_root: Path) -> tuple[list[Check
                 ok=bool(metrics_token),
                 severity="warn",
                 detail="set" if metrics_token else "missing (ok for local dev)",
+            )
+        )
+
+    if require_university and not university_enabled:
+        results.append(
+            CheckResult(
+                name="UNIVERSITY_FLOW_ENABLED",
+                ok=False,
+                severity="fail",
+                detail="expected true for university launch",
+            )
+        )
+
+    if university_enabled or require_university:
+        add_nonempty_check(results, "REBOOKING_SECRET")
+        add_nonempty_check(results, "SUPABASE_URL")
+        add_nonempty_check(results, "SUPABASE_SERVICE_KEY")
+        results.append(
+            CheckResult(
+                name="UNIVERSITY_WEB_URL",
+                ok=bool(university_web_url) and "localhost" not in university_web_url and "127.0.0.1" not in university_web_url,
+                severity="fail" if is_production else "warn",
+                detail=university_web_url or "missing",
+            )
+        )
+        if is_production and db_pool_size is not None and db_max_overflow is not None:
+            total_clients = db_pool_size + db_max_overflow
+            results.append(
+                CheckResult(
+                    name="DB_POOL_SIZE + DB_MAX_OVERFLOW",
+                    ok=total_clients <= 20,
+                    severity="warn",
+                    detail=f"{total_clients} total client connections configured",
+                )
+            )
+    else:
+        results.append(
+            CheckResult(
+                name="UNIVERSITY_FLOW_ENABLED",
+                ok=False,
+                severity="warn",
+                detail="false (university production checks skipped)",
             )
         )
 
@@ -186,6 +296,11 @@ def main() -> int:
         action="store_true",
         help="Fail if APP_ENV is not production.",
     )
+    parser.add_argument(
+        "--require-university",
+        action="store_true",
+        help="Fail if university launch requirements are not satisfied.",
+    )
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parents[2]
@@ -196,6 +311,7 @@ def main() -> int:
 
     results, has_fail = run_checks(
         require_production=args.require_production,
+        require_university=args.require_university,
         project_root=project_root,
     )
     print_report(results)

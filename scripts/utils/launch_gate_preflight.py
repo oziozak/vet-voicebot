@@ -41,6 +41,10 @@ def env_str(name: str) -> str:
     return os.getenv(name, "").strip()
 
 
+def secret_key_value() -> str:
+    return (os.getenv("SECRET_KEY") or os.getenv("SECRET") or "").strip()
+
+
 def env_int(name: str) -> int | None:
     raw = env_str(name)
     if not raw:
@@ -57,6 +61,33 @@ def add_nonempty_check(results: list[CheckResult], name: str, severity: str = "f
         results.append(CheckResult(name=name, ok=True, severity=severity, detail="set"))
     else:
         results.append(CheckResult(name=name, ok=False, severity=severity, detail="missing"))
+
+
+def add_secret_key_check(results: list[CheckResult], severity: str = "fail") -> None:
+    value = secret_key_value()
+    if not value:
+        results.append(CheckResult(name="SECRET_KEY", ok=False, severity=severity, detail="missing"))
+        return
+    if len(value) < 32:
+        results.append(
+            CheckResult(
+                name="SECRET_KEY",
+                ok=False,
+                severity=severity,
+                detail="must be at least 32 characters long",
+            )
+        )
+        return
+    results.append(CheckResult(name="SECRET_KEY", ok=True, severity=severity, detail="set (32+ chars)"))
+
+
+def is_https_public_url(value: str) -> bool:
+    return (
+        bool(value)
+        and value.startswith("https://")
+        and "localhost" not in value
+        and "127.0.0.1" not in value
+    )
 
 
 def add_file_check(
@@ -132,7 +163,7 @@ def run_checks(
                 )
             )
 
-    add_nonempty_check(results, "SECRET_KEY")
+    add_secret_key_check(results)
     add_nonempty_check(results, "OPENAI_API_KEY")
     add_file_check(results, "GOOGLE_APPLICATION_CREDENTIALS", project_root=project_root)
     add_nonempty_check(results, "VERIMOR_USERNAME")
@@ -236,7 +267,7 @@ def run_checks(
         results.append(
             CheckResult(
                 name="UNIVERSITY_WEB_URL",
-                ok=bool(university_web_url) and "localhost" not in university_web_url and "127.0.0.1" not in university_web_url,
+                ok=is_https_public_url(university_web_url),
                 severity="fail" if is_production else "warn",
                 detail=university_web_url or "missing",
             )

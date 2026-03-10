@@ -62,6 +62,28 @@ def _safe_preview(text: str, max_len: int) -> str:
     return t
 
 
+def _coerce_message_content(content) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+                continue
+            if not isinstance(item, dict):
+                continue
+            item_type = (item.get("type") or "").lower()
+            if item_type in {"text", "input_text", "output_text"}:
+                text_value = item.get("text")
+                if isinstance(text_value, str) and text_value:
+                    parts.append(text_value)
+        return "\n".join(part for part in parts if part)
+    return str(content)
+
+
 def _extract_last_user_input(messages: list[dict]) -> str:
     """Get last user message content (more robust than messages[-1])."""
     if not messages:
@@ -71,10 +93,10 @@ def _extract_last_user_input(messages: list[dict]) -> str:
             continue
         role = (msg.get("role") or "").lower()
         if role == "user":
-            return msg.get("content") or ""
+            return _coerce_message_content(msg.get("content"))
     # fallback
     last = messages[-1] if isinstance(messages[-1], dict) else {}
-    return last.get("content") or ""
+    return _coerce_message_content(last.get("content"))
 
 
 # Backward-compatible cache shims for tests/legacy paths.
@@ -197,7 +219,7 @@ def _chat_history_from_vapi_messages(messages: list[dict]) -> list:
         if not isinstance(msg, dict):
             continue
         role = (msg.get("role") or "").lower()
-        content = msg.get("content") or ""
+        content = _coerce_message_content(msg.get("content"))
         if not content:
             continue
         if role == "user":
@@ -315,7 +337,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
                 if not isinstance(m, dict):
                     continue
                 role = (m.get("role") or "").lower()
-                content = m.get("content") or ""
+                content = _coerce_message_content(m.get("content"))
                 if not content:
                     continue
                 compact.append({"role": role, "content": _safe_preview(content, 500)})

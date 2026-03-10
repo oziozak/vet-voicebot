@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 logger = logging.getLogger(__name__)
 
 VERIMOR_ENDPOINT = "https://sms.verimor.com.tr/v2/send.json"
+_TURKISH_SMS_CHARS = set("çğıİöşüÇĞİÖŞÜ")
 
 # Ensure .env is loaded even if the process cwd/import order differs (e.g., uvicorn reload).
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,12 @@ def _normalize_tr_phone(raw: str | None) -> Optional[str]:
     return None
 
 
+def _select_datacoding(message: str) -> int:
+    if any(char in _TURKISH_SMS_CHARS for char in message or ""):
+        return 1
+    return 0
+
+
 def send_sms(phone: str, message: str) -> bool:
     """
     Send SMS via Verimor.
@@ -85,7 +92,7 @@ def send_sms(phone: str, message: str) -> bool:
         "username": username,
         "password": password,
         "source_addr": source_addr,
-        "datacoding": 0,
+        "datacoding": _select_datacoding(message),
         "messages": [{"msg": message, "dest": dest}],
     }
 
@@ -113,5 +120,4 @@ def send_sms(phone: str, message: str) -> bool:
     except Exception as e:
         logger.error("❌ Verimor SMS send failed: %s", e, exc_info=True)
         return False
-
 

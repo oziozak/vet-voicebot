@@ -18,7 +18,11 @@ from services.university_cancellation_service import (
     cancel_by_patient,
     cancel_by_vet,
 )
-from services.university_rebooking_service import RebookingTokenUsedError, rebook_with_token
+from services.university_rebooking_service import (
+    RebookingTokenExpiredError,
+    RebookingTokenUsedError,
+    rebook_with_token,
+)
 
 
 async def _seed_university_entities(db_session):
@@ -334,6 +338,47 @@ async def test_rebook_with_token_consumes_token_once(db_session):
 
 
 @pytest.mark.asyncio
+async def test_rebook_with_expired_token_returns_expired_error(db_session):
+    clinic_id, patient_user_id, vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    appt = await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=slot_id,
+        user_id=patient_user_id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+    token_row, signed_token, _url = await cancel_by_vet(
+        db=db_session,
+        appointment_id=appt.id,
+        vet_user_id=vet_user_id,
+        reason="Doctor unavailable",
+    )
+    token_row.expires_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1)
+    await db_session.commit()
+
+    new_start = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2)
+    new_slot = VetAvailabilitySlot(
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        start_at=new_start,
+        end_at=new_start + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add(new_slot)
+    await db_session.commit()
+
+    with pytest.raises(RebookingTokenExpiredError):
+        await rebook_with_token(
+            db=db_session,
+            signed_token=signed_token,
+            new_vet_id=vet_id,
+            new_slot_id=new_slot.id,
+        )
+
+
+@pytest.mark.asyncio
 async def test_cancel_rejects_non_scheduled_status(db_session):
     clinic_id, patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
     appt = await book_appointment(
@@ -478,8 +523,25 @@ async def test_rebook_keeps_token_unused_when_target_slot_unavailable(db_session
 
 @pytest.mark.asyncio
 async def test_rebook_rejects_missing_required_claims(monkeypatch, db_session):
-    def _fake_verify(_signed_token: str):
-        return {"jti": "test-jti", "sub": str(uuid.uuid4())}
+    clinic_id, patient_user_id, vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    appt = await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=slot_id,
+        user_id=patient_user_id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+    token_row, _signed_token, _url = await cancel_by_vet(
+        db=db_session,
+        appointment_id=appt.id,
+        vet_user_id=vet_user_id,
+        reason="Doctor unavailable",
+    )
+
+    def _fake_verify(_signed_token: str, **_kwargs):
+        return {"jti": token_row.jti, "sub": str(uuid.uuid4())}
 
     monkeypatch.setattr(rebooking_service, "verify_rebooking_token", _fake_verify)
 

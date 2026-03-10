@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from api.routers import university_appointments, university_slots, university_vets
-from database import Clinic
+from database import Appointment, Clinic, RebookingToken, User
 from schemas import (
     BookingResponse,
     CancelByPatientResponse,
@@ -29,6 +29,7 @@ from schemas import (
     VetSelfUpdateRequest,
     VetUpdateRequest,
 )
+from services.token_utils import sign_rebooking_token
 
 
 async def _create_clinic(db_session, *, business_type: str) -> Clinic:
@@ -259,3 +260,108 @@ async def test_university_appointments_reject_non_university_clinic(db_session):
         await university_appointments._resolve_university_clinic(db_session, clinic.slug)
 
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_validate_rebooking_token_rejects_expired_row_with_409(db_session):
+    clinic = await _create_clinic(db_session, business_type="university_vet")
+    user = User(
+        email=f"user-{uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    start_time = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=user.id,
+        pet_id=None,
+        service_name="Muayene",
+        start_time=start_time,
+        end_time=start_time + datetime.timedelta(minutes=30),
+        status="cancelled_by_vet",
+    )
+    db_session.add(appointment)
+    await db_session.flush()
+
+    token = RebookingToken(
+        jti=f"jti-{uuid4().hex}",
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        patient_user_id=user.id,
+        preferred_vet_id=None,
+        expires_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1),
+    )
+    db_session.add(token)
+    await db_session.commit()
+
+    signed = sign_rebooking_token(
+        jti=token.jti,
+        patient_user_id=str(user.id),
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        expires_hours=72,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_appointments.validate_rebooking_token(clinic.slug, signed, db_session)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Token expired"
+
+
+@pytest.mark.asyncio
+async def test_validate_rebooking_token_rejects_replayed_row_with_409(db_session):
+    clinic = await _create_clinic(db_session, business_type="university_vet")
+    user = User(
+        email=f"user-{uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    start_time = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=user.id,
+        pet_id=None,
+        service_name="Muayene",
+        start_time=start_time,
+        end_time=start_time + datetime.timedelta(minutes=30),
+        status="cancelled_by_vet",
+    )
+    db_session.add(appointment)
+    await db_session.flush()
+
+    token = RebookingToken(
+        jti=f"jti-{uuid4().hex}",
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        patient_user_id=user.id,
+        preferred_vet_id=None,
+        expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
+        used_at=datetime.datetime.now(datetime.timezone.utc),
+    )
+    db_session.add(token)
+    await db_session.commit()
+
+    signed = sign_rebooking_token(
+        jti=token.jti,
+        patient_user_id=str(user.id),
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        expires_hours=72,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_appointments.validate_rebooking_token(clinic.slug, signed, db_session)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Token already used or replayed"

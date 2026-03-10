@@ -37,7 +37,7 @@ def sign_rebooking_token(
     return jwt.encode(payload, settings.REBOOKING_SECRET, algorithm=ALGORITHM)
 
 
-def verify_rebooking_token(token: str) -> dict:
+def verify_rebooking_token(token: str, *, allow_expired: bool = False) -> dict:
     """
     Decode and verify a signed rebooking token.
 
@@ -45,6 +45,11 @@ def verify_rebooking_token(token: str) -> dict:
     Raises InvalidTokenError on any failure (expired, wrong signature, malformed).
     """
     try:
-        return jwt.decode(token, settings.REBOOKING_SECRET, algorithms=[ALGORITHM])
+        return jwt.decode(
+            token,
+            settings.REBOOKING_SECRET,
+            algorithms=[ALGORITHM],
+            options={"verify_exp": not allow_expired},
+        )
     except PyJWTError as e:
         raise InvalidTokenError(str(e)) from e

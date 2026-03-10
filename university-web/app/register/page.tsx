@@ -12,6 +12,7 @@ export default function RegisterPage() {
   const [phoneNumber, setPhoneNumber] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [kvkkAccepted, setKvkkAccepted] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -21,6 +22,12 @@ export default function RegisterPage() {
     setError("");
     setSuccess("");
     setIsLoading(true);
+
+    if (!kvkkAccepted) {
+      setError("Kayda devam etmek icin KVKK aydinlatma metnini okudugunuzu onaylamaniz gerekir.");
+      setIsLoading(false);
+      return;
+    }
 
     try {
       await registerUser({
@@ -104,6 +111,28 @@ export default function RegisterPage() {
                 required
               />
             </div>
+            <section className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-700">
+              <h2 className="text-sm font-semibold text-slate-900">KVKK Aydinlatma Metni</h2>
+              <p className="mt-2">
+                6698 sayili Kisisel Verilerin Korunmasi Kanunu kapsaminda paylastiginiz kimlik, iletisim ve saglik
+                hizmeti surecine iliskin verileriniz; randevu olusturma, hizmet sunma, iletisim ve yasal
+                yukumluluklerin yerine getirilmesi amaclariyla islenmektedir. Kisisel verileriniz ilgili mevzuat
+                kapsaminda muhafaza edilir ve yetkili kurum/kuruluslar disinda ucuncu kisilerle paylasilmaz.
+                KVKK kapsamindaki haklarinizi kullanmak icin bizimle iletisime gecebilirsiniz.
+              </p>
+            </section>
+
+            <label className="flex items-start gap-2 text-xs text-slate-700">
+              <input
+                id="kvkkConsent"
+                type="checkbox"
+                checked={kvkkAccepted}
+                onChange={(event) => setKvkkAccepted(event.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                required
+              />
+              <span>KVKK aydinlatma metnini okudum ve kisisel verilerimin belirtilen kapsamda islenmesini kabul ediyorum.</span>
+            </label>
 
             {error ? <p className="text-sm text-rose-600">{error}</p> : null}
             {success ? <p className="text-sm text-emerald-600">{success}</p> : null}

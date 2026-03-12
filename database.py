@@ -153,6 +153,7 @@ class User(SQLAlchemyBaseUserTableUUID, Base):
     # "personel" - Randevu vs görebilir
     # "customer" - Sadece kendi verilerini görebilir
     role = Column(String, nullable=False, default="customer")
+    kvkk_accepted_at = Column(DateTime(timezone=True), nullable=True)
 
     # 🔑 Her kullanıcı bir kliniğe bağlı (superadmin hariç)
     clinic_id = Column(Integer, ForeignKey("clinics.id"), nullable=True)

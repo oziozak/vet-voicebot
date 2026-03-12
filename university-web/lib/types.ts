@@ -20,6 +20,10 @@ export interface UserCreate {
   role?: UserRole | string;
 }
 
+export interface RegisterUserCreate extends UserCreate {
+  kvkk_accepted: boolean;
+}
+
 export interface JwtLoginResponse {
   access_token: string;
   token_type: "bearer" | string;
@@ -154,32 +158,6 @@ export interface TimeSlot {
   start: string;
   end: string;
   isAvailable: boolean;
-  isoStart?: string;
-  isoEnd?: string;
-}
-
-export interface VetProfile {
-  id: string;
-  name: string;
-  title: string;
-  specialties: string[];
-  hospital: string;
-  city: string;
-  district: string;
-  rating: number;
-  reviewCount: number;
-  bio: string;
-  image: string;
-  nextAvailable: string;
-}
-
-export interface AppointmentSummary {
-  id: string;
-  vetId: string;
-  vetName: string;
-  service: string;
-  date: string;
-  time: string;
-  status: string;
-  clinic: string;
+  isoStart: string;
+  isoEnd: string;
 }

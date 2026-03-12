@@ -1,7 +1,7 @@
 "use client";
 
 import { getCurrentUser } from "./api";
-import type { JwtLoginResponse, UserCreate, UserRead } from "./types";
+import type { JwtLoginResponse, RegisterUserCreate, UserRead } from "./types";
 
 const TOKEN_KEY = "university_web_jwt";
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
@@ -53,7 +53,7 @@ export async function loginJwt(email: string, password: string): Promise<JwtLogi
   return payload;
 }
 
-export async function registerUser(input: UserCreate): Promise<UserRead> {
+export async function registerUser(input: RegisterUserCreate): Promise<UserRead> {
   const response = await fetch(`${API_BASE_URL}/auth/register`, {
     method: "POST",
     headers: {

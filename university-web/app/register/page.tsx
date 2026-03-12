@@ -21,13 +21,13 @@ export default function RegisterPage() {
     event.preventDefault();
     setError("");
     setSuccess("");
-    setIsLoading(true);
 
     if (!kvkkAccepted) {
-      setError("Kayda devam etmek icin KVKK aydinlatma metnini okudugunuzu onaylamaniz gerekir.");
-      setIsLoading(false);
+      setError("Kayda devam etmek için KVKK aydınlatma metnini okuduğunuzu onaylamanız gerekir.");
       return;
     }
+
+    setIsLoading(true);
 
     try {
       await registerUser({
@@ -36,9 +36,10 @@ export default function RegisterPage() {
         full_name: fullName,
         phone_number: phoneNumber,
         role: "customer",
+        kvkk_accepted: true,
       });
       await loginJwt(email, password);
-      setSuccess("Kayit tamamlandi. Yonlendiriliyorsunuz...");
+      setSuccess("Kayıt tamamlandı. Yönlendiriliyorsunuz...");
       const user = await getSessionUser();
       if (user && ["vet", "personel", "admin", "superadmin"].includes(user.role)) {
         router.push("/vet-dashboard");
@@ -46,7 +47,7 @@ export default function RegisterPage() {
         router.push("/appointments");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Kayit sirasinda hata olustu.");
+      setError(err instanceof Error ? err.message : "Kayıt sırasında hata oluştu.");
     } finally {
       setIsLoading(false);
     }
@@ -57,8 +58,8 @@ export default function RegisterPage() {
       <Navbar />
       <main className="mx-auto flex min-h-[70vh] w-full max-w-md items-center px-4 py-8">
         <section className="w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h1 className="text-2xl font-bold text-slate-900">Kayit Ol</h1>
-          <p className="mt-1 text-sm text-slate-600">Yeni hasta hesabi olusturun</p>
+          <h1 className="text-2xl font-bold text-slate-900">Kayıt Ol</h1>
+          <p className="mt-1 text-sm text-slate-600">Yeni hasta hesabı oluşturun</p>
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div>
@@ -70,7 +71,7 @@ export default function RegisterPage() {
                 value={fullName}
                 onChange={(event) => setFullName(event.target.value)}
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                placeholder="Orn. Elif Yilmaz"
+                placeholder="Örn. Elif Yılmaz"
               />
             </div>
             <div>
@@ -100,7 +101,7 @@ export default function RegisterPage() {
             </div>
             <div>
               <label htmlFor="password" className="mb-1 block text-sm font-semibold text-slate-700">
-                Sifre
+                Şifre
               </label>
               <input
                 id="password"
@@ -112,13 +113,13 @@ export default function RegisterPage() {
               />
             </div>
             <section className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-700">
-              <h2 className="text-sm font-semibold text-slate-900">KVKK Aydinlatma Metni</h2>
+              <h2 className="text-sm font-semibold text-slate-900">KVKK Aydınlatma Metni</h2>
               <p className="mt-2">
-                6698 sayili Kisisel Verilerin Korunmasi Kanunu kapsaminda paylastiginiz kimlik, iletisim ve saglik
-                hizmeti surecine iliskin verileriniz; randevu olusturma, hizmet sunma, iletisim ve yasal
-                yukumluluklerin yerine getirilmesi amaclariyla islenmektedir. Kisisel verileriniz ilgili mevzuat
-                kapsaminda muhafaza edilir ve yetkili kurum/kuruluslar disinda ucuncu kisilerle paylasilmaz.
-                KVKK kapsamindaki haklarinizi kullanmak icin bizimle iletisime gecebilirsiniz.
+                6698 sayılı Kişisel Verilerin Korunması Kanunu kapsamında paylaştığınız kimlik, iletişim ve sağlık
+                hizmeti sürecine ilişkin verileriniz; randevu oluşturma, hizmet sunma, iletişim ve yasal
+                yükümlülüklerin yerine getirilmesi amaçlarıyla işlenmektedir. Kişisel verileriniz ilgili mevzuat
+                kapsamında muhafaza edilir ve yetkili kurum/kuruluşlar dışında üçüncü kişilerle paylaşılmaz.
+                KVKK kapsamındaki haklarınızı kullanmak için bizimle iletişime geçebilirsiniz.
               </p>
             </section>
 
@@ -131,7 +132,7 @@ export default function RegisterPage() {
                 className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                 required
               />
-              <span>KVKK aydinlatma metnini okudum ve kisisel verilerimin belirtilen kapsamda islenmesini kabul ediyorum.</span>
+              <span>KVKK aydınlatma metnini okudum ve kişisel verilerimin belirtilen kapsamda işlenmesini kabul ediyorum.</span>
             </label>
 
             {error ? <p className="text-sm text-rose-600">{error}</p> : null}
@@ -142,14 +143,14 @@ export default function RegisterPage() {
               disabled={isLoading}
               className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              {isLoading ? "Kayit Yapiliyor..." : "Kayit Ol"}
+              {isLoading ? "Kayıt Yapılıyor..." : "Kayıt Ol"}
             </button>
           </form>
 
           <p className="mt-4 text-sm text-slate-600">
-            Zaten hesabin var mi?{" "}
+            Zaten hesabın var mı?{" "}
             <Link href="/login" className="font-semibold text-emerald-700 hover:text-emerald-800">
-              Giris yap
+              Giriş yap
             </Link>
           </p>
         </section>

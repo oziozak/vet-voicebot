@@ -20,6 +20,10 @@ export interface UserCreate {
   role?: UserRole | string;
 }
 
+export interface RegisterUserCreate extends UserCreate {
+  kvkk_accepted: boolean;
+}
+
 export interface JwtLoginResponse {
   access_token: string;
   token_type: "bearer" | string;

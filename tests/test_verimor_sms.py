@@ -53,3 +53,20 @@ def test_verimor_sms_keeps_default_datacoding_for_ascii(monkeypatch):
 
     assert ok is True
     assert recorded["json"]["datacoding"] == 0
+
+
+def test_verimor_sms_warns_for_long_turkish_multisegment_message(monkeypatch, caplog):
+    recorded = {}
+
+    monkeypatch.setenv("VERIMOR_USERNAME", "user")
+    monkeypatch.setenv("VERIMOR_PASSWORD", "pass")
+    monkeypatch.setenv("VERIMOR_HEADER", "HEADER")
+    monkeypatch.setattr(verimor_sms.httpx, "Client", lambda timeout=10.0: _FakeClient(recorded))
+
+    long_message = "ğ" * 71
+    with caplog.at_level("WARNING"):
+        ok = verimor_sms.send_sms("+90 555 123 45 67", long_message)
+
+    assert ok is True
+    assert recorded["json"]["datacoding"] == 1
+    assert "multi-part UCS-2 SMS" in caplog.text

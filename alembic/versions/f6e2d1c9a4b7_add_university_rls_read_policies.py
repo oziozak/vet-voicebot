@@ -31,8 +31,8 @@ def _table_exists(inspector: sa.Inspector, table_name: str) -> bool:
 
 def _create_policy(
     *,
-    table_name: str,
-    policy_name: str,
+    table_name: str,  # SAFETY: only called with hardcoded literals in this file.
+    policy_name: str,  # SAFETY: only called with hardcoded literals in this file.
     using_sql: str,
 ) -> None:
     op.execute(
@@ -168,4 +168,3 @@ def downgrade() -> None:
     if _table_exists(inspector, "vets"):
         op.execute('DROP POLICY IF EXISTS "rls_vets_public_read" ON vets')
         op.execute("ALTER TABLE vets DISABLE ROW LEVEL SECURITY")
-

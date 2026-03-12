@@ -68,6 +68,8 @@ async def rebook_with_token(
     """
     Verify signed token first, then atomically consume token and create booking.
     """
+    # JWT exp is ignored here; DB expires_at on the locked token row is the
+    # authoritative expiry check to keep validation and booking consistent.
     claims = verify_rebooking_token(signed_token, allow_expired=True)
     jti = claims.get("jti")
     if not jti:

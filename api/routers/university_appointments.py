@@ -340,6 +340,8 @@ async def validate_rebooking_token(
 ) -> RebookValidateResponse:
     clinic = await _resolve_university_clinic(db, clinic_slug)
     try:
+        # JWT exp is ignored here; DB expires_at is the authoritative expiry check
+        # via _validate_locked_rebooking_token on the persisted token row.
         claims = verify_rebooking_token(token, allow_expired=True)
     except InvalidTokenError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid token: {e}")
@@ -391,6 +393,8 @@ async def rebook_university_appointment(
 ) -> RebookResponse:
     clinic = await _resolve_university_clinic(db, clinic_slug)
     try:
+        # JWT exp is ignored here; DB expires_at is the authoritative expiry check
+        # via _validate_locked_rebooking_token on the persisted token row.
         claims = verify_rebooking_token(payload.token, allow_expired=True)
     except InvalidTokenError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid token: {e}")

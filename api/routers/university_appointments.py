@@ -48,6 +48,7 @@ from services.university_rebooking_service import (
     RebookingTokenExpiredError,
     RebookingTokenNotFoundError,
     RebookingTokenUsedError,
+    _validate_locked_rebooking_token,
     rebook_with_token,
 )
 from services.university_sms_templates import (
@@ -339,7 +340,9 @@ async def validate_rebooking_token(
 ) -> RebookValidateResponse:
     clinic = await _resolve_university_clinic(db, clinic_slug)
     try:
-        claims = verify_rebooking_token(token)
+        # JWT exp is ignored here; DB expires_at is the authoritative expiry check
+        # via _validate_locked_rebooking_token on the persisted token row.
+        claims = verify_rebooking_token(token, allow_expired=True)
     except InvalidTokenError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid token: {e}")
 
@@ -350,6 +353,12 @@ async def validate_rebooking_token(
     token_row = token_row_result.scalar_one_or_none()
     if not token_row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Token not found")
+    try:
+        _validate_locked_rebooking_token(token_row, claims)
+    except RebookingTokenUsedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except RebookingTokenExpiredError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
     original_result = await db.execute(select(Appointment).where(Appointment.id == int(claims["appointment_id"])))
     original = original_result.scalar_one_or_none()
@@ -384,7 +393,9 @@ async def rebook_university_appointment(
 ) -> RebookResponse:
     clinic = await _resolve_university_clinic(db, clinic_slug)
     try:
-        claims = verify_rebooking_token(payload.token)
+        # JWT exp is ignored here; DB expires_at is the authoritative expiry check
+        # via _validate_locked_rebooking_token on the persisted token row.
+        claims = verify_rebooking_token(payload.token, allow_expired=True)
     except InvalidTokenError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid token: {e}")
     if int(claims["clinic_id"]) != clinic.id:

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Navbar } from "@/components/Navbar";
 import { cancelVetAppointment, getClinicSlug, getMyVetAppointments } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, getStatusLabel } from "@/lib/format";
 import type { AppointmentMeItem, UserRead } from "@/lib/types";
 
 function isVetRole(user: UserRead | null): boolean {
@@ -64,8 +64,8 @@ export default function VetDashboardAppointmentsPage() {
   return (
     <>
       <Navbar />
-      <main className="mx-auto w-full max-w-5xl px-4 py-8 md:px-6">
-        <h1 className="text-2xl font-bold text-slate-900">Vet Randevulari</h1>
+      <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
+        <h1 className="text-2xl font-bold text-slate-900">Veteriner Randevulari</h1>
         <p className="mt-2 text-sm text-slate-600">Kendi uzerinizdeki randevulari goruntuleyin ve gerekirse iptal edin.</p>
 
         {!isLoading && !isVetRole(user) ? (
@@ -82,7 +82,7 @@ export default function VetDashboardAppointmentsPage() {
                     <p className="text-sm font-semibold text-slate-900">{formatDateTime(item.start_time)}</p>
                     <p className="text-xs text-slate-500">{item.service_name || "Hizmet belirtilmedi"}</p>
                   </div>
-                  <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">{item.status || "scheduled"}</span>
+                  <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">{getStatusLabel(item.status)}</span>
                 </div>
                 {item.status === "scheduled" ? (
                   <button

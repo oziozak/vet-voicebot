@@ -5,7 +5,7 @@ import { ChangeEvent, useEffect, useState } from "react";
 import { Navbar } from "@/components/Navbar";
 import { getClinicSlug, getMyVetAppointments, getMyVetProfile, getMyVetSlots, updateMyVetProfile } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
-import { addDaysIsoDate, formatDateTime } from "@/lib/format";
+import { addDaysIsoDate, formatDateTime, getStatusLabel } from "@/lib/format";
 import { uploadVetPhoto } from "@/lib/supabase";
 import type { SlotResponse, UserRead, VetDetailResponse } from "@/lib/types";
 
@@ -129,8 +129,8 @@ export default function VetDashboardPage() {
   return (
     <>
       <Navbar />
-      <main className="mx-auto w-full max-w-5xl px-4 py-8 md:px-6">
-        <h1 className="text-2xl font-bold text-slate-900">Vet Dashboard</h1>
+      <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
+        <h1 className="text-2xl font-bold text-slate-900">Veteriner Paneli</h1>
         <p className="mt-2 text-sm text-slate-600">Kendi profilinizi, takviminizi ve randevu yogunlugunuzu buradan yonetin.</p>
 
         {isLoading ? <p className="mt-5 text-sm text-slate-600">Panel yukleniyor...</p> : null}
@@ -222,7 +222,7 @@ export default function VetDashboardPage() {
                   {slots.slice(0, 5).map((slot) => (
                     <article key={slot.id} className="rounded-xl bg-slate-50 p-3">
                       <p className="text-sm font-medium text-slate-900">{formatDateTime(slot.start_at)}</p>
-                      <p className="mt-1 text-xs text-slate-500">{slot.status}</p>
+                      <p className="mt-1 text-xs text-slate-500">{getStatusLabel(slot.status)}</p>
                     </article>
                   ))}
                   {slots.length === 0 ? <p className="text-sm text-slate-600">Yaklasan slot bulunmuyor.</p> : null}

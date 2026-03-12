@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Navbar } from "@/components/Navbar";
 import { cancelAppointment, getClinicSlug, getMyAppointments } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, getStatusLabel } from "@/lib/format";
 import type { AppointmentMeItem } from "@/lib/types";
 
 const statusClass: Record<string, string> = {
@@ -60,7 +60,7 @@ export default function AppointmentsPage() {
   return (
     <>
       <Navbar />
-      <main className="mx-auto w-full max-w-5xl px-4 py-8 md:px-6">
+      <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900">Randevularim</h1>
         <p className="mt-2 text-sm text-slate-600">JWT ile giris yapan kullanicinin university randevu kayitlari.</p>
 
@@ -80,7 +80,7 @@ export default function AppointmentsPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-slate-900 md:text-base">{item.vet_name || "Veteriner"}</h2>
                   <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusClass[item.status || "scheduled"] || "bg-slate-100 text-slate-700"}`}>
-                    {item.status || "scheduled"}
+                    {getStatusLabel(item.status)}
                   </span>
                 </div>
                 <p className="mt-2 text-sm text-slate-700">{formatDateTime(item.start_time)}</p>

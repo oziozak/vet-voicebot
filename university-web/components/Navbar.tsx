@@ -31,12 +31,12 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-30 border-b border-emerald-100/80 bg-white/90 backdrop-blur">
-      <nav className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-3 md:px-6">
+      <nav className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between md:px-6">
         <Link href="/" className="text-sm font-semibold tracking-wide text-emerald-700 md:text-base">
           UniVet Web
         </Link>
 
-        <div className="flex items-center gap-2 md:gap-4">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end md:gap-3">
           {publicLinks.map((link) => (
             <Link
               key={link.href}

@@ -1,4 +1,5 @@
 import datetime
+import logging
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -7,6 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import Appointment, VetAvailabilitySlot
+
+logger = logging.getLogger(__name__)
 
 
 class UniversityBookingError(Exception):
@@ -114,4 +117,5 @@ async def book_appointment(
             )
     except IntegrityError as e:
         # Partial unique indexes may reject double-booking races.
+        logger.error("Booking IntegrityError for slot %s: %s", slot_id, e.orig)
         raise SlotUnavailableError(slot_id) from e

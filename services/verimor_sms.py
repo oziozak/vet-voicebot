@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 logger = logging.getLogger(__name__)
 
 VERIMOR_ENDPOINT = "https://sms.verimor.com.tr/v2/send.json"
+_TURKISH_SMS_CHARS = set("çğıİöşüÇĞİÖŞÜ")
+_UCS2_SINGLE_SEGMENT_LIMIT = 70
 
 # Ensure .env is loaded even if the process cwd/import order differs (e.g., uvicorn reload).
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +54,23 @@ def _normalize_tr_phone(raw: str | None) -> Optional[str]:
     return None
 
 
+def _select_datacoding(message: str) -> int:
+    if any(char in _TURKISH_SMS_CHARS for char in message or ""):
+        return 1
+    return 0
+
+
+def _warn_if_multisegment_sms(message: str, datacoding: int) -> None:
+    # UCS-2 is required for Turkish-specific characters and reduces the
+    # single-segment SMS limit from 160 chars to 70 chars.
+    if datacoding == 1 and len(message or "") > _UCS2_SINGLE_SEGMENT_LIMIT:
+        logger.warning(
+            "Turkish SMS exceeds %s chars and may be sent as multi-part UCS-2 SMS (higher cost): length=%s",
+            _UCS2_SINGLE_SEGMENT_LIMIT,
+            len(message or ""),
+        )
+
+
 def send_sms(phone: str, message: str) -> bool:
     """
     Send SMS via Verimor.
@@ -81,11 +100,14 @@ def send_sms(phone: str, message: str) -> bool:
         logger.warning("⚠️ Verimor SMS skipped: invalid phone format: %r", phone)
         return False
 
+    datacoding = _select_datacoding(message)
+    _warn_if_multisegment_sms(message, datacoding)
+
     payload = {
         "username": username,
         "password": password,
         "source_addr": source_addr,
-        "datacoding": 0,
+        "datacoding": datacoding,
         "messages": [{"msg": message, "dest": dest}],
     }
 
@@ -113,5 +135,3 @@ def send_sms(phone: str, message: str) -> bool:
     except Exception as e:
         logger.error("❌ Verimor SMS send failed: %s", e, exc_info=True)
         return False
-
-

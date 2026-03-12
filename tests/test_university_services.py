@@ -1,9 +1,12 @@
+import asyncio
 import datetime
 import uuid
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import sessionmaker
 
 from database import Appointment, Clinic, RebookingToken, User, Vet, VetAvailabilitySlot
 import services.university_rebooking_service as rebooking_service
@@ -15,7 +18,11 @@ from services.university_cancellation_service import (
     cancel_by_patient,
     cancel_by_vet,
 )
-from services.university_rebooking_service import RebookingTokenUsedError, rebook_with_token
+from services.university_rebooking_service import (
+    RebookingTokenExpiredError,
+    RebookingTokenUsedError,
+    rebook_with_token,
+)
 
 
 async def _seed_university_entities(db_session):
@@ -84,6 +91,11 @@ async def _seed_university_entities(db_session):
     return clinic_id, patient_user_id, vet_user_id, vet_id, slot_id
 
 
+def _requires_postgres(db_session) -> None:
+    if db_session.bind.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL locking/constraint semantics")
+
+
 @pytest.mark.asyncio
 async def test_book_appointment_sets_slot_booked_and_creates_appointment(db_session):
     clinic_id, patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
@@ -114,6 +126,91 @@ async def test_book_appointment_sets_slot_booked_and_creates_appointment(db_sess
     assert saved_appt.google_calendar_event_id is None
     assert saved_appt.start_time.tzinfo is None
     assert saved_appt.end_time.tzinfo is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_booking_same_slot_only_one_succeeds(db_session):
+    _requires_postgres(db_session)
+    clinic_id, patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+
+    challenger_user = User(
+        email=f"patient-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic_id,
+        is_verified=True,
+    )
+    db_session.add(challenger_user)
+    await db_session.commit()
+
+    session_factory = sessionmaker(
+        bind=db_session.bind,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    start_gate = asyncio.Event()
+
+    async def _attempt_book(user_id: uuid.UUID) -> str:
+        async with session_factory() as session:
+            await start_gate.wait()
+            try:
+                await book_appointment(
+                    db=session,
+                    clinic_id=clinic_id,
+                    vet_id=vet_id,
+                    slot_id=slot_id,
+                    user_id=user_id,
+                    pet_id=None,
+                    service_name="Muayene",
+                )
+                return "booked"
+            except SlotUnavailableError:
+                return "unavailable"
+
+    t1 = asyncio.create_task(_attempt_book(patient_user_id))
+    t2 = asyncio.create_task(_attempt_book(challenger_user.id))
+    start_gate.set()
+    results = await asyncio.gather(t1, t2)
+
+    assert results.count("booked") == 1
+    assert results.count("unavailable") == 1
+
+    appt_result = await db_session.execute(
+        select(Appointment).where(Appointment.slot_id == slot_id)
+    )
+    appointments = appt_result.scalars().all()
+    assert len(appointments) == 1
+
+    slot_result = await db_session.execute(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot_id)
+    )
+    slot = slot_result.scalar_one()
+    assert slot.status == "booked"
+
+
+@pytest.mark.asyncio
+async def test_overlapping_slot_creation_rejected_by_exclusion_constraint(db_session):
+    _requires_postgres(db_session)
+    clinic_id, _patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+
+    base_slot_result = await db_session.execute(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot_id)
+    )
+    base_slot = base_slot_result.scalar_one()
+
+    overlapping_slot = VetAvailabilitySlot(
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        start_at=base_slot.start_at + datetime.timedelta(minutes=15),
+        end_at=base_slot.end_at + datetime.timedelta(minutes=15),
+        status="available",
+    )
+    db_session.add(overlapping_slot)
+
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
 
 
 @pytest.mark.asyncio
@@ -241,6 +338,47 @@ async def test_rebook_with_token_consumes_token_once(db_session):
 
 
 @pytest.mark.asyncio
+async def test_rebook_with_expired_token_returns_expired_error(db_session):
+    clinic_id, patient_user_id, vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    appt = await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=slot_id,
+        user_id=patient_user_id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+    token_row, signed_token, _url = await cancel_by_vet(
+        db=db_session,
+        appointment_id=appt.id,
+        vet_user_id=vet_user_id,
+        reason="Doctor unavailable",
+    )
+    token_row.expires_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1)
+    await db_session.commit()
+
+    new_start = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2)
+    new_slot = VetAvailabilitySlot(
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        start_at=new_start,
+        end_at=new_start + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add(new_slot)
+    await db_session.commit()
+
+    with pytest.raises(RebookingTokenExpiredError):
+        await rebook_with_token(
+            db=db_session,
+            signed_token=signed_token,
+            new_vet_id=vet_id,
+            new_slot_id=new_slot.id,
+        )
+
+
+@pytest.mark.asyncio
 async def test_cancel_rejects_non_scheduled_status(db_session):
     clinic_id, patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
     appt = await book_appointment(
@@ -318,9 +456,92 @@ async def test_rebook_maps_integrity_error_to_slot_unavailable(db_session, monke
 
 
 @pytest.mark.asyncio
+async def test_rebook_keeps_token_unused_when_target_slot_unavailable(db_session):
+    clinic_id, patient_user_id, vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    appt = await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=slot_id,
+        user_id=patient_user_id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+    token_row, signed_token, _url = await cancel_by_vet(
+        db=db_session,
+        appointment_id=appt.id,
+        vet_user_id=vet_user_id,
+        reason="Doctor unavailable",
+    )
+    token_jti = token_row.jti
+
+    second_patient = User(
+        email=f"patient-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic_id,
+        is_verified=True,
+    )
+    db_session.add(second_patient)
+    await db_session.flush()
+
+    conflict_start = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2)
+    conflict_slot = VetAvailabilitySlot(
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        start_at=conflict_start,
+        end_at=conflict_start + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add(conflict_slot)
+    await db_session.commit()
+
+    await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=conflict_slot.id,
+        user_id=second_patient.id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+
+    with pytest.raises(SlotUnavailableError):
+        await rebook_with_token(
+            db=db_session,
+            signed_token=signed_token,
+            new_vet_id=vet_id,
+            new_slot_id=conflict_slot.id,
+        )
+
+    token_result = await db_session.execute(
+        select(RebookingToken).where(RebookingToken.jti == token_jti)
+    )
+    persisted_token = token_result.scalar_one()
+    assert persisted_token.used_at is None
+
+
+@pytest.mark.asyncio
 async def test_rebook_rejects_missing_required_claims(monkeypatch, db_session):
-    def _fake_verify(_signed_token: str):
-        return {"jti": "test-jti", "sub": str(uuid.uuid4())}
+    clinic_id, patient_user_id, vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    appt = await book_appointment(
+        db=db_session,
+        clinic_id=clinic_id,
+        vet_id=vet_id,
+        slot_id=slot_id,
+        user_id=patient_user_id,
+        pet_id=None,
+        service_name="Muayene",
+    )
+    token_row, _signed_token, _url = await cancel_by_vet(
+        db=db_session,
+        appointment_id=appt.id,
+        vet_user_id=vet_user_id,
+        reason="Doctor unavailable",
+    )
+
+    def _fake_verify(_signed_token: str, **_kwargs):
+        return {"jti": token_row.jti, "sub": str(uuid.uuid4())}
 
     monkeypatch.setattr(rebooking_service, "verify_rebooking_token", _fake_verify)
 

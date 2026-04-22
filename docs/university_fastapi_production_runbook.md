@@ -3,6 +3,14 @@ Updated: 2026-03-09
 
 This runbook covers Ozan's production Week 7 tasks that happen outside the codebase but must follow repo-backed checks.
 
+Release flow for this runbook:
+
+1. Merge `university/ozan/week7-hardening` into `feature/university-mvp`.
+2. Merge `feature/university-mvp` into `develop`.
+3. Complete staging validation from `develop`.
+4. Merge `develop` into `main`.
+5. Run this production deploy flow from `main`.
+
 ---
 
 ## 1) Production Supabase Project
@@ -52,6 +60,8 @@ python scripts/utils/launch_gate_preflight.py \
 ```
 
 Do not deploy if any `FAIL` appears.
+
+Before production deploy, also re-check `docs/execution-plan-v2.md` and confirm there is no rollout-critical university requirement left unimplemented.
 
 ---
 
@@ -124,3 +134,4 @@ Minimum DNS validation:
 3. Confirm production booking flow works end-to-end
 4. Confirm rollback plan is ready:
    [docs/university_rollback_plan.md](/Users/ozanozak/PycharmProjects/deneme/docs/university_rollback_plan.md)
+5. Confirm the deployed code came from `main`, not directly from a feature branch.

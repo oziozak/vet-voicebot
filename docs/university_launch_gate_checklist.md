@@ -7,16 +7,21 @@ This checklist is the final go/no-go gate for the university veterinary launch.
 
 ## 1) Branch + Baseline
 
-1. Work from `feature/university-mvp` after all Week 7 bug fixes are merged.
-2. Confirm latest backend tests:
+1. Merge `university/ozan/week7-hardening` into `feature/university-mvp`.
+2. Merge `feature/university-mvp` into `develop`.
+3. Run staging validation from `develop`.
+4. Only after staging sign-off, merge `develop` into `main` and deploy production from `main`.
+5. Confirm latest backend tests:
    `pytest -q`
-3. Confirm university critical suites:
+6. Confirm university critical suites:
    `pytest -q tests/test_university_services.py tests/test_university_router_and_tools_unit.py tests/test_api_endpoints.py`
+7. Re-check `docs/execution-plan-v2.md` and confirm there are no rollout-critical university items left unimplemented.
 
 Pass criteria:
 
 1. No failing tests.
 2. Only expected PostgreSQL-only skips are allowed.
+3. No rollout-critical item remains open in `docs/execution-plan-v2.md`.
 
 ---
 
@@ -115,6 +120,7 @@ Go only if:
 2. UAT is signed off by university stakeholders.
 3. Load test result remains `1 success / 49 slot_unavailable / 0 error`.
 4. Rollback plan owners and commands are confirmed.
+5. `develop` has been merged into `main` only after staging validation is complete.
 
 If any critical issue appears:
 

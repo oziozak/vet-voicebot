@@ -102,3 +102,4 @@ Do not re-enable university traffic until:
 3. Staging smoke tests pass
 4. Load test passes again
 5. UAT-critical path is revalidated
+6. `docs/execution-plan-v2.md` is re-checked for any missed rollout-critical requirement related to the incident

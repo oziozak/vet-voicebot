@@ -1,10 +1,10 @@
 import uuid
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi_users import schemas
 from dataclasses import dataclass
 from settings import settings
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 
 
@@ -19,6 +19,7 @@ class UserRead(schemas.BaseUser[uuid.UUID]):
     full_name: str | None = None
     phone_number: str | None = None
     role: str
+    kvkk_accepted_at: datetime | None = None
     clinic_id: int | None = None  # 👈 EKLE!
 
     class Config:
@@ -30,6 +31,30 @@ class UserCreate(schemas.BaseUserCreate):
     phone_number: Optional[str] = None
     role: Optional[str] = "personel"
     password: Optional[str] = None
+    kvkk_accepted_at: Optional[datetime] = None
+
+
+class RegisterUserCreate(schemas.BaseUserCreate):
+    full_name: Optional[str] = None
+    phone_number: Optional[str] = None
+    kvkk_accepted: bool
+
+    @field_validator("kvkk_accepted")
+    @classmethod
+    def validate_kvkk_accepted(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("KVKK aydınlatma metnini onaylamadan kayıt oluşturulamaz.")
+        return value
+
+    def to_user_create(self) -> UserCreate:
+        return UserCreate(
+            email=self.email,
+            password=self.password,
+            full_name=self.full_name,
+            phone_number=self.phone_number,
+            role="customer",
+            kvkk_accepted_at=datetime.now(timezone.utc),
+        )
 
 # Bir kullanıcıyı güncellerken hangi alanların değiştirilebileceğini belirtir
 class UserUpdate(schemas.BaseUserUpdate):
@@ -191,6 +216,16 @@ class VetUpdateRequest(BaseModel):
     photo_path: str | None = None
     is_public: bool | None = None
     is_active: bool | None = None
+
+
+class VetSelfUpdateRequest(BaseModel):
+    full_name: str | None = None
+    title: str | None = None
+    specialty: str | None = None
+    bio: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    photo_path: str | None = None
 
 
 class SlotDeleteResponse(BaseModel):

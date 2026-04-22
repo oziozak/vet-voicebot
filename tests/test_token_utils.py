@@ -65,3 +65,19 @@ def test_verify_rebooking_token_rejects_expired_token(monkeypatch):
 
     with pytest.raises(InvalidTokenError):
         verify_rebooking_token(token)
+
+
+def test_verify_rebooking_token_allows_expired_when_requested(monkeypatch):
+    monkeypatch.setattr(settings, "REBOOKING_SECRET", "test-rebooking-secret")
+    token = sign_rebooking_token(
+        jti="expired-jti-allowed",
+        patient_user_id="user-123",
+        clinic_id=1,
+        appointment_id=42,
+        expires_hours=-1,
+    )
+
+    claims = verify_rebooking_token(token, allow_expired=True)
+
+    assert claims["jti"] == "expired-jti-allowed"
+    assert claims["appointment_id"] == 42

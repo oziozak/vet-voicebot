@@ -1,23 +1,34 @@
 "use client";
 
-import type { JwtLoginResponse, UserCreate, UserRead } from "./types";
+import { getCurrentUser } from "./api";
+import type { JwtLoginResponse, RegisterUserCreate, UserRead } from "./types";
 
 const TOKEN_KEY = "university_web_jwt";
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 
 export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
+  if (typeof window === "undefined") {
+    return null;
+  }
   return localStorage.getItem(TOKEN_KEY);
 }
 
 export function setToken(token: string): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") {
+    return;
+  }
   localStorage.setItem(TOKEN_KEY, token);
 }
 
 export function clearToken(): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") {
+    return;
+  }
   localStorage.removeItem(TOKEN_KEY);
+}
+
+export function isAuthenticated(): boolean {
+  return Boolean(getToken());
 }
 
 export async function loginJwt(email: string, password: string): Promise<JwtLoginResponse> {
@@ -25,7 +36,7 @@ export async function loginJwt(email: string, password: string): Promise<JwtLogi
   form.set("username", email);
   form.set("password", password);
 
-  const res = await fetch(`${API_BASE_URL}/auth/jwt/login`, {
+  const response = await fetch(`${API_BASE_URL}/auth/jwt/login`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -33,17 +44,17 @@ export async function loginJwt(email: string, password: string): Promise<JwtLogi
     body: form,
   });
 
-  if (!res.ok) {
+  if (!response.ok) {
     throw new Error("Giris basarisiz. E-posta veya sifreyi kontrol edin.");
   }
 
-  const payload = (await res.json()) as JwtLoginResponse;
+  const payload = (await response.json()) as JwtLoginResponse;
   setToken(payload.access_token);
   return payload;
 }
 
-export async function registerUser(input: UserCreate): Promise<UserRead> {
-  const res = await fetch(`${API_BASE_URL}/auth/register`, {
+export async function registerUser(input: RegisterUserCreate): Promise<UserRead> {
+  const response = await fetch(`${API_BASE_URL}/auth/register`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -51,10 +62,23 @@ export async function registerUser(input: UserCreate): Promise<UserRead> {
     body: JSON.stringify(input),
   });
 
-  if (!res.ok) {
-    const message = await res.text();
+  if (!response.ok) {
+    const message = await response.text();
     throw new Error(message || "Kayit islemi basarisiz.");
   }
 
-  return (await res.json()) as UserRead;
+  return (await response.json()) as UserRead;
+}
+
+export async function getSessionUser(): Promise<UserRead | null> {
+  if (!getToken()) {
+    return null;
+  }
+
+  try {
+    return await getCurrentUser();
+  } catch {
+    clearToken();
+    return null;
+  }
 }

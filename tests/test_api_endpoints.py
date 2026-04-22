@@ -16,8 +16,17 @@ class FakeAgent:
     def __init__(self, status: str, output: str):
         self.status = status
         self.output = output
+        self.calls = []
 
     async def run(self, user_input, clinic, chat_history, long_term_memory, user_context=""):
+        self.calls.append(
+            {
+                "user_input": user_input,
+                "chat_history": chat_history,
+                "long_term_memory": long_term_memory,
+                "user_context": user_context,
+            }
+        )
         return {"output": self.output, "status": self.status}
 
 
@@ -122,3 +131,48 @@ def test_vapi_chat_completions_suppresses_emergency_transfer_for_beauty(mocker):
     assert data["choices"][0]["finish_reason"] == "stop"
     assert "tool_calls" not in data["choices"][0]["message"]
     assert "dönüş" in data["choices"][0]["message"]["content"]
+
+
+def test_vapi_chat_completions_blocks_university_when_feature_flag_disabled(mocker, monkeypatch):
+    from api.routers import voice as voice_router
+
+    monkeypatch.setattr(voice_router.settings, "UNIVERSITY_FLOW_ENABLED", False)
+    mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(business_type="university_vet", emergency_phone="+905551234567"),
+    )
+    get_agent = mocker.patch("api.routers.voice._get_agent")
+
+    response = client.post("/api/vapi/chat/completions", json=build_payload(call_id="call-university-flag-off"))
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["choices"][0]["finish_reason"] == "stop"
+    assert "Üniversite randevu hattı" in data["choices"][0]["message"]["content"]
+    get_agent.assert_not_called()
+
+
+def test_vapi_chat_completions_flattens_structured_message_content(mocker):
+    agent = FakeAgent(status="continue", output="Tamam.")
+    mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(business_type="vet"),
+    )
+    mocker.patch("api.routers.voice._get_agent", return_value=agent)
+
+    payload = build_payload(call_id="call-structured")
+    payload["messages"] = [
+        {"role": "user", "content": [{"type": "text", "text": "Merhaba"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Size nasıl yardımcı olabilirim?"}]},
+        {"role": "user", "content": [{"type": "text", "text": "Yarın için randevu istiyorum"}]},
+    ]
+
+    response = client.post("/api/vapi/chat/completions", json=payload)
+
+    assert response.status_code == 200
+    assert agent.calls[0]["user_input"] == "Yarın için randevu istiyorum"
+    assert len(agent.calls[0]["chat_history"]) == 2
+    assert agent.calls[0]["chat_history"][0].content == "Merhaba"
+    assert agent.calls[0]["chat_history"][1].content == "Size nasıl yardımcı olabilirim?"

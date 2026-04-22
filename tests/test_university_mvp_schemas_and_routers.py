@@ -1,9 +1,12 @@
+import datetime
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from api.routers import university_appointments, university_slots, university_vets
+from database import Appointment, Clinic, RebookingToken, User
 from schemas import (
     BookingResponse,
     CancelByPatientResponse,
@@ -23,8 +26,28 @@ from schemas import (
     VetDetailResponse,
     VetListResponse,
     VetResponse,
+    VetSelfUpdateRequest,
     VetUpdateRequest,
 )
+from services.token_utils import sign_rebooking_token
+
+
+async def _create_clinic(db_session, *, business_type: str) -> Clinic:
+    clinic = Clinic(
+        slug=f"clinic-{uuid4().hex[:8]}",
+        name=f"Clinic {uuid4().hex[:8]}",
+        google_calendar_id=f"{uuid4().hex[:8]}@group.calendar.google.com",
+        phone_number=f"+90555{uuid4().int % 10_000_000:07d}",
+        timezone="Europe/Istanbul",
+        working_hours_start=datetime.time(9, 0),
+        working_hours_end=datetime.time(18, 0),
+        appointment_duration_minutes=30,
+        is_active=True,
+        business_type=business_type,
+    )
+    db_session.add(clinic)
+    await db_session.commit()
+    return clinic
 
 
 def test_vet_list_response_accepts_vet_items():
@@ -140,6 +163,7 @@ def test_booking_response_accepts_optional_calendar_link():
 def test_new_university_schema_models_instantiate():
     create_req = VetCreateRequest(full_name="Dr. A")
     update_req = VetUpdateRequest(full_name="Dr. B")
+    self_update_req = VetSelfUpdateRequest(photo_path="vets/dr-a.png")
     detail = VetDetailResponse(
         id=uuid4(),
         full_name="Dr. Detail",
@@ -167,6 +191,7 @@ def test_new_university_schema_models_instantiate():
     )
     assert create_req.full_name == "Dr. A"
     assert update_req.full_name == "Dr. B"
+    assert self_update_req.photo_path == "vets/dr-a.png"
     assert detail.full_name == "Dr. Detail"
     assert delete_resp.deleted is True
     assert cancel_req.reason is None
@@ -192,6 +217,7 @@ def test_university_appointments_router_has_expected_endpoints():
     assert ("/api/v1/{clinic_slug}/university/appointments/{appointment_id}/cancel-by-patient", ("POST",)) in routes
     assert ("/api/v1/{clinic_slug}/university/appointments/rebook/validate", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/appointments/rebook", ("POST",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/appointments/vets/me", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/appointments/me", ("GET",)) in routes
 
 
@@ -200,5 +226,142 @@ def test_university_vets_router_has_expected_endpoints():
     assert ("/api/v1/{clinic_slug}/university/vets", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}", ("GET",)) in routes
     assert ("/api/v1/{clinic_slug}/university/vets/{vet_id}/slots", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me", ("GET",)) in routes
+    assert ("/api/v1/{clinic_slug}/university/vets/me", ("PATCH",)) in routes
     assert ("/api/v1/{clinic_slug}/university/admin/vets", ("POST",)) in routes
     assert ("/api/v1/{clinic_slug}/university/admin/vets/{vet_id}", ("PATCH",)) in routes
+
+
+@pytest.mark.asyncio
+async def test_university_vets_reject_non_university_clinic(db_session):
+    clinic = await _create_clinic(db_session, business_type="beauty")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_vets._resolve_university_clinic(db_session, clinic.slug)
+
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_university_slots_reject_non_university_clinic(db_session):
+    clinic = await _create_clinic(db_session, business_type="vet")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_slots._resolve_university_clinic(db_session, clinic.slug)
+
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_university_appointments_reject_non_university_clinic(db_session):
+    clinic = await _create_clinic(db_session, business_type="beauty")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_appointments._resolve_university_clinic(db_session, clinic.slug)
+
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_validate_rebooking_token_rejects_expired_row_with_409(db_session):
+    clinic = await _create_clinic(db_session, business_type="university_vet")
+    user = User(
+        email=f"user-{uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    start_time = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=user.id,
+        pet_id=None,
+        service_name="Muayene",
+        start_time=start_time,
+        end_time=start_time + datetime.timedelta(minutes=30),
+        status="cancelled_by_vet",
+    )
+    db_session.add(appointment)
+    await db_session.flush()
+
+    token = RebookingToken(
+        jti=f"jti-{uuid4().hex}",
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        patient_user_id=user.id,
+        preferred_vet_id=None,
+        expires_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1),
+    )
+    db_session.add(token)
+    await db_session.commit()
+
+    signed = sign_rebooking_token(
+        jti=token.jti,
+        patient_user_id=str(user.id),
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        expires_hours=72,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_appointments.validate_rebooking_token(clinic.slug, signed, db_session)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Token expired"
+
+
+@pytest.mark.asyncio
+async def test_validate_rebooking_token_rejects_replayed_row_with_409(db_session):
+    clinic = await _create_clinic(db_session, business_type="university_vet")
+    user = User(
+        email=f"user-{uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    start_time = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=user.id,
+        pet_id=None,
+        service_name="Muayene",
+        start_time=start_time,
+        end_time=start_time + datetime.timedelta(minutes=30),
+        status="cancelled_by_vet",
+    )
+    db_session.add(appointment)
+    await db_session.flush()
+
+    token = RebookingToken(
+        jti=f"jti-{uuid4().hex}",
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        patient_user_id=user.id,
+        preferred_vet_id=None,
+        expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
+        used_at=datetime.datetime.now(datetime.timezone.utc),
+    )
+    db_session.add(token)
+    await db_session.commit()
+
+    signed = sign_rebooking_token(
+        jti=token.jti,
+        patient_user_id=str(user.id),
+        clinic_id=clinic.id,
+        appointment_id=appointment.id,
+        expires_hours=72,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_appointments.validate_rebooking_token(clinic.slug, signed, db_session)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Token already used or replayed"

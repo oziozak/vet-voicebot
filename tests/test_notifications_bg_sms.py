@@ -9,10 +9,10 @@ import notifications
 async def test_send_sms_fire_and_forget(monkeypatch):
     sent = {"count": 0}
 
-    async def fake_io(to, body):
+    async def fake_io(to, body, event_type="sms_send"):
         sent["count"] += 1
-        # Twilio MessageInstance yerine minimal obje
-        return type("M", (), {"sid": "SM123"})()
+        assert event_type == "sms_send"
+        return {"success": True}
 
     # IO çağrısını stub'la
     monkeypatch.setattr(notifications, "_send_sms_io", fake_io)

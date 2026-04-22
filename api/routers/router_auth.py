@@ -2,15 +2,16 @@
 import jwt
 from datetime import datetime, timedelta
 from fastapi_users.router.oauth import STATE_TOKEN_AUDIENCE
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 from settings import settings
 # Doğru backend'leri ve şemaları import ediyoruz
-from auth import fastapi_users, google_oauth_client, custom_redirect_backend
+from auth import custom_redirect_backend, fastapi_users, get_user_manager, google_oauth_client
+from fastapi_users import exceptions as fastapi_users_exceptions
 from database import User, get_async_session
-from schemas import UserRead, UserUpdate, UserCreate, ClinicCtx
+from schemas import ClinicCtx, RegisterUserCreate, UserRead, UserUpdate
 from api.dependencies import get_current_personel_user, get_clinic_ctx_from_request, verify_clinic_access, get_current_superadmin_user
 from validators import ClinicSlugPath
 
@@ -22,9 +23,6 @@ router.include_router(
     fastapi_users.get_auth_router(fastapi_users.authenticator.backends[0]), prefix="/auth/jwt", tags=["auth"]
 )
 router.include_router(
-    fastapi_users.get_register_router(UserRead, UserCreate), prefix="/auth", tags=["auth"]
-)
-router.include_router(
     fastapi_users.get_reset_password_router(), prefix="/auth", tags=["auth"]
 )
 router.include_router(
@@ -33,6 +31,29 @@ router.include_router(
 router.include_router(
     fastapi_users.get_users_router(UserRead, UserUpdate), prefix="/users", tags=["users"]
 )
+
+
+@router.post("/auth/register", response_model=UserRead, status_code=status.HTTP_201_CREATED, tags=["auth"])
+async def register_user(
+    request: Request,
+    user_create: RegisterUserCreate,
+    user_manager=Depends(get_user_manager),
+):
+    try:
+        return await user_manager.create(user_create.to_user_create(), safe=True, request=request)
+    except fastapi_users_exceptions.UserAlreadyExists:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="REGISTER_USER_ALREADY_EXISTS",
+        ) from None
+    except fastapi_users_exceptions.InvalidPasswordException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "REGISTER_INVALID_PASSWORD",
+                "reason": exc.reason,
+            },
+        ) from exc
 
 # --- GOOGLE GİRİŞ YÖNLENDİRME ENDPOINT'İ (TEK VE DOĞRU FONKSİYON) ---
 # Diğer fonksiyonu sildik ve sadece bu kaldı.

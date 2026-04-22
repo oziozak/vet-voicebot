@@ -204,9 +204,6 @@ async def cancel_calendar_event_only(clinic: ClinicCtx, event_id: str) -> bool:
     except Exception as e:
         logger.error(f"❌ Unexpected calendar-only delete error for {event_id}: {e}", exc_info=True)
         return False
-    except Exception as e:
-        logger.error(f"❌ Unexpected delete error for {event_id}: {e}", exc_info=True)
-        return False
 
 async def get_event_details(clinic: ClinicCtx, event_id: str) -> Optional[dict]:
     """Verilen event_id'ye sahip takvim etkinliğinin detaylarını getirir."""

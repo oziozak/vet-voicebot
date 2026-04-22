@@ -52,7 +52,7 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
         )
         vets = vet_result.scalars().all()
         if not vets:
-            return []
+            return [{"message": "Veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin."}]
 
         names = [vet.full_name for vet in vets]
         close = difflib.get_close_matches(vet_name, names, n=1, cutoff=0.5)
@@ -61,7 +61,7 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
             lowered = vet_name.lower().strip()
             candidates = [vet for vet in vets if lowered in vet.full_name.lower()]
             if not candidates:
-                return []
+                return [{"message": "Eslesen veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin."}]
             selected = candidates[0]
         else:
             selected_name = close[0]

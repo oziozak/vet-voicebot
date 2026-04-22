@@ -1,5 +1,28 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Setup
+
+Copy the example env file and fill in your values:
+
+```bash
+cp .env.local.example .env.local
+```
+
+Required variables:
+
+- `NEXT_PUBLIC_API_BASE_URL` (FastAPI base URL, e.g. `http://localhost:8000`)
+- `NEXT_PUBLIC_CLINIC_SLUG` (clinic slug used by university endpoints)
+- `NEXT_PUBLIC_SUPABASE_URL` (Supabase project URL)
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY` (Supabase anon/public key)
+
+Do not commit `.env.local`.
+
+For real deployments:
+
+- use `university-web/.env.staging.example` as the staging public-variable reference
+- use `university-web/.env.production.example` as the production public-variable reference
+- keep backend and frontend environments aligned so `UNIVERSITY_WEB_URL` points to the same frontend hostname used by the public app
+
 ## Getting Started
 
 First, run the development server:

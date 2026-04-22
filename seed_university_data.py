@@ -75,7 +75,7 @@ VETS = [
 async def _get_or_create_vet_user(db: AsyncSession, clinic_id: int, vet_data: dict) -> User | None:
     """Create/find a user account for a vet and keep it aligned with clinic + role."""
     result = await db.execute(select(User).where(User.email == vet_data["email"]))
-    user = result.scalar_one_or_none()
+    user = result.unique().scalar_one_or_none()
 
     if not user:
         user = User(
@@ -165,7 +165,7 @@ def _generate_slots(
 async def seed(db: AsyncSession) -> None:
     # Get or create clinic
     result = await db.execute(select(Clinic).where(Clinic.slug == CLINIC_SLUG))
-    clinic = result.scalar_one_or_none()
+    clinic = result.unique().scalar_one_or_none()
 
     if not clinic:
         clinic = Clinic(
@@ -196,7 +196,7 @@ async def seed(db: AsyncSession) -> None:
                 Vet.email == vet_data["email"],
             )
         )
-        vet = result.scalar_one_or_none()
+        vet = result.unique().scalar_one_or_none()
 
         if not vet:
             vet = Vet(
@@ -238,7 +238,7 @@ async def seed(db: AsyncSession) -> None:
 
 async def revert(db: AsyncSession) -> None:
     result = await db.execute(select(Clinic).where(Clinic.slug == CLINIC_SLUG))
-    clinic = result.scalar_one_or_none()
+    clinic = result.unique().scalar_one_or_none()
     if not clinic:
         print("ℹ️  Klinik bulunamadı — revert gerekli değil.")
         return

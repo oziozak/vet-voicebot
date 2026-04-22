@@ -264,7 +264,7 @@ async def cancel_university_appointment_by_vet(
     appt_result = await db.execute(
         select(Appointment).where(Appointment.id == appointment_id, Appointment.clinic_id == clinic.id)
     )
-    appointment = appt_result.scalar_one_or_none()
+    appointment = appt_result.unique().scalar_one_or_none()
     if not appointment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
@@ -318,7 +318,7 @@ async def cancel_university_appointment_by_patient(
     appt_result = await db.execute(
         select(Appointment).where(Appointment.id == appointment_id, Appointment.clinic_id == clinic.id)
     )
-    appointment = appt_result.scalar_one_or_none()
+    appointment = appt_result.unique().scalar_one_or_none()
     if not appointment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
@@ -381,7 +381,7 @@ async def validate_rebooking_token(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
     original_result = await db.execute(select(Appointment).where(Appointment.id == int(claims["appointment_id"])))
-    original = original_result.scalar_one_or_none()
+    original = original_result.unique().scalar_one_or_none()
     preferred_vet_name = None
     if token_row.preferred_vet_id:
         vet_result = await db.execute(select(Vet).where(Vet.id == token_row.preferred_vet_id))
@@ -457,7 +457,7 @@ async def rebook_university_appointment(
                     vet_name=vet_name,
                 )
                 appt_result = await task_db.execute(select(Appointment).where(Appointment.id == appointment.id))
-                appt = appt_result.scalar_one_or_none()
+                appt = appt_result.unique().scalar_one_or_none()
                 if appt:
                     appt.google_calendar_event_id = event.get("id")
                     await task_db.commit()
@@ -485,7 +485,7 @@ async def list_my_vet_university_appointments(
         .where(Appointment.clinic_id == clinic.id, Appointment.vet_id == vet.id)
         .order_by(Appointment.start_time.desc())
     )
-    appointments = appt_result.scalars().all()
+    appointments = appt_result.unique().scalars().all()
 
     return AppointmentMeListResponse(
         appointments=[
@@ -515,7 +515,7 @@ async def list_my_university_appointments(
         .where(Appointment.clinic_id == clinic.id, Appointment.user_id == current_user.id)
         .order_by(Appointment.start_time.desc())
     )
-    appointments = appt_result.scalars().all()
+    appointments = appt_result.unique().scalars().all()
 
     vet_ids = {appt.vet_id for appt in appointments if appt.vet_id is not None}
     vet_name_map = {}

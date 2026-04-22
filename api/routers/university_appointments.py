@@ -170,6 +170,7 @@ async def _resolve_current_vet(
 async def create_university_booking(
     clinic_slug: str,
     payload: UniversityBookingRequest,
+    current_user: User | None = Depends(fastapi_users.current_user(optional=True, active=True)),
     db: AsyncSession = Depends(get_async_session),
 ) -> BookingResponse:
     enforce_university_rate_limit(
@@ -178,12 +179,25 @@ async def create_university_booking(
         limit=5,
     )
     clinic = await _resolve_university_clinic(db, clinic_slug)
-    user = await find_or_create_guest_user_by_phone(
-        db=db,
-        phone=payload.owner_phone,
-        clinic_id=clinic.id,
-        name=payload.owner_name,
-    )
+    if current_user:
+        user = current_user
+        updated = False
+        if payload.owner_name and user.full_name != payload.owner_name:
+            user.full_name = payload.owner_name
+            updated = True
+        if payload.owner_phone and user.phone_number != payload.owner_phone:
+            user.phone_number = payload.owner_phone
+            updated = True
+        if updated:
+            await db.commit()
+            await db.refresh(user)
+    else:
+        user = await find_or_create_guest_user_by_phone(
+            db=db,
+            phone=payload.owner_phone,
+            clinic_id=clinic.id,
+            name=payload.owner_name,
+        )
     # Guest-user lookup/refresh can leave the request-scoped session inside an
     # implicit transaction. Clear that before entering the booking service's
     # explicit transaction block, otherwise SQLAlchemy raises

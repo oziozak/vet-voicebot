@@ -127,6 +127,7 @@ async def test_booking_router_returns_429_when_rate_limited(monkeypatch):
                 owner_name="Test Owner",
                 owner_phone="+905551112233",
             ),
+            current_user=None,
             db=None,  # limiter runs before DB calls
         )
 
@@ -174,6 +175,7 @@ async def test_create_university_booking_succeeds_after_guest_lookup_leaves_tran
             pet_species="Kedi",
             service_name="Genel muayene",
         ),
+        current_user=None,
         db=db_session,
     )
 
@@ -193,6 +195,55 @@ async def test_create_university_booking_succeeds_after_guest_lookup_leaves_tran
     )
     updated_slot = slot_result.scalar_one()
     assert updated_slot.status == "booked"
+
+
+@pytest.mark.asyncio
+async def test_create_university_booking_uses_authenticated_user_for_patient_bookings(db_session, monkeypatch):
+    _reset_university_rate_limiter_for_tests()
+    clinic, vet, slot = await _seed_public_university_vet(db_session)
+
+    current_user = User(
+        email=f"patient-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=None,
+        is_verified=True,
+    )
+    db_session.add(current_user)
+    await db_session.commit()
+    await db_session.refresh(current_user)
+
+    def _discard_task(coro, task_name: str) -> None:
+        coro.close()
+
+    monkeypatch.setattr(university_appointments, "_safe_task", _discard_task)
+
+    response = await university_appointments.create_university_booking(
+        clinic_slug=clinic.slug,
+        payload=UniversityBookingRequest(
+            vet_id=vet.id,
+            slot_id=slot.id,
+            owner_name="Logged In Patient",
+            owner_phone="05345629972",
+            owner_email=current_user.email,
+            pet_name="Boncuk",
+            pet_species="Kedi",
+            service_name="Genel muayene",
+        ),
+        current_user=current_user,
+        db=db_session,
+    )
+
+    appointment_result = await db_session.execute(
+        select(Appointment).where(Appointment.id == response.appointment_id)
+    )
+    appointment = appointment_result.unique().scalar_one()
+    assert appointment.user_id == current_user.id
+
+    user_result = await db_session.execute(select(User).where(User.id == current_user.id))
+    refreshed_user = user_result.unique().scalar_one()
+    assert refreshed_user.full_name == "Logged In Patient"
+    assert refreshed_user.phone_number == "05345629972"
 
 
 @pytest.mark.asyncio

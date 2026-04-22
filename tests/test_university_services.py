@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -290,6 +291,19 @@ def test_lock_appointment_query_avoids_outer_joins_for_for_update():
     sql = str(stmt)
     assert "FOR UPDATE" in sql
     assert "JOIN" not in sql
+
+
+def test_university_start_time_unique_index_ignores_cancelled_appointments():
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/i2j3k4l5m6n7_allow_reuse_of_cancelled_university_slots.py"
+    )
+    migration_sql = migration_path.read_text(encoding="utf-8")
+    assert "uq_appt_university_clinic_vet_start" in migration_sql
+    assert (
+        "COALESCE(status, 'scheduled') NOT IN ('cancelled_by_vet', 'cancelled_by_patient')"
+        in migration_sql
+    )
 
 
 @pytest.mark.asyncio

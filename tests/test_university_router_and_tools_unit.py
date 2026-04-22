@@ -4,10 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from api.routers import university_appointments, university_slots
 from context import clinic_context
-from database import Clinic, User, Vet, VetAvailabilitySlot
+from database import Appointment, Clinic, User, Vet, VetAvailabilitySlot
 from schemas import ClinicCtx, UniversityBookingRequest, VetCancelRequest
 from services.university_rate_limit import (
     _reset_university_rate_limiter_for_tests,
@@ -32,6 +33,56 @@ class _SessionCtx:
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
+
+
+async def _seed_public_university_vet(db_session):
+    clinic = Clinic(
+        slug=f"univ-{uuid.uuid4().hex[:8]}",
+        name=f"University Clinic {uuid.uuid4().hex[:6]}",
+        google_calendar_id=f"{uuid.uuid4().hex[:8]}@group.calendar.google.com",
+        phone_number=f"+90555{uuid.uuid4().int % 10_000_000:07d}",
+        timezone="Europe/Istanbul",
+        working_hours_start=datetime.time(9, 0),
+        working_hours_end=datetime.time(18, 0),
+        appointment_duration_minutes=30,
+        is_active=True,
+        business_type="university_vet",
+    )
+    db_session.add(clinic)
+    await db_session.flush()
+
+    vet_user = User(
+        email=f"vet-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="vet",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    db_session.add(vet_user)
+    await db_session.flush()
+
+    vet = Vet(
+        clinic_id=clinic.id,
+        user_id=vet_user.id,
+        full_name="Dr. Unit Test",
+        is_active=True,
+        is_public=True,
+    )
+    db_session.add(vet)
+    await db_session.flush()
+
+    start_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+    slot = VetAvailabilitySlot(
+        clinic_id=clinic.id,
+        vet_id=vet.id,
+        start_at=start_at,
+        end_at=start_at + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add(slot)
+    await db_session.commit()
+
+    return clinic, vet, slot
 
 
 @pytest.mark.asyncio
@@ -99,6 +150,49 @@ async def test_cancel_router_returns_429_when_rate_limited(monkeypatch):
         )
 
     assert exc_info.value.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_create_university_booking_succeeds_after_guest_lookup_leaves_transaction_open(db_session, monkeypatch):
+    _reset_university_rate_limiter_for_tests()
+    clinic, vet, slot = await _seed_public_university_vet(db_session)
+
+    def _discard_task(coro, task_name: str) -> None:
+        coro.close()
+
+    monkeypatch.setattr(university_appointments, "_safe_task", _discard_task)
+
+    response = await university_appointments.create_university_booking(
+        clinic_slug=clinic.slug,
+        payload=UniversityBookingRequest(
+            vet_id=vet.id,
+            slot_id=slot.id,
+            owner_name="Test Owner",
+            owner_phone="05345629972",
+            owner_email="test@example.com",
+            pet_name="Boncuk",
+            pet_species="Kedi",
+            service_name="Genel muayene",
+        ),
+        db=db_session,
+    )
+
+    assert response.appointment_id is not None
+    assert response.vet_name == vet.full_name
+    assert response.status == "scheduled"
+
+    appointment_result = await db_session.execute(
+        select(Appointment).where(Appointment.id == response.appointment_id)
+    )
+    appointment = appointment_result.unique().scalar_one()
+    assert appointment.slot_id == slot.id
+    assert appointment.status == "scheduled"
+
+    slot_result = await db_session.execute(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot.id)
+    )
+    updated_slot = slot_result.scalar_one()
+    assert updated_slot.status == "booked"
 
 
 @pytest.mark.asyncio

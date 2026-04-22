@@ -43,11 +43,19 @@ async function parseError(response: Response): Promise<never> {
   let message = `API hatasi: ${response.status}`;
 
   if (contentType.includes("application/json")) {
-    const payload = (await response.json()) as { detail?: string | { msg?: string }[] };
+    const payload = (await response.json()) as {
+      detail?: string | { msg?: string }[];
+      message?: string;
+      error?: string;
+    };
     if (typeof payload.detail === "string") {
       message = payload.detail;
     } else if (Array.isArray(payload.detail) && payload.detail[0]?.msg) {
       message = payload.detail[0].msg;
+    } else if (payload.message) {
+      message = payload.message;
+    } else if (payload.error) {
+      message = payload.error;
     }
   } else {
     const text = await response.text();

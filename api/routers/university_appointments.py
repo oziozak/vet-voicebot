@@ -184,6 +184,12 @@ async def create_university_booking(
         clinic_id=clinic.id,
         name=payload.owner_name,
     )
+    # Guest-user lookup/refresh can leave the request-scoped session inside an
+    # implicit transaction. Clear that before entering the booking service's
+    # explicit transaction block, otherwise SQLAlchemy raises
+    # "A transaction is already begun on this Session."
+    if db.in_transaction():
+        await db.commit()
     try:
         appointment = await book_appointment(
             db=db,

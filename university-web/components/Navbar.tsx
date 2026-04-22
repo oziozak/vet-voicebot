@@ -11,6 +11,19 @@ const publicLinks = [
   { href: "/vets", label: "Veterinerler" },
 ];
 
+const vetLinks = [
+  { href: "/", label: "Ana Sayfa" },
+  { href: "/vet-dashboard", label: "Vet Paneli" },
+  { href: "/vet-dashboard/appointments", label: "Randevular" },
+  { href: "/vet-dashboard/slots", label: "Slot Yonetimi" },
+];
+
+const patientLinks = [
+  { href: "/", label: "Ana Sayfa" },
+  { href: "/vets", label: "Veterinerler" },
+  { href: "/appointments", label: "Randevularim" },
+];
+
 export function Navbar() {
   const [user, setUser] = useState<UserRead | null>(null);
   const router = useRouter();
@@ -30,6 +43,7 @@ export function Navbar() {
   }, []);
 
   const isVetUser = user?.role === "vet" || user?.role === "personel" || user?.role === "admin" || user?.role === "superadmin";
+  const authedLinks = isVetUser ? vetLinks : patientLinks;
 
   return (
     <header className="sticky top-0 z-30 border-b border-emerald-100/80 bg-white/90 backdrop-blur">
@@ -39,7 +53,7 @@ export function Navbar() {
         </Link>
 
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end md:gap-3">
-          {publicLinks.map((link) => (
+          {(user ? authedLinks : publicLinks).map((link) => (
             <Link
               key={link.href}
               href={link.href}
@@ -51,20 +65,6 @@ export function Navbar() {
 
           {user ? (
             <>
-              <Link
-                href="/appointments"
-                className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-700 md:px-3 md:text-sm"
-              >
-                Randevularim
-              </Link>
-              {isVetUser ? (
-                <Link
-                  href="/vet-dashboard"
-                  className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-700 md:px-3 md:text-sm"
-                >
-                  Vet Paneli
-                </Link>
-              ) : null}
               <button
                 type="button"
                 onClick={() => {

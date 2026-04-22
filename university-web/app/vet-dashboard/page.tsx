@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { ChangeEvent, useEffect, useState } from "react";
 import { Navbar } from "@/components/Navbar";
+import { VetDashboardTabs } from "@/components/VetDashboardTabs";
 import { getClinicSlug, getMyVetAppointments, getMyVetProfile, getMyVetSlots, updateMyVetProfile } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
 import { addDaysIsoDate, formatDateTime, getStatusLabel } from "@/lib/format";
 import { uploadVetPhoto } from "@/lib/supabase";
-import type { SlotResponse, UserRead, VetDetailResponse } from "@/lib/types";
+import type { AppointmentMeItem, SlotResponse, UserRead, VetDetailResponse } from "@/lib/types";
 
 function isVetRole(user: UserRead | null): boolean {
   return Boolean(user && ["vet", "personel", "admin", "superadmin"].includes(user.role));
@@ -17,6 +18,7 @@ export default function VetDashboardPage() {
   const [user, setUser] = useState<UserRead | null>(null);
   const [profile, setProfile] = useState<VetDetailResponse | null>(null);
   const [slots, setSlots] = useState<SlotResponse[]>([]);
+  const [appointments, setAppointments] = useState<AppointmentMeItem[]>([]);
   const [appointmentCount, setAppointmentCount] = useState(0);
   const [form, setForm] = useState({
     full_name: "",
@@ -60,7 +62,8 @@ export default function VetDashboardPage() {
 
         setProfile(profileResponse);
         setSlots(slotResponse.slots);
-        setAppointmentCount(appointments.length);
+        setAppointments(appointments);
+        setAppointmentCount(appointments.filter((item) => item.status === "scheduled").length);
         setForm({
           full_name: profileResponse.full_name ?? "",
           title: profileResponse.title ?? "",
@@ -126,12 +129,18 @@ export default function VetDashboardPage() {
     }
   }
 
+  const upcomingScheduledAppointments = appointments
+    .filter((item) => item.status === "scheduled")
+    .sort((left, right) => new Date(left.start_time).getTime() - new Date(right.start_time).getTime())
+    .slice(0, 5);
+
   return (
     <>
       <Navbar />
       <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900">Veteriner Paneli</h1>
         <p className="mt-2 text-sm text-slate-600">Kendi profilinizi, takviminizi ve randevu yogunlugunuzu buradan yonetin.</p>
+        <VetDashboardTabs />
 
         {isLoading ? <p className="mt-5 text-sm text-slate-600">Panel yukleniyor...</p> : null}
         {!isLoading && !isVetRole(user) ? (
@@ -150,7 +159,7 @@ export default function VetDashboardPage() {
                 <p className="mt-2 text-3xl font-bold text-slate-900">{slots.length}</p>
               </article>
               <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <p className="text-sm text-slate-500">Randevu sayisi</p>
+                <p className="text-sm text-slate-500">Aktif randevu</p>
                 <p className="mt-2 text-3xl font-bold text-slate-900">{appointmentCount}</p>
               </article>
               <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -217,9 +226,22 @@ export default function VetDashboardPage() {
               </form>
 
               <aside className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-semibold text-slate-900">Yaklasan Takvim</h2>
+                <h2 className="text-lg font-semibold text-slate-900">Yaklasan Randevular</h2>
                 <div className="mt-4 space-y-3">
-                  {slots.slice(0, 5).map((slot) => (
+                  {upcomingScheduledAppointments.map((appointment) => (
+                    <article key={appointment.appointment_id} className="rounded-xl bg-slate-50 p-3">
+                      <p className="text-sm font-medium text-slate-900">{formatDateTime(appointment.start_time)}</p>
+                      <p className="mt-1 text-xs text-slate-500">{appointment.service_name || "Hizmet belirtilmedi"}</p>
+                    </article>
+                  ))}
+                  {upcomingScheduledAppointments.length === 0 ? (
+                    <p className="text-sm text-slate-600">Yaklasan aktif randevu bulunmuyor.</p>
+                  ) : null}
+                </div>
+
+                <h3 className="mt-5 text-sm font-semibold text-slate-900">Yaklasan Musaitlik</h3>
+                <div className="mt-3 space-y-3">
+                  {slots.slice(0, 3).map((slot) => (
                     <article key={slot.id} className="rounded-xl bg-slate-50 p-3">
                       <p className="text-sm font-medium text-slate-900">{formatDateTime(slot.start_at)}</p>
                       <p className="mt-1 text-xs text-slate-500">{getStatusLabel(slot.status)}</p>
@@ -229,11 +251,11 @@ export default function VetDashboardPage() {
                 </div>
 
                 <div className="mt-5 flex flex-wrap gap-2">
+                  <Link href="/vet-dashboard/appointments" className="rounded-lg border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700">
+                    Randevulari Ac
+                  </Link>
                   <Link href="/vet-dashboard/slots" className="rounded-lg border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700">
                     Slotlari Yonet
-                  </Link>
-                  <Link href="/vet-dashboard/appointments" className="rounded-lg border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700">
-                    Randevular
                   </Link>
                 </div>
               </aside>

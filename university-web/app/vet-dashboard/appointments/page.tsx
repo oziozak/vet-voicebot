@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Navbar } from "@/components/Navbar";
+import { VetDashboardTabs } from "@/components/VetDashboardTabs";
 import { cancelVetAppointment, getClinicSlug, getMyVetAppointments } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
 import { formatDateTime, getStatusLabel } from "@/lib/format";
@@ -67,6 +68,7 @@ export default function VetDashboardAppointmentsPage() {
       <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900">Veteriner Randevulari</h1>
         <p className="mt-2 text-sm text-slate-600">Kendi uzerinizdeki randevulari goruntuleyin ve gerekirse iptal edin.</p>
+        <VetDashboardTabs />
 
         {!isLoading && !isVetRole(user) ? (
           <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Bu sayfa sadece vet/personel rollerine aciktir.</p>

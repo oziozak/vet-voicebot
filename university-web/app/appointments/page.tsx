@@ -29,6 +29,7 @@ export default function AppointmentsPage() {
       const user = await getSessionUser();
       if (!user) {
         setIsAuthed(false);
+        setAppointments([]);
         return;
       }
 
@@ -36,6 +37,8 @@ export default function AppointmentsPage() {
       const items = await getMyAppointments(getClinicSlug());
       setAppointments(items);
     } catch (err) {
+      setAppointments([]);
+      setIsAuthed(false);
       setError(err instanceof Error ? err.message : "Randevular yuklenemedi.");
     } finally {
       setIsLoading(false);

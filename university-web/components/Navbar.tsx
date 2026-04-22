@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { clearToken, getSessionUser } from "@/lib/auth";
 import type { UserRead } from "@/lib/types";
@@ -12,6 +13,7 @@ const publicLinks = [
 
 export function Navbar() {
   const [user, setUser] = useState<UserRead | null>(null);
+  const router = useRouter();
 
   useEffect(() => {
     let active = true;
@@ -68,6 +70,8 @@ export function Navbar() {
                 onClick={() => {
                   clearToken();
                   setUser(null);
+                  router.replace("/");
+                  router.refresh();
                 }}
                 className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-rose-50 hover:text-rose-700 md:px-3 md:text-sm"
               >

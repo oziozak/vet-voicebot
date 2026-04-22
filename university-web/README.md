@@ -17,6 +17,12 @@ Required variables:
 
 Do not commit `.env.local`.
 
+For real deployments:
+
+- use `university-web/.env.staging.example` as the staging public-variable reference
+- use `university-web/.env.production.example` as the production public-variable reference
+- keep backend and frontend environments aligned so `UNIVERSITY_WEB_URL` points to the same frontend hostname used by the public app
+
 ## Getting Started
 
 First, run the development server:

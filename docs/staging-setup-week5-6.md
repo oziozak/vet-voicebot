@@ -2,6 +2,13 @@
 
 This runbook sets up a separate staging environment with its own Supabase project.
 
+## 0) Branch readiness
+
+- Merge `university/ozan/week7-hardening` into `feature/university-mvp`.
+- Merge `feature/university-mvp` into `develop`.
+- Deploy staging from `develop`, not from the feature branch directly.
+- Before calling staging ready, re-check `docs/execution-plan-v2.md` and implement any rollout-critical university item that was missed or deferred.
+
 ## 1) Create a dedicated Supabase staging project
 
 - Region: EU (Frankfurt) to match production latency profile.
@@ -20,12 +27,31 @@ cp .env.staging.example .env.staging
 Fill `.env.staging` with staging values:
 - `APP_ENV=staging`
 - `DATABASE_URL` (Supabase Postgres URL, asyncpg format)
+- `PUBLIC_BASE_URL`
+- `ALLOWED_ORIGINS`
+- `ALLOWED_HOSTS`
+- `INTERNAL_METRICS_TOKEN`
+- `STRICT_TENANT_RESOLUTION=true`
 - `UNIVERSITY_FLOW_ENABLED=true`
 - `REBOOKING_SECRET`
 - `UNIVERSITY_WEB_URL` (staging frontend URL)
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_KEY`
 - core secrets (`SECRET_KEY`, `OPENAI_API_KEY`)
+- external providers used in staging:
+  - `GOOGLE_APPLICATION_CREDENTIALS`
+  - `VERIMOR_USERNAME`
+  - `VERIMOR_PASSWORD`
+  - `VERIMOR_HEADER`
+
+Prepare frontend staging env as well:
+
+- Use `university-web/.env.staging.example` as the public-variable reference.
+- Fill:
+  - `NEXT_PUBLIC_API_BASE_URL`
+  - `NEXT_PUBLIC_CLINIC_SLUG`
+  - `NEXT_PUBLIC_SUPABASE_URL`
+  - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 
 ## 3) Run staging preflight
 
@@ -83,3 +109,4 @@ Expected result:
 - Deploy backend using `.env.staging`.
 - Point staging frontend to staging backend API URL.
 - Confirm booking -> cancel -> rebook flow works end-to-end.
+- Confirm live staging uses real API data, not mock responses.

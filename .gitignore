@@ -22,3 +22,4 @@ gcloud-credentials.json
 .DS_Store
 .venv312/
 .env.staging
+.env.production

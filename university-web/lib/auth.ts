@@ -36,7 +36,7 @@ export async function loginJwt(email: string, password: string): Promise<JwtLogi
   form.set("username", email);
   form.set("password", password);
 
-  const response = await fetch(`${API_BASE_URL}/auth/jwt/login`, {
+  const response = await fetch(`${API_BASE_URL}/auth/bearer/login`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -45,6 +45,16 @@ export async function loginJwt(email: string, password: string): Promise<JwtLogi
   });
 
   if (!response.ok) {
+    const contentType = response.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const payload = (await response.json()) as { detail?: string | { msg?: string }[] };
+      if (typeof payload.detail === "string") {
+        throw new Error(payload.detail);
+      }
+      if (Array.isArray(payload.detail) && payload.detail[0]?.msg) {
+        throw new Error(payload.detail[0].msg);
+      }
+    }
     throw new Error("Giris basarisiz. E-posta veya sifreyi kontrol edin.");
   }
 

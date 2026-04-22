@@ -13,6 +13,7 @@ from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin
 from fastapi_users import exceptions as fastapi_users_exceptions
 from fastapi_users.authentication import (
     AuthenticationBackend,
+    BearerTransport,
     CookieTransport,
     JWTStrategy,
 )
@@ -36,6 +37,8 @@ cookie_transport = CookieTransport(
     cookie_httponly=True,              # Prevent JavaScript access
     cookie_samesite="lax",             # CSRF protection
 )
+
+bearer_transport = BearerTransport(tokenUrl="auth/bearer/login")
 
 def get_jwt_strategy() -> JWTStrategy:
     return JWTStrategy(secret=settings.SECRET_KEY, lifetime_seconds=3600)
@@ -186,9 +189,15 @@ custom_redirect_backend = CustomAuthBackend(
     get_strategy=get_jwt_strategy,
 )
 
+bearer_auth_backend = AuthenticationBackend(
+    name="bearer",
+    transport=bearer_transport,
+    get_strategy=get_jwt_strategy,
+)
+
 fastapi_users = FastAPIUsers[User, uuid.UUID](
     get_user_manager,
-    [custom_redirect_backend],
+    [custom_redirect_backend, bearer_auth_backend],
 )
 
 google_oauth_client = GoogleOAuth2(settings.GOOGLE_CLIENT_ID,

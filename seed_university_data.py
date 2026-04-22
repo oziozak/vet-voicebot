@@ -133,7 +133,6 @@ def _generate_slots(
 ) -> list[VetAvailabilitySlot]:
     """Generate `slots_per_day` 30-min slots per working day for the next `days_ahead` days."""
     slots = []
-    today = datetime.date.today()
     slot_times = [
         datetime.time(9, 0),
         datetime.time(10, 0),
@@ -142,6 +141,7 @@ def _generate_slots(
     ]
     tz = datetime.timezone.utc
 
+    today = datetime.date.today()
     for day_offset in range(1, days_ahead + 1):
         date = today + datetime.timedelta(days=day_offset)
         if date.weekday() >= 5:  # skip weekends
@@ -160,6 +160,49 @@ def _generate_slots(
                 )
             )
     return slots
+
+
+def _normalize_slot_dt(value: datetime.datetime) -> datetime.datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.timezone.utc)
+    return value.astimezone(datetime.timezone.utc)
+
+
+def _slot_key(start_at: datetime.datetime, end_at: datetime.datetime) -> tuple[str, str]:
+    return (_normalize_slot_dt(start_at).isoformat(), _normalize_slot_dt(end_at).isoformat())
+
+
+async def _top_up_future_slots(
+    db: AsyncSession,
+    *,
+    vet_id: uuid.UUID,
+    clinic_id: int,
+    days_ahead: int = 14,
+    slots_per_day: int = 4,
+) -> int:
+    """Add missing future slots for a vet without duplicating existing ones."""
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    future_window_end = now_utc + datetime.timedelta(days=days_ahead + 1)
+
+    existing_result = await db.execute(
+        select(VetAvailabilitySlot).where(
+            VetAvailabilitySlot.clinic_id == clinic_id,
+            VetAvailabilitySlot.vet_id == vet_id,
+            VetAvailabilitySlot.start_at >= now_utc,
+            VetAvailabilitySlot.start_at < future_window_end,
+        )
+    )
+    existing_slots = existing_result.scalars().all()
+    existing_ranges = {_slot_key(slot.start_at, slot.end_at) for slot in existing_slots}
+
+    created = 0
+    for slot in _generate_slots(vet_id, clinic_id, days_ahead=days_ahead, slots_per_day=slots_per_day):
+        if _slot_key(slot.start_at, slot.end_at) in existing_ranges:
+            continue
+        db.add(slot)
+        created += 1
+
+    return created
 
 
 async def seed(db: AsyncSession) -> None:
@@ -214,12 +257,6 @@ async def seed(db: AsyncSession) -> None:
             )
             db.add(vet)
             await db.flush()
-
-            slots = _generate_slots(vet.id, clinic.id)
-            for slot in slots:
-                db.add(slot)
-
-            print(f"  ✅ Veteriner: {vet.full_name} — {len(slots)} slot oluşturuldu")
         else:
             if vet_user:
                 if vet.user_id is None:
@@ -230,7 +267,12 @@ async def seed(db: AsyncSession) -> None:
                         f"  ⚠️ Veteriner farklı kullanıcıya bağlı ({vet.full_name}, user_id={vet.user_id}). "
                         "Mevcut bağ korunuyor."
                     )
-            print(f"  ℹ️  Veteriner zaten mevcut: {vet.full_name}")
+
+        created_slots = await _top_up_future_slots(db, vet_id=vet.id, clinic_id=clinic.id)
+        if created_slots:
+            print(f"  ✅ Veteriner: {vet.full_name} — {created_slots} ileri tarihli slot oluşturuldu")
+        else:
+            print(f"  ℹ️  Veteriner hazir: {vet.full_name} — mevcut ileri tarihli slotlar korundu")
 
     await db.commit()
     print("\n🎉 Seed tamamlandı.")

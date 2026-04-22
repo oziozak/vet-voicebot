@@ -8,7 +8,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
 from settings import settings
 # Doğru backend'leri ve şemaları import ediyoruz
-from auth import custom_redirect_backend, fastapi_users, get_user_manager, google_oauth_client
+from auth import bearer_auth_backend, custom_redirect_backend, fastapi_users, get_user_manager, google_oauth_client
 from fastapi_users import exceptions as fastapi_users_exceptions
 from database import User, get_async_session
 from schemas import ClinicCtx, RegisterUserCreate, UserRead, UserUpdate
@@ -21,6 +21,9 @@ router = APIRouter()
 # Bu kısım doğru, değişiklik yok.
 router.include_router(
     fastapi_users.get_auth_router(fastapi_users.authenticator.backends[0]), prefix="/auth/jwt", tags=["auth"]
+)
+router.include_router(
+    fastapi_users.get_auth_router(bearer_auth_backend), prefix="/auth/bearer", tags=["auth"]
 )
 router.include_router(
     fastapi_users.get_reset_password_router(), prefix="/auth", tags=["auth"]

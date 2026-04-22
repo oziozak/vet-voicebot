@@ -12,6 +12,30 @@ Current status:
 
 The remaining work is release alignment, environment setup, external integration verification, real-world staging validation, and controlled production cutover.
 
+## Current Infra State
+
+Current known infrastructure inventory:
+
+- Supabase projects visible:
+  - `vet-voicebot-production`
+  - `vet-voicebot-staging`
+  - `vionera-university-dev`
+- All visible Supabase projects are in `eu-central-1`.
+- Render services visible:
+  - `vet-voicebot` — Docker service, currently showing failed deploy
+  - `vet-db-new` — PostgreSQL 17, available
+  - `vet-redis` — Valkey 8, available
+- Vercel currently has no project created for `university-web`.
+
+Operational status from rollout work:
+
+- Local staging preflight passed.
+- Staging database connection worked.
+- Staging Alembic migrations were applied successfully.
+- Staging university seed ran successfully after fixing the seed query issue.
+- Render env variables are already configured.
+- Vercel env variables are not configured yet.
+
 ## Branch Strategy
 
 Use a standard release flow instead of deploying from the feature branch directly.
@@ -125,6 +149,55 @@ If staging reveals bugs:
 - fix on `feature/university-mvp`
 - merge forward into `develop`
 - re-run staging validation
+
+## Deferred Engineering Issues
+
+These issues are important, but they are intentionally deferred until after staging rollout unless one of them blocks deployment or causes real failures.
+
+- Scheduler singleton risk:
+  - `main.py` starts the scheduler during app lifespan.
+  - `Dockerfile` defaults to `WORKERS=4`.
+  - This can cause scheduled jobs to run multiple times in production unless the scheduler is isolated or workers are constrained.
+- `database.py` is too large and too coupled:
+  - engine/session setup, models, auth DB integration, and query helpers are all mixed in one file.
+  - Not an immediate blocker, but it increases maintenance risk.
+- Pydantic v2 drift:
+  - old `class Config` / `orm_mode` and `max_items` usage still exist and produce warnings in test runs.
+  - Should be cleaned before major dependency upgrades.
+- Dependency bloat:
+  - dependency list is large and has overlapping packages.
+  - Needs audit and trimming after rollout stabilization.
+
+Tracking rule:
+
+- Do not forget these items after rollout work.
+- Keep them in the post-staging / post-launch engineering backlog.
+- If any one of them becomes a real staging or production blocker, fix it immediately instead of deferring it.
+
+## Immediate Next Steps
+
+From the current infrastructure state, the next deployment tasks are:
+
+1. Backend staging on Render:
+   - use the existing `vet-voicebot` service instead of creating a new backend service unless Render settings are unusable
+   - inspect the failed deploy logs first
+   - confirm the service points to the correct repo and branch (`develop`)
+   - confirm Docker deploy settings match the repo layout
+   - redeploy using the staging environment variables already configured in Render
+2. Frontend staging on Vercel:
+   - create a new Vercel project from the repo
+   - set the project root to `university-web`
+   - configure staging env vars:
+     - `NEXT_PUBLIC_API_BASE_URL`
+     - `NEXT_PUBLIC_CLINIC_SLUG`
+     - `NEXT_PUBLIC_SUPABASE_URL`
+     - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - deploy from `develop`
+3. Live staging validation:
+   - verify backend `/health` and `/health/detailed`
+   - verify frontend can list vets and slots
+   - verify booking, patient cancel, vet cancel, and rebooking
+   - run the load test and confirm the expected single-winner booking result
 
 ## Production Rollout
 

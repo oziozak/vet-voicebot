@@ -4,6 +4,7 @@ from urllib.parse import quote_plus
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import lazyload
 
 from database import Appointment, RebookingToken, Vet, VetAvailabilitySlot
 from services.token_utils import sign_rebooking_token
@@ -51,6 +52,7 @@ def _build_rebooking_url(signed_token: str) -> str:
 async def _lock_appointment(db: AsyncSession, appointment_id: int) -> Appointment:
     appt_result = await db.execute(
         select(Appointment)
+        .options(lazyload("*"))
         .where(Appointment.id == appointment_id)
         .with_for_update()
     )

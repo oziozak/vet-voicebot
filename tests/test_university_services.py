@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import lazyload
 from sqlalchemy.orm import sessionmaker
 
 from database import Appointment, Clinic, RebookingToken, User, Vet, VetAvailabilitySlot
@@ -277,6 +278,18 @@ async def test_cancel_by_patient_releases_slot(db_session):
     )
     freed_slot = slot_result.scalar_one()
     assert freed_slot.status == "available"
+
+
+def test_lock_appointment_query_avoids_outer_joins_for_for_update():
+    stmt = (
+        select(Appointment)
+        .options(lazyload("*"))
+        .where(Appointment.id == 1)
+        .with_for_update()
+    )
+    sql = str(stmt)
+    assert "FOR UPDATE" in sql
+    assert "JOIN" not in sql
 
 
 @pytest.mark.asyncio

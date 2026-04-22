@@ -295,6 +295,68 @@ async def test_list_my_university_appointments_returns_authenticated_user_bookin
 
 
 @pytest.mark.asyncio
+async def test_cancel_by_patient_route_succeeds_after_route_reads_open_transaction(db_session, monkeypatch):
+    _reset_university_rate_limiter_for_tests()
+    clinic, vet, slot = await _seed_public_university_vet(db_session)
+
+    current_user = User(
+        email=f"patient-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=None,
+        is_verified=True,
+        phone_number="05345629972",
+        full_name="Logged In Patient",
+    )
+    db_session.add(current_user)
+    await db_session.commit()
+    await db_session.refresh(current_user)
+
+    def _discard_task(coro, task_name: str) -> None:
+        coro.close()
+
+    monkeypatch.setattr(university_appointments, "_safe_task", _discard_task)
+
+    booking_response = await university_appointments.create_university_booking(
+        clinic_slug=clinic.slug,
+        payload=UniversityBookingRequest(
+            vet_id=vet.id,
+            slot_id=slot.id,
+            owner_name="Logged In Patient",
+            owner_phone="05345629972",
+            owner_email=current_user.email,
+            pet_name="Boncuk",
+            pet_species="Kedi",
+            service_name="Genel muayene",
+        ),
+        current_user=current_user,
+        db=db_session,
+    )
+
+    response = await university_appointments.cancel_university_appointment_by_patient(
+        clinic_slug=clinic.slug,
+        appointment_id=booking_response.appointment_id,
+        payload=SimpleNamespace(reason="test"),
+        current_user=current_user,
+        db=db_session,
+    )
+
+    assert response.appointment_id == booking_response.appointment_id
+
+    appointment_result = await db_session.execute(
+        select(Appointment).where(Appointment.id == booking_response.appointment_id)
+    )
+    appointment = appointment_result.unique().scalar_one()
+    assert appointment.status == "cancelled_by_patient"
+
+    slot_result = await db_session.execute(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot.id)
+    )
+    updated_slot = slot_result.scalar_one()
+    assert updated_slot.status == "available"
+
+
+@pytest.mark.asyncio
 async def test_vet_cannot_delete_booked_slot(db_session):
     clinic = Clinic(
         slug=f"univ-{uuid.uuid4().hex[:8]}",

@@ -102,6 +102,12 @@ def _safe_task(coro, task_name: str) -> None:
     asyncio.create_task(_runner())
 
 
+async def _prepare_transaction_boundary(db: AsyncSession) -> None:
+    """Clear implicit request-scoped transactions before service-layer db.begin()."""
+    if db.in_transaction():
+        await db.commit()
+
+
 async def _send_booking_side_effects(
     *,
     clinic: Clinic,
@@ -140,7 +146,7 @@ async def _send_booking_side_effects(
 
 async def _resolve_patient_phone(db: AsyncSession, user_id) -> str | None:
     user_result = await db.execute(select(User).where(User.id == user_id))
-    user = user_result.scalar_one_or_none()
+    user = user_result.unique().scalar_one_or_none()
     return user.phone_number if user else None
 
 
@@ -198,12 +204,10 @@ async def create_university_booking(
             clinic_id=clinic.id,
             name=payload.owner_name,
         )
-    # Guest-user lookup/refresh can leave the request-scoped session inside an
-    # implicit transaction. Clear that before entering the booking service's
-    # explicit transaction block, otherwise SQLAlchemy raises
-    # "A transaction is already begun on this Session."
-    if db.in_transaction():
-        await db.commit()
+    # Route-level reads and user lookup can leave the request-scoped session in
+    # an implicit transaction. Clear that before entering the booking service's
+    # explicit transaction block.
+    await _prepare_transaction_boundary(db)
     try:
         appointment = await book_appointment(
             db=db,
@@ -268,6 +272,7 @@ async def cancel_university_appointment_by_vet(
     if not appointment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
+    await _prepare_transaction_boundary(db)
     try:
         _token, _signed, rebooking_url = await cancel_by_vet(
             db=db,
@@ -322,6 +327,7 @@ async def cancel_university_appointment_by_patient(
     if not appointment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
+    await _prepare_transaction_boundary(db)
     try:
         appt = await cancel_by_patient(
             db=db,
@@ -341,7 +347,7 @@ async def cancel_university_appointment_by_patient(
             vet_phone = vet.phone
             if not vet_phone and vet.user_id:
                 vet_user_result = await db.execute(select(User).where(User.id == vet.user_id))
-                vet_user = vet_user_result.scalar_one_or_none()
+                vet_user = vet_user_result.unique().scalar_one_or_none()
                 vet_phone = vet_user.phone_number if vet_user else None
 
     async def _after_patient_cancel():
@@ -421,6 +427,7 @@ async def rebook_university_appointment(
     if int(claims["clinic_id"]) != clinic.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Token clinic mismatch")
 
+    await _prepare_transaction_boundary(db)
     try:
         appointment = await rebook_with_token(
             db=db,

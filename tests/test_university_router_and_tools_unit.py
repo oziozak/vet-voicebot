@@ -1,5 +1,6 @@
 import datetime
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,16 @@ class _SessionCtx:
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
+
+
+def test_main_includes_university_slots_before_university_vets_router():
+    main_source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    slots_include = "app.include_router(university_slots.router)"
+    vets_include = "app.include_router(university_vets.router)"
+
+    assert slots_include in main_source
+    assert vets_include in main_source
+    assert main_source.index(slots_include) < main_source.index(vets_include)
 
 
 async def _seed_public_university_vet(db_session):

@@ -2,7 +2,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TypedDict
 
 import httpx
 from dotenv import load_dotenv
@@ -16,6 +16,17 @@ _UCS2_SINGLE_SEGMENT_LIMIT = 70
 # Ensure .env is loaded even if the process cwd/import order differs (e.g., uvicorn reload).
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(dotenv_path=_PROJECT_ROOT / ".env")
+
+
+class VerimorSmsResult(TypedDict):
+    success: bool
+    accepted: bool
+    provider: str
+    destination: str | None
+    campaign_id: str | None
+    http_status: int | None
+    error_message: str | None
+    raw_response: str | None
 
 
 def _normalize_tr_phone(raw: str | None) -> Optional[str]:
@@ -71,14 +82,36 @@ def _warn_if_multisegment_sms(message: str, datacoding: int) -> None:
         )
 
 
-def send_sms(phone: str, message: str) -> bool:
+def _result(
+    *,
+    success: bool,
+    accepted: bool,
+    destination: str | None,
+    campaign_id: str | None = None,
+    http_status: int | None = None,
+    error_message: str | None = None,
+    raw_response: str | None = None,
+) -> VerimorSmsResult:
+    return {
+        "success": success,
+        "accepted": accepted,
+        "provider": "verimor",
+        "destination": destination,
+        "campaign_id": campaign_id,
+        "http_status": http_status,
+        "error_message": error_message,
+        "raw_response": raw_response,
+    }
+
+
+def send_sms_result(phone: str, message: str) -> VerimorSmsResult:
     """
     Send SMS via Verimor.
     Reads credentials from env:
       - VERIMOR_USERNAME
       - VERIMOR_PASSWORD
       - VERIMOR_HEADER (source_addr)
-    Returns True on success, False otherwise.
+    Returns structured result with acceptance / error details.
     """
     username = os.getenv("VERIMOR_USERNAME")
     password = os.getenv("VERIMOR_PASSWORD")
@@ -93,12 +126,22 @@ def send_sms(phone: str, message: str) -> bool:
         if not source_addr:
             missing.append("VERIMOR_HEADER")
         logger.error("❌ Verimor credentials missing: %s", ",".join(missing))
-        return False
+        return _result(
+            success=False,
+            accepted=False,
+            destination=None,
+            error_message=f"Missing credentials: {','.join(missing)}",
+        )
 
     dest = _normalize_tr_phone(phone)
     if not dest:
         logger.warning("⚠️ Verimor SMS skipped: invalid phone format: %r", phone)
-        return False
+        return _result(
+            success=False,
+            accepted=False,
+            destination=None,
+            error_message=f"Invalid phone format: {phone!r}",
+        )
 
     datacoding = _select_datacoding(message)
     _warn_if_multisegment_sms(message, datacoding)
@@ -115,23 +158,74 @@ def send_sms(phone: str, message: str) -> bool:
         with httpx.Client(timeout=10.0) as client:
             resp = client.post(VERIMOR_ENDPOINT, json=payload)
         if resp.status_code != 200:
-            logger.error("❌ Verimor SMS HTTP %s: %s", resp.status_code, resp.text[:500])
-            return False
+            body = resp.text[:500]
+            logger.error("❌ Verimor SMS HTTP %s: dest=%s body=%s", resp.status_code, dest, body)
+            return _result(
+                success=False,
+                accepted=False,
+                destination=dest,
+                http_status=resp.status_code,
+                error_message=body,
+                raw_response=body,
+            )
 
         # Response schema can vary; treat HTTP 200 as success unless it explicitly signals an error.
         try:
             data = resp.json()
         except Exception:
-            logger.info("✅ Verimor SMS sent (HTTP 200, non-JSON response).")
-            return True
+            campaign_id = resp.text.strip() or None
+            logger.info("✅ Verimor SMS accepted: dest=%s campaign_id=%s", dest, campaign_id)
+            return _result(
+                success=True,
+                accepted=True,
+                destination=dest,
+                campaign_id=campaign_id,
+                http_status=resp.status_code,
+                raw_response=resp.text[:500],
+            )
 
         # Heuristic: if API returns an 'error' or 'errors' field, treat as failure.
         if isinstance(data, dict) and (data.get("error") or data.get("errors")):
-            logger.error("❌ Verimor SMS API error response: %s", str(data)[:500])
-            return False
+            rendered = str(data)[:500]
+            logger.error("❌ Verimor SMS API error response: dest=%s body=%s", dest, rendered)
+            return _result(
+                success=False,
+                accepted=False,
+                destination=dest,
+                http_status=resp.status_code,
+                error_message=rendered,
+                raw_response=rendered,
+            )
 
-        logger.info("✅ Verimor SMS sent: dest=%s", dest)
-        return True
+        campaign_id = None
+        if isinstance(data, dict):
+            campaign_id = (
+                data.get("campaign_id")
+                or data.get("campaignId")
+                or data.get("id")
+                or data.get("message_id")
+            )
+        logger.info("✅ Verimor SMS accepted: dest=%s campaign_id=%s", dest, campaign_id)
+        return _result(
+            success=True,
+            accepted=True,
+            destination=dest,
+            campaign_id=str(campaign_id) if campaign_id is not None else None,
+            http_status=resp.status_code,
+            raw_response=str(data)[:500],
+        )
     except Exception as e:
-        logger.error("❌ Verimor SMS send failed: %s", e, exc_info=True)
-        return False
+        logger.error("❌ Verimor SMS send failed: dest=%s error=%s", dest, e, exc_info=True)
+        return _result(
+            success=False,
+            accepted=False,
+            destination=dest,
+            error_message=str(e),
+        )
+
+
+def send_sms(phone: str, message: str) -> bool:
+    """
+    Backward-compatible bool wrapper.
+    """
+    return send_sms_result(phone, message)["success"]

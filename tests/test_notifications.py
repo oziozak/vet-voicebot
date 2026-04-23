@@ -20,7 +20,7 @@ async def test_send_sms_calls_twilio_client_correctly(mocker):
     mock_io_call = mocker.patch(
         "notifications._send_sms_io",
         new_callable=AsyncMock,
-        return_value={"success": True},
+        return_value={"success": True, "accepted": True, "campaign_id": "123"},
     )
 
     test_phone_number = "+905551234567"

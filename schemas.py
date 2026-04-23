@@ -170,6 +170,8 @@ class VetCancelResponse(BaseModel):
     appointment_id: int
     rebooking_url: str
     sms_sent: bool
+    sms_attempted: bool = False
+    sms_status: str | None = None
 
 
 # --- University MVP: Rebooking ---
@@ -240,6 +242,8 @@ class UniversityCancelByPatientRequest(BaseModel):
 class CancelByPatientResponse(BaseModel):
     appointment_id: int
     sms_sent: bool
+    sms_attempted: bool = False
+    sms_status: str | None = None
 
 
 class RebookValidateResponse(BaseModel):

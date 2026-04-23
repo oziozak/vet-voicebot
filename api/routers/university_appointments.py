@@ -299,7 +299,13 @@ async def cancel_university_appointment_by_vet(
             await google_calendar_client.cancel_calendar_event_only(_clinic_to_ctx(clinic), event_id)
 
     _safe_task(_after_cancel(), task_name=f"cancel_by_vet_side_effects:{appointment_id}")
-    return VetCancelResponse(appointment_id=appointment_id, rebooking_url=rebooking_url, sms_sent=bool(patient_phone))
+    return VetCancelResponse(
+        appointment_id=appointment_id,
+        rebooking_url=rebooking_url,
+        sms_sent=bool(patient_phone),
+        sms_attempted=bool(patient_phone),
+        sms_status="queued" if patient_phone else "skipped_no_phone",
+    )
 
 
 @router.post(
@@ -355,7 +361,12 @@ async def cancel_university_appointment_by_patient(
             await send_sms(vet_phone, patient_cancellation_to_vet_sms(), fire_and_forget=False)
 
     _safe_task(_after_patient_cancel(), task_name=f"cancel_by_patient_side_effects:{appointment_id}")
-    return CancelByPatientResponse(appointment_id=appointment_id, sms_sent=bool(vet_phone))
+    return CancelByPatientResponse(
+        appointment_id=appointment_id,
+        sms_sent=bool(vet_phone),
+        sms_attempted=bool(vet_phone),
+        sms_status="queued" if vet_phone else "skipped_no_phone",
+    )
 
 
 @router.get("/rebook/validate", summary="Validate rebooking token", response_model=RebookValidateResponse)

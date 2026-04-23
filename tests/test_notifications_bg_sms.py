@@ -12,7 +12,7 @@ async def test_send_sms_fire_and_forget(monkeypatch):
     async def fake_io(to, body, event_type="sms_send"):
         sent["count"] += 1
         assert event_type == "sms_send"
-        return {"success": True}
+        return {"success": True, "accepted": True, "campaign_id": "123"}
 
     # IO çağrısını stub'la
     monkeypatch.setattr(notifications, "_send_sms_io", fake_io)

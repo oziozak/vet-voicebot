@@ -6,7 +6,7 @@ import logging
 from sqlalchemy import select
 
 from database import PendingNotification, SessionLocal
-from services.verimor_sms import send_sms as verimor_send_sms
+from services.verimor_sms import send_sms_result as verimor_send_sms_result
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,7 @@ def _now_utc() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-async def enqueue_sms_notification(*, event_type: str, to_number: str, body: str) -> None:
+async def enqueue_sms_notification(*, event_type: str, to_number: str, body: str) -> int:
     payload = {"to_number": to_number, "body": body}
     async with SessionLocal() as db:
         row = PendingNotification(
@@ -30,6 +30,14 @@ async def enqueue_sms_notification(*, event_type: str, to_number: str, body: str
         )
         db.add(row)
         await db.commit()
+        await db.refresh(row)
+        logger.info(
+            "🧾 SMS retry queued: id=%s event_type=%s to=%s",
+            row.id,
+            event_type,
+            to_number,
+        )
+        return row.id
 
 
 async def process_pending_sms_notifications(batch_size: int = 50) -> int:
@@ -57,13 +65,22 @@ async def process_pending_sms_notifications(batch_size: int = 50) -> int:
                 payload = json.loads(row.payload_json)
                 to_number = payload.get("to_number")
                 body = payload.get("body")
-                ok = await asyncio.to_thread(verimor_send_sms, to_number, body)
-            except Exception:
-                ok = False
+                result_meta = await asyncio.to_thread(verimor_send_sms_result, to_number, body)
+            except Exception as exc:
+                result_meta = {
+                    "success": False,
+                    "accepted": False,
+                    "provider": "verimor",
+                    "destination": None,
+                    "campaign_id": None,
+                    "http_status": None,
+                    "error_message": str(exc),
+                    "raw_response": None,
+                }
 
             row.attempts = int(row.attempts or 0) + 1
             row.updated_at = now
-            if ok:
+            if result_meta["success"]:
                 row.status = "sent"
                 row.next_retry_at = now
             else:
@@ -72,6 +89,19 @@ async def process_pending_sms_notifications(batch_size: int = 50) -> int:
                 else:
                     row.status = "pending"
                     row.next_retry_at = now + datetime.timedelta(minutes=2 ** (row.attempts - 1))
+            logger.info(
+                "notification_worker sms row id=%s event_type=%s attempt=%s status=%s ok=%s accepted=%s "
+                "campaign_id=%s http_status=%s error=%s",
+                row.id,
+                row.event_type,
+                row.attempts,
+                row.status,
+                result_meta.get("success"),
+                result_meta.get("accepted"),
+                result_meta.get("campaign_id"),
+                result_meta.get("http_status"),
+                result_meta.get("error_message"),
+            )
 
         if processed:
             await db.commit()

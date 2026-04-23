@@ -130,9 +130,12 @@ def test_vet_cancel_response_accepts_fields():
         appointment_id=456,
         rebooking_url="https://university.example/rebook?token=signed-token",
         sms_sent=True,
+        sms_attempted=True,
+        sms_status="queued",
     )
     assert resp.appointment_id == 456
     assert resp.sms_sent is True
+    assert resp.sms_status == "queued"
 
 
 def test_rebook_response_accepts_required_fields():
@@ -177,7 +180,12 @@ def test_new_university_schema_models_instantiate():
     )
     delete_resp = SlotDeleteResponse(deleted=True, slot_id=uuid4())
     cancel_req = UniversityCancelByPatientRequest(reason=None)
-    cancel_resp = CancelByPatientResponse(appointment_id=1, sms_sent=True)
+    cancel_resp = CancelByPatientResponse(
+        appointment_id=1,
+        sms_sent=True,
+        sms_attempted=True,
+        sms_status="queued",
+    )
     validate_resp = RebookValidateResponse(
         valid=True,
         clinic_id=1,
@@ -196,6 +204,7 @@ def test_new_university_schema_models_instantiate():
     assert delete_resp.deleted is True
     assert cancel_req.reason is None
     assert cancel_resp.sms_sent is True
+    assert cancel_resp.sms_status == "queued"
     assert validate_resp.valid is True
 
 

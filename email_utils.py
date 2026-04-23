@@ -105,17 +105,17 @@ async def send_password_reset_email(
     except FileNotFoundError:
         logger.warning("Template file templates/password_reset_email.html not found, using fallback")
         html_content = f"""
-        <html><body>
-        <p>Parola sifirlama linkiniz:</p>
+        <html lang="tr"><head><meta charset="UTF-8"></head><body>
+        <p>Şifre sıfırlama bağlantınız:</p>
         <p><a href='{reset_url}'>{reset_url}</a></p>
-        <p>Bu link 24 saat gecerlidir.</p>
+        <p>Bu link 24 saat geçerlidir.</p>
         </body></html>
         """
 
     message = Mail(
         from_email=(settings.SENDGRID_FROM_EMAIL, settings.SENDGRID_FROM_NAME),
         to_emails=email,
-        subject="Parola Sifirlama Talebi",
+        subject="Şifre Sıfırlama Talebi",
         html_content=html_content
     )
 

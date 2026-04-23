@@ -80,6 +80,12 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
     reset_password_token_secret = settings.SECRET_KEY
     verification_token_secret = settings.SECRET_KEY
 
+    async def validate_password(self, password: str, user) -> None:
+        if len(password) < 8:
+            raise fastapi_users_exceptions.InvalidPasswordException(
+                reason="Şifre en az 8 karakter olmalıdır."
+            )
+
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered.")
 

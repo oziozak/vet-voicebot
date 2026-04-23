@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 import { Navbar } from "@/components/Navbar";
 import { resetPassword } from "@/lib/auth";
 
@@ -20,6 +20,7 @@ export default function ResetPasswordPage() {
 }
 
 function ResetPasswordContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const token = searchParams.get("token") ?? "";
 
@@ -28,6 +29,20 @@ function ResetPasswordContent() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!success) {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      router.push("/login");
+    }, 2000);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [router, success]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -53,7 +68,7 @@ function ResetPasswordContent() {
 
     try {
       await resetPassword(token, password);
-      setSuccess("Şifreniz başarıyla güncellendi. Artık yeni şifrenizle giriş yapabilirsiniz.");
+      setSuccess("Şifreniz başarıyla güncellendi. Giriş sayfasına yönlendiriliyorsunuz...");
       setPassword("");
       setConfirmPassword("");
     } catch (err) {
@@ -88,6 +103,7 @@ function ResetPasswordContent() {
             onChange={(event) => setPassword(event.target.value)}
             className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
             placeholder="En az 8 karakter"
+            minLength={8}
             required
           />
         </div>
@@ -102,6 +118,7 @@ function ResetPasswordContent() {
             onChange={(event) => setConfirmPassword(event.target.value)}
             className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
             placeholder="Yeni şifreyi tekrar yazın"
+            minLength={8}
             required
           />
         </div>

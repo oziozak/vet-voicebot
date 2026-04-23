@@ -86,6 +86,18 @@ class UserManager(UUIDIDMixin, BaseUserManager[User, uuid.UUID]):
                 reason="Şifre en az 8 karakter olmalıdır."
             )
 
+        existing_hash = getattr(user, "hashed_password", None)
+        if existing_hash:
+            try:
+                is_same_password, _ = self.password_helper.verify_and_update(password, existing_hash)
+            except Exception:
+                is_same_password = False
+
+            if is_same_password:
+                raise fastapi_users_exceptions.InvalidPasswordException(
+                    reason="Yeni şifre mevcut şifre ile aynı olamaz."
+                )
+
     async def on_after_register(self, user: User, request: Optional[Request] = None):
         logger.info(f"User {user.id} has registered.")
 

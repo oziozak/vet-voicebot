@@ -3,6 +3,19 @@ Updated: 2026-03-09
 
 This checklist is the final go/no-go gate for the university veterinary launch.
 
+Current staging status as of 2026-04-23:
+
+- PASS: user registration / login
+- PASS: booking
+- PASS: patient cancel
+- PASS: vet cancel
+- PASS: rebooking
+- PASS: cancelled-slot reuse
+- PASS: concurrency / single-winner slot booking
+- PASS: Google Calendar create flow
+- BLOCKED: Verimor SMS delivery (`HTTP 401 Geçersiz kullanıcı adı/şifre`)
+- NOT READY: production launch
+
 ---
 
 ## 1) Branch + Baseline
@@ -99,6 +112,12 @@ Pass criteria:
 2. Turkish SMS text renders correctly.
 3. Google Calendar event is created and later cleaned up correctly on cancellation.
 4. No raw DB exceptions are returned from booking, cancellation, or rebooking flows.
+
+Current staging evidence:
+
+1. Google Calendar create flow is passing in staging as of 2026-04-23.
+2. SMS is currently failing in staging because Verimor returns `401 Geçersiz kullanıcı adı/şifre`.
+3. Do not mark this gate PASS until one booking SMS and one cancellation / rebooking SMS are actually received or at least accepted by Verimor with a campaign ID.
 
 ---
 

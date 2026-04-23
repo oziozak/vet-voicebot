@@ -10,6 +10,13 @@ Current status:
 - Staging and production preflight scripts already exist.
 - Production runbook, staging runbook, and rollback plan already exist.
 
+Staging status as of 2026-04-23:
+- Backend staging is live on Render.
+- Frontend staging is live on Vercel.
+- Core university booking flow has been validated end-to-end in staging.
+- Google Calendar staging integration is now working.
+- Verimor SMS staging integration is still blocked by provider authentication failure.
+
 The remaining work is release alignment, environment setup, external integration verification, real-world staging validation, and controlled production cutover.
 
 ## Current Infra State
@@ -33,8 +40,40 @@ Operational status from rollout work:
 - Staging database connection worked.
 - Staging Alembic migrations were applied successfully.
 - Staging university seed ran successfully after fixing the seed query issue.
-- Render env variables are already configured.
-- Vercel env variables are not configured yet.
+- Render env variables are configured and staging deploy is live.
+- Vercel env variables are configured and staging deploy is live.
+
+## Current Staging Validation Status
+
+Validated in staging on 2026-04-22 through 2026-04-23:
+
+- User registration works.
+- User login works.
+- Vet list and slot list load from live backend APIs.
+- Booking works.
+- Patient appointment list works.
+- Patient cancellation works.
+- Cancelled slot becomes bookable again.
+- Double-booking protection works.
+- Vet login and vet dashboard work.
+- Vet cancellation works.
+- Rebooking link generation works.
+- Rebooking flow works.
+- Rebooking token one-time behavior has been exercised in staging.
+- Google Calendar event creation works.
+
+Confirmed UX / behavior notes:
+
+- Vet dashboard active appointment count now reflects scheduled appointments rather than historical cancelled rows.
+- Vet users now see role-specific navigation rather than patient navigation.
+- Slot management is intentionally limited to the current vet's own slots.
+- Booked slots are intentionally not deletable from slot management.
+
+Open blockers before production readiness:
+
+- Verimor SMS is still failing in staging with `HTTP 401 Geçersiz kullanıcı adı/şifre`.
+- `sms_sent` semantics were made more truthful in code, but live SMS delivery still depends on correcting provider credentials/policy.
+- Production-specific preflight, DNS, and stakeholder UAT are still pending.
 
 ## Branch Strategy
 
@@ -140,6 +179,24 @@ Required staging scenarios:
 - verify Turkish SMS text renders correctly
 - verify Vapi full flow completes without raw server errors
 
+Current staging result:
+
+- Passed:
+  - list vets
+  - list slots
+  - create booking
+  - cancel by patient
+  - cancel by vet
+  - rebook with valid token
+  - reject / invalidate reused rebooking token in real flow
+  - verify appointment appears in patient and vet views
+  - verify Google Calendar event creation works
+  - verify concurrency / single-winner booking behavior
+- Still blocked:
+  - SMS delivery through Verimor
+  - any launch claim that depends on real SMS arrival
+  - production go/no-go
+
 Required load-test result:
 - `1 success`
 - `49 slot_unavailable`
@@ -176,28 +233,24 @@ Tracking rule:
 
 ## Immediate Next Steps
 
-From the current infrastructure state, the next deployment tasks are:
+From the current staging state, the next tasks are:
 
-1. Backend staging on Render:
-   - use the existing `vet-voicebot` service instead of creating a new backend service unless Render settings are unusable
-   - inspect the failed deploy logs first
-   - confirm the service points to the correct repo and branch (`develop`)
-   - confirm Docker deploy settings match the repo layout
-   - redeploy using the staging environment variables already configured in Render
-2. Frontend staging on Vercel:
-   - create a new Vercel project from the repo
-   - set the project root to `university-web`
-   - configure staging env vars:
-     - `NEXT_PUBLIC_API_BASE_URL`
-     - `NEXT_PUBLIC_CLINIC_SLUG`
-     - `NEXT_PUBLIC_SUPABASE_URL`
-     - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - deploy from `develop`
-3. Live staging validation:
-   - verify backend `/health` and `/health/detailed`
-   - verify frontend can list vets and slots
-   - verify booking, patient cancel, vet cancel, and rebooking
-   - run the load test and confirm the expected single-winner booking result
+1. Fix Verimor staging credentials / policy:
+   - verify `VERIMOR_USERNAME`
+   - verify `VERIMOR_PASSWORD`
+   - verify `VERIMOR_HEADER`
+   - confirm with Verimor support whether any account policy or sender-header change is required
+2. Retest SMS in staging after credentials are corrected:
+   - booking confirmation SMS
+   - vet cancellation SMS with rebooking link
+   - rebooking confirmation SMS
+3. Confirm the new structured SMS logs in Render:
+   - `accepted`
+   - `campaign_id`
+   - `http_status`
+   - retry queue IDs
+4. Re-run final staging smoke checks once SMS is fixed.
+5. Only then move to production env review and launch gate.
 
 ## Production Rollout
 

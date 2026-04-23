@@ -110,3 +110,25 @@ Expected result:
 - Point staging frontend to staging backend API URL.
 - Confirm booking -> cancel -> rebook flow works end-to-end.
 - Confirm live staging uses real API data, not mock responses.
+
+## 9) Current Staging Findings (2026-04-23)
+
+Validated working:
+- registration and login
+- vet list and slot list
+- booking
+- patient cancellation
+- vet cancellation
+- rebooking
+- cancelled-slot reuse
+- double-booking protection
+- Google Calendar event creation
+
+Still blocked:
+- Verimor SMS delivery
+
+Observed staging log result for SMS:
+- Verimor request is being made from Render
+- provider currently returns `HTTP 401 Geçersiz kullanıcı adı/şifre`
+- retry queue is working
+- live delivery should not be considered verified until Verimor credentials / policy are corrected

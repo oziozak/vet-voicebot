@@ -6,7 +6,7 @@ import { VetDashboardTabs } from "@/components/VetDashboardTabs";
 import { cancelVetAppointment, getClinicSlug, getMyVetAppointments } from "@/lib/api";
 import { getSessionUser } from "@/lib/auth";
 import { formatDateTime, getStatusLabel } from "@/lib/format";
-import type { AppointmentMeItem, UserRead } from "@/lib/types";
+import type { AppointmentMeItem, UserRead, VetCancelResponse } from "@/lib/types";
 
 function isVetRole(user: UserRead | null): boolean {
   return Boolean(user && ["vet", "personel", "admin", "superadmin"].includes(user.role));
@@ -16,6 +16,7 @@ export default function VetDashboardAppointmentsPage() {
   const [user, setUser] = useState<UserRead | null>(null);
   const [appointments, setAppointments] = useState<AppointmentMeItem[]>([]);
   const [error, setError] = useState("");
+  const [cancelResult, setCancelResult] = useState<VetCancelResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   async function loadAppointments() {
@@ -53,12 +54,24 @@ export default function VetDashboardAppointmentsPage() {
     if (!window.confirm("Bu randevuyu iptal etmek istediginize emin misiniz? Hastaya yeniden rezervasyon linki gonderilecektir.")) return;
 
     setError("");
+    setCancelResult(null);
 
     try {
-      await cancelVetAppointment(getClinicSlug(), appointmentId);
+      const result = await cancelVetAppointment(getClinicSlug(), appointmentId);
+      setCancelResult(result);
       await loadAppointments();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Randevu iptal edilemedi.");
+    }
+  }
+
+  async function handleCopyRebookingUrl() {
+    if (!cancelResult?.rebooking_url) return;
+
+    try {
+      await navigator.clipboard.writeText(cancelResult.rebooking_url);
+    } catch {
+      setError("Rebooking linki panoya kopyalanamadi.");
     }
   }
 
@@ -74,6 +87,35 @@ export default function VetDashboardAppointmentsPage() {
           <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Bu sayfa sadece vet/personel rollerine aciktir.</p>
         ) : null}
         {error ? <p className="mt-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
+        {cancelResult ? (
+          <section className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+            <p className="font-semibold">Randevu iptal edildi.</p>
+            <p className="mt-1">
+              Rebooking linki olusturuldu.
+              {cancelResult.sms_sent ? " Hastaya SMS gonderildi." : " SMS gonderilemedi veya telefon bulunamadi."}
+            </p>
+            <div className="mt-3 rounded-xl bg-white p-3">
+              <p className="break-all text-xs text-slate-700">{cancelResult.rebooking_url}</p>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyRebookingUrl()}
+                className="rounded-lg border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 hover:border-emerald-300 hover:bg-white"
+              >
+                Linki Kopyala
+              </button>
+              <a
+                href={cancelResult.rebooking_url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-lg border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 hover:border-emerald-300 hover:bg-white"
+              >
+                Rebooking Sayfasini Ac
+              </a>
+            </div>
+          </section>
+        ) : null}
 
         {isVetRole(user) ? (
           <section className="mt-6 space-y-3">

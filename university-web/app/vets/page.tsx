@@ -3,7 +3,7 @@ import { VetsPageClient } from "./vets-page-client";
 
 export const metadata: Metadata = {
   title: "Veterinerler | UniVet",
-  description: "Universite veteriner klinigindeki aktif hekimleri inceleyin, uygun saati secip randevu olusturun.",
+  description: "Üniversite veteriner kliniğindeki aktif hekimleri inceleyin, uygun saati seçip randevu oluşturun.",
 };
 
 export default function VetsPage() {

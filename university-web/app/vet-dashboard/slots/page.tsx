@@ -25,7 +25,7 @@ export default function VetDashboardSlotsPage() {
       const items = await getMyVetSlots(getClinicSlug(), addDaysIsoDate(0), addDaysIsoDate(30));
       setSlots(items.slots);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Slotlar yuklenemedi.");
+      setError(err instanceof Error ? err.message : "Slotlar yüklenemedi.");
     } finally {
       setIsLoading(false);
     }
@@ -64,7 +64,7 @@ export default function VetDashboardSlotsPage() {
       setEndAt("");
       await loadSlots();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Slot olusturulamadi.");
+      setError(err instanceof Error ? err.message : "Slot oluşturulamadı.");
     }
   }
 
@@ -83,12 +83,12 @@ export default function VetDashboardSlotsPage() {
     <>
       <Navbar />
       <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
-        <h1 className="text-2xl font-bold text-slate-900">Slot Yonetimi</h1>
-        <p className="mt-2 text-sm text-slate-600">Yeni musaitlik ekleyin ve sadece uygun durumdaki slotlari silin.</p>
+        <h1 className="text-2xl font-bold text-slate-900">Slot Yönetimi</h1>
+        <p className="mt-2 text-sm text-slate-600">Yeni müsaitlik ekleyin ve sadece uygun durumdaki slotları silin.</p>
         <VetDashboardTabs />
 
         {!isLoading && !isVetRole(user) ? (
-          <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Bu sayfa sadece vet/personel rollerine aciktir.</p>
+          <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Bu sayfa sadece veteriner/personel rollerine açıktır.</p>
         ) : null}
         {error ? <p className="mt-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
 
@@ -131,7 +131,7 @@ export default function VetDashboardSlotsPage() {
                   </button>
                 </article>
               ))}
-              {!isLoading && slots.length === 0 ? <p className="text-sm text-slate-600">Henuz slot bulunmuyor.</p> : null}
+              {!isLoading && slots.length === 0 ? <p className="text-sm text-slate-600">Henüz slot bulunmuyor.</p> : null}
             </section>
           </>
         ) : null}

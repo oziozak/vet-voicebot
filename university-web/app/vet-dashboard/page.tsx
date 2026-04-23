@@ -74,7 +74,7 @@ export default function VetDashboardPage() {
         });
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : "Vet paneli yuklenemedi.");
+          setError(err instanceof Error ? err.message : "Veteriner paneli yüklenemedi.");
         }
       } finally {
         if (active) {
@@ -99,7 +99,7 @@ export default function VetDashboardPage() {
     try {
       const updated = await updateMyVetProfile(getClinicSlug(), form);
       setProfile(updated);
-      setSuccess("Profil guncellendi.");
+      setSuccess("Profil güncellendi.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Profil kaydedilemedi.");
     } finally {
@@ -121,9 +121,9 @@ export default function VetDashboardPage() {
       const photoPath = await uploadVetPhoto(file, profile.id);
       const updated = await updateMyVetProfile(getClinicSlug(), { photo_path: photoPath });
       setProfile(updated);
-      setSuccess("Profil fotografi guncellendi.");
+      setSuccess("Profil fotoğrafı güncellendi.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Fotograf yuklenemedi.");
+      setError(err instanceof Error ? err.message : "Fotoğraf yüklenemedi.");
     } finally {
       setIsSaving(false);
     }
@@ -139,13 +139,13 @@ export default function VetDashboardPage() {
       <Navbar />
       <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900">Veteriner Paneli</h1>
-        <p className="mt-2 text-sm text-slate-600">Kendi profilinizi, takviminizi ve randevu yogunlugunuzu buradan yonetin.</p>
+        <p className="mt-2 text-sm text-slate-600">Kendi profilinizi, takviminizi ve randevu yoğunluğunuzu buradan yönetin.</p>
         <VetDashboardTabs />
 
-        {isLoading ? <p className="mt-5 text-sm text-slate-600">Panel yukleniyor...</p> : null}
+        {isLoading ? <p className="mt-5 text-sm text-slate-600">Panel yükleniyor...</p> : null}
         {!isLoading && !isVetRole(user) ? (
           <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">
-            Bu sayfa sadece vet/personel rollerine aciktir.
+            Bu sayfa sadece veteriner/personel rollerine açıktır.
           </p>
         ) : null}
         {error ? <p className="mt-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
@@ -155,7 +155,7 @@ export default function VetDashboardPage() {
           <>
             <section className="mt-6 grid gap-4 md:grid-cols-3">
               <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <p className="text-sm text-slate-500">7 gunluk slot</p>
+                <p className="text-sm text-slate-500">7 günlük slot</p>
                 <p className="mt-2 text-3xl font-bold text-slate-900">{slots.length}</p>
               </article>
               <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -188,7 +188,7 @@ export default function VetDashboardPage() {
                     value={form.specialty}
                     onChange={(event) => setForm((current) => ({ ...current, specialty: event.target.value }))}
                     className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                    placeholder="Uzmanlik"
+                    placeholder="Uzmanlık"
                   />
                   <input
                     value={form.phone}
@@ -206,7 +206,7 @@ export default function VetDashboardPage() {
                     value={form.bio}
                     onChange={(event) => setForm((current) => ({ ...current, bio: event.target.value }))}
                     className="min-h-28 rounded-lg border border-slate-200 px-3 py-2 text-sm md:col-span-2"
-                    placeholder="Kisa biyografi"
+                    placeholder="Kısa biyografi"
                   />
                 </div>
 
@@ -219,14 +219,14 @@ export default function VetDashboardPage() {
                     {isSaving ? "Kaydediliyor..." : "Profili Kaydet"}
                   </button>
                   <label className="cursor-pointer rounded-xl border border-slate-200 px-4 py-3 text-sm font-semibold text-slate-700 transition hover:border-emerald-200 hover:text-emerald-700">
-                    Fotograf Yukle
+                    Fotoğraf Yükle
                     <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
                   </label>
                 </div>
               </form>
 
               <aside className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-lg font-semibold text-slate-900">Yaklasan Randevular</h2>
+                <h2 className="text-lg font-semibold text-slate-900">Yaklaşan Randevular</h2>
                 <div className="mt-4 space-y-3">
                   {upcomingScheduledAppointments.map((appointment) => (
                     <article key={appointment.appointment_id} className="rounded-xl bg-slate-50 p-3">
@@ -235,11 +235,11 @@ export default function VetDashboardPage() {
                     </article>
                   ))}
                   {upcomingScheduledAppointments.length === 0 ? (
-                    <p className="text-sm text-slate-600">Yaklasan aktif randevu bulunmuyor.</p>
+                    <p className="text-sm text-slate-600">Yaklaşan aktif randevu bulunmuyor.</p>
                   ) : null}
                 </div>
 
-                <h3 className="mt-5 text-sm font-semibold text-slate-900">Yaklasan Musaitlik</h3>
+                <h3 className="mt-5 text-sm font-semibold text-slate-900">Yaklaşan Müsaitlik</h3>
                 <div className="mt-3 space-y-3">
                   {slots.slice(0, 3).map((slot) => (
                     <article key={slot.id} className="rounded-xl bg-slate-50 p-3">
@@ -247,15 +247,15 @@ export default function VetDashboardPage() {
                       <p className="mt-1 text-xs text-slate-500">{getStatusLabel(slot.status)}</p>
                     </article>
                   ))}
-                  {slots.length === 0 ? <p className="text-sm text-slate-600">Yaklasan slot bulunmuyor.</p> : null}
+                  {slots.length === 0 ? <p className="text-sm text-slate-600">Yaklaşan slot bulunmuyor.</p> : null}
                 </div>
 
                 <div className="mt-5 flex flex-wrap gap-2">
                   <Link href="/vet-dashboard/appointments" className="rounded-lg border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700">
-                    Randevulari Ac
+                    Randevuları Aç
                   </Link>
                   <Link href="/vet-dashboard/slots" className="rounded-lg border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700">
-                    Slotlari Yonet
+                    Slotları Yönet
                   </Link>
                 </div>
               </aside>

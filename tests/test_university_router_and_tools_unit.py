@@ -428,6 +428,88 @@ async def test_vet_cannot_delete_booked_slot(db_session):
 
 
 @pytest.mark.asyncio
+async def test_vet_cannot_delete_slot_linked_to_appointment_history(db_session):
+    clinic = Clinic(
+        slug=f"univ-{uuid.uuid4().hex[:8]}",
+        name="Univ",
+        google_calendar_id=f"{uuid.uuid4().hex[:8]}@group.calendar.google.com",
+        phone_number="+905551111111",
+        timezone="Europe/Istanbul",
+        working_hours_start=datetime.time(9, 0),
+        working_hours_end=datetime.time(18, 0),
+        appointment_duration_minutes=30,
+        is_active=True,
+        business_type="university_vet",
+    )
+    db_session.add(clinic)
+    await db_session.flush()
+
+    patient_user = User(
+        email=f"patient-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    vet_user = User(
+        email=f"vet-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="vet",
+        clinic_id=clinic.id,
+        is_verified=True,
+    )
+    db_session.add_all([patient_user, vet_user])
+    await db_session.flush()
+
+    vet = Vet(
+        clinic_id=clinic.id,
+        user_id=vet_user.id,
+        full_name="Dr. Unit Test",
+        is_active=True,
+        is_public=True,
+    )
+    db_session.add(vet)
+    await db_session.flush()
+
+    start_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+    slot = VetAvailabilitySlot(
+        clinic_id=clinic.id,
+        vet_id=vet.id,
+        start_at=start_at,
+        end_at=start_at + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add(slot)
+    await db_session.flush()
+
+    appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=patient_user.id,
+        pet_id=None,
+        service_name="Muayene",
+        start_time=start_at.replace(tzinfo=None),
+        end_time=(start_at + datetime.timedelta(minutes=30)).replace(tzinfo=None),
+        created_by_user_id=patient_user.id,
+        vet_id=vet.id,
+        slot_id=slot.id,
+        status="cancelled_by_patient",
+    )
+    db_session.add(appointment)
+    await db_session.commit()
+
+    with pytest.raises(HTTPException) as exc_info:
+        await university_slots.delete_university_my_slot(
+            clinic_slug=clinic.slug,
+            slot_id=slot.id,
+            current_user=vet_user,
+            db=db_session,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "Slots linked to appointment history cannot be deleted"
+
+
+@pytest.mark.asyncio
 async def test_university_list_vet_slots_suggests_retry_when_no_match(db_session, monkeypatch):
     clinic = ClinicCtx(
         id="1",

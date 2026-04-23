@@ -13,15 +13,15 @@ const publicLinks = [
 
 const vetLinks = [
   { href: "/", label: "Ana Sayfa" },
-  { href: "/vet-dashboard", label: "Vet Paneli" },
+  { href: "/vet-dashboard", label: "Veteriner Paneli" },
   { href: "/vet-dashboard/appointments", label: "Randevular" },
-  { href: "/vet-dashboard/slots", label: "Slot Yonetimi" },
+  { href: "/vet-dashboard/slots", label: "Slot Yönetimi" },
 ];
 
 const patientLinks = [
   { href: "/", label: "Ana Sayfa" },
   { href: "/vets", label: "Veterinerler" },
-  { href: "/appointments", label: "Randevularim" },
+  { href: "/appointments", label: "Randevularım" },
 ];
 
 export function Navbar() {
@@ -75,7 +75,7 @@ export function Navbar() {
                 }}
                 className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-rose-50 hover:text-rose-700 md:px-3 md:text-sm"
               >
-                Cikis
+                Çıkış
               </button>
             </>
           ) : (
@@ -84,13 +84,13 @@ export function Navbar() {
                 href="/login"
                 className="rounded-md px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-emerald-50 hover:text-emerald-700 md:px-3 md:text-sm"
               >
-                Giris
+                Giriş
               </Link>
               <Link
                 href="/register"
                 className="rounded-md bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 md:text-sm"
               >
-                Kayit Ol
+                Kayıt Ol
               </Link>
             </>
           )}

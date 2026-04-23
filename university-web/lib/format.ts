@@ -36,13 +36,13 @@ export function toTimeSlot(slot: SlotResponse): TimeSlot {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  scheduled: "Planlandi",
+  scheduled: "Planlandı",
   cancelled_by_patient: "Hasta iptal etti",
   cancelled_by_vet: "Veteriner iptal etti",
-  completed: "Tamamlandi",
-  available: "Musait",
+  completed: "Tamamlandı",
+  available: "Müsait",
   booked: "Dolu",
-  blocked: "Kapali",
+  blocked: "Kapalı",
 };
 
 export function getStatusLabel(status?: string | null): string {

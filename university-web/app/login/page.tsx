@@ -27,7 +27,7 @@ export default function LoginPage() {
         router.push("/appointments");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Beklenmeyen bir hata olustu.");
+      setError(err instanceof Error ? err.message : "Beklenmeyen bir hata oluştu.");
     } finally {
       setIsLoading(false);
     }
@@ -38,8 +38,8 @@ export default function LoginPage() {
       <Navbar />
       <main className="mx-auto flex min-h-[70vh] w-full max-w-md items-center px-4 py-8">
         <section className="w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h1 className="text-2xl font-bold text-slate-900">Giris Yap</h1>
-          <p className="mt-1 text-sm text-slate-600">FastAPI JWT endpoint&apos;i ile kimlik dogrulama</p>
+          <h1 className="text-2xl font-bold text-slate-900">Giriş Yap</h1>
+          <p className="mt-1 text-sm text-slate-600">Hesabınıza giriş yaparak randevularınızı yönetin.</p>
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
             <div>
@@ -58,7 +58,7 @@ export default function LoginPage() {
             </div>
             <div>
               <label htmlFor="password" className="mb-1 block text-sm font-semibold text-slate-700">
-                Sifre
+                Şifre
               </label>
               <input
                 id="password"
@@ -78,14 +78,20 @@ export default function LoginPage() {
               disabled={isLoading}
               className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              {isLoading ? "Giris Yapiliyor..." : "Giris Yap"}
+              {isLoading ? "Giriş Yapılıyor..." : "Giriş Yap"}
             </button>
           </form>
 
+          <div className="mt-4 text-right">
+            <Link href="/forgot-password" className="text-sm font-medium text-emerald-700 hover:text-emerald-800">
+              Şifremi unuttum
+            </Link>
+          </div>
+
           <p className="mt-4 text-sm text-slate-600">
-            Hesabin yok mu?{" "}
+            Hesabın yok mu?{" "}
             <Link href="/register" className="font-semibold text-emerald-700 hover:text-emerald-800">
-              Kayit ol
+              Kayıt ol
             </Link>
           </p>
         </section>

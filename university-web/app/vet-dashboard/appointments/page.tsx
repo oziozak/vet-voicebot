@@ -24,7 +24,7 @@ export default function VetDashboardAppointmentsPage() {
       const items = await getMyVetAppointments(getClinicSlug());
       setAppointments(items);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Vet randevulari yuklenemedi.");
+      setError(err instanceof Error ? err.message : "Veteriner randevuları yüklenemedi.");
     } finally {
       setIsLoading(false);
     }
@@ -51,7 +51,7 @@ export default function VetDashboardAppointmentsPage() {
   }, []);
 
   async function handleCancel(appointmentId: number) {
-    if (!window.confirm("Bu randevuyu iptal etmek istediginize emin misiniz? Hastaya yeniden rezervasyon linki gonderilecektir.")) return;
+    if (!window.confirm("Bu randevuyu iptal etmek istediğinize emin misiniz? Hastaya yeniden rezervasyon linki gönderilecektir.")) return;
 
     setError("");
     setCancelResult(null);
@@ -71,7 +71,7 @@ export default function VetDashboardAppointmentsPage() {
     try {
       await navigator.clipboard.writeText(cancelResult.rebooking_url);
     } catch {
-      setError("Rebooking linki panoya kopyalanamadi.");
+      setError("Yeniden planlama bağlantısı panoya kopyalanamadı.");
     }
   }
 
@@ -79,20 +79,20 @@ export default function VetDashboardAppointmentsPage() {
     <>
       <Navbar />
       <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
-        <h1 className="text-2xl font-bold text-slate-900">Veteriner Randevulari</h1>
-        <p className="mt-2 text-sm text-slate-600">Kendi uzerinizdeki randevulari goruntuleyin ve gerekirse iptal edin.</p>
+        <h1 className="text-2xl font-bold text-slate-900">Veteriner Randevuları</h1>
+        <p className="mt-2 text-sm text-slate-600">Üzerinizdeki randevuları görüntüleyin ve gerekirse iptal edin.</p>
         <VetDashboardTabs />
 
         {!isLoading && !isVetRole(user) ? (
-          <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Bu sayfa sadece vet/personel rollerine aciktir.</p>
+          <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">Bu sayfa sadece veteriner/personel rollerine açıktır.</p>
         ) : null}
         {error ? <p className="mt-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
         {cancelResult ? (
           <section className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
             <p className="font-semibold">Randevu iptal edildi.</p>
             <p className="mt-1">
-              Rebooking linki olusturuldu.
-              {cancelResult.sms_sent ? " Hastaya SMS gonderildi." : " SMS gonderilemedi veya telefon bulunamadi."}
+              Yeniden planlama bağlantısı oluşturuldu.
+              {cancelResult.sms_sent ? " Hastaya SMS gönderildi." : " SMS gönderilemedi veya telefon bulunamadı."}
             </p>
             <div className="mt-3 rounded-xl bg-white p-3">
               <p className="break-all text-xs text-slate-700">{cancelResult.rebooking_url}</p>
@@ -111,7 +111,7 @@ export default function VetDashboardAppointmentsPage() {
                 rel="noreferrer"
                 className="rounded-lg border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 hover:border-emerald-300 hover:bg-white"
               >
-                Rebooking Sayfasini Ac
+                Yeniden Planlama Sayfasını Aç
               </a>
             </div>
           </section>
@@ -134,12 +134,12 @@ export default function VetDashboardAppointmentsPage() {
                     onClick={() => void handleCancel(item.appointment_id)}
                     className="mt-3 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-rose-200 hover:text-rose-700"
                   >
-                    Randevuyu Iptal Et
+                    Randevuyu İptal Et
                   </button>
                 ) : null}
               </article>
             ))}
-            {!isLoading && appointments.length === 0 ? <p className="text-sm text-slate-600">Gosterilecek randevu bulunmuyor.</p> : null}
+            {!isLoading && appointments.length === 0 ? <p className="text-sm text-slate-600">Gösterilecek randevu bulunmuyor.</p> : null}
           </section>
         ) : null}
       </main>

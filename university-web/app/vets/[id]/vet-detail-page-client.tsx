@@ -32,7 +32,7 @@ export function VetDetailPageClient({ params }: { params: Promise<{ id: string }
       })
       .catch(() => {
         if (active) {
-          setError("Veteriner bilgileri yuklenemedi. Lutfen tekrar deneyin.");
+          setError("Veteriner bilgileri yüklenemedi. Lütfen tekrar deneyin.");
         }
       })
       .finally(() => {
@@ -50,15 +50,15 @@ export function VetDetailPageClient({ params }: { params: Promise<{ id: string }
     <>
       <Navbar />
       <main className="mx-auto w-full max-w-4xl px-4 py-6 sm:py-8 md:px-6">
-        {isLoading ? <p className="text-sm text-slate-600">Veteriner bilgileri yukleniyor...</p> : null}
+        {isLoading ? <p className="text-sm text-slate-600">Veteriner bilgileri yükleniyor...</p> : null}
         {error ? <p className="rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
 
         {!isLoading && !error && !vet ? (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h1 className="text-xl font-semibold text-slate-900">Veteriner bulunamadi</h1>
-            <p className="mt-2 text-sm text-slate-600">Aradiginiz profile su anda ulasilamiyor.</p>
+            <h1 className="text-xl font-semibold text-slate-900">Veteriner bulunamadı</h1>
+            <p className="mt-2 text-sm text-slate-600">Aradığınız profile şu anda ulaşılamıyor.</p>
             <Link href="/vets" className="mt-4 inline-block rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white">
-              Listeye Don
+              Listeye Dön
             </Link>
           </section>
         ) : null}
@@ -77,7 +77,7 @@ export function VetDetailPageClient({ params }: { params: Promise<{ id: string }
                 <div>
                   <h1 className="text-2xl font-bold text-slate-900">{vet.full_name}</h1>
                   <p className="text-sm text-slate-600">{vet.title || "Veteriner"}</p>
-                  <p className="mt-1 text-sm text-slate-500">{vet.specialty || "Uzmanlik bilgisi belirtilmedi."}</p>
+                  <p className="mt-1 text-sm text-slate-500">{vet.specialty || "Uzmanlık bilgisi belirtilmedi."}</p>
                 </div>
               </div>
               <span className="self-start rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700">
@@ -85,17 +85,17 @@ export function VetDetailPageClient({ params }: { params: Promise<{ id: string }
               </span>
             </div>
 
-            <p className="mt-4 text-sm text-slate-700">{vet.bio || "Veteriner hakkinda ek aciklama bulunmuyor."}</p>
+            <p className="mt-4 text-sm text-slate-700">{vet.bio || "Veteriner hakkında ek açıklama bulunmuyor."}</p>
 
             <div className="mt-6 rounded-xl bg-slate-50 p-4">
-              <h2 className="text-sm font-semibold text-slate-900">Yaklasan Musaitlikler</h2>
+              <h2 className="text-sm font-semibold text-slate-900">Yaklaşan Müsaitlikler</h2>
               <div className="mt-3 space-y-2">
                 {slots.slice(0, 5).map((slot) => (
                   <p key={slot.id} className="text-sm text-slate-700">
                     {formatDateTime(slot.start_at)}
                   </p>
                 ))}
-                {slots.length === 0 ? <p className="text-sm text-slate-600">Bu veteriner icin acik slot bulunamadi.</p> : null}
+                {slots.length === 0 ? <p className="text-sm text-slate-600">Bu veteriner için açık slot bulunamadı.</p> : null}
               </div>
             </div>
 
@@ -104,13 +104,13 @@ export function VetDetailPageClient({ params }: { params: Promise<{ id: string }
                 href={`/book/${vet.id}`}
                 className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-center text-sm font-semibold text-white transition hover:bg-emerald-700 sm:w-auto"
               >
-                Randevu Akisina Git
+                Randevu Akışına Git
               </Link>
               <Link
                 href="/vets"
                 className="w-full rounded-lg border border-slate-200 bg-white px-4 py-2 text-center text-sm font-semibold text-slate-700 transition hover:border-emerald-200 hover:text-emerald-700 sm:w-auto"
               >
-                Listeye Don
+                Listeye Dön
               </Link>
             </div>
           </section>

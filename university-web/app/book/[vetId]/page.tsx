@@ -49,7 +49,7 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
       })
       .catch((err: unknown) => {
         if (active) {
-          setError(err instanceof Error ? err.message : "Randevu akisi yuklenemedi.");
+          setError(err instanceof Error ? err.message : "Randevu akışı yüklenemedi.");
         }
       })
       .finally(() => {
@@ -88,7 +88,7 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
       });
       setResult(booking);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Randevu olusturulamadi.");
+      setError(err instanceof Error ? err.message : "Randevu oluşturulamadı.");
     } finally {
       setIsSubmitting(false);
     }
@@ -98,11 +98,11 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
     <>
       <Navbar />
       <main className="mx-auto w-full max-w-3xl px-4 py-6 sm:py-8 md:px-6">
-        <h1 className="text-2xl font-bold text-slate-900">Randevu Olustur</h1>
-        <p className="mt-1 text-sm text-slate-600">{vet?.full_name || "Veteriner"} icin uygun tarih ve saat secin.</p>
-        {sessionUser ? <p className="mt-2 text-xs text-slate-500">Giris yapan kullanici: {sessionUser.email}</p> : null}
+        <h1 className="text-2xl font-bold text-slate-900">Randevu Oluştur</h1>
+        <p className="mt-1 text-sm text-slate-600">{vet?.full_name || "Veteriner"} için uygun tarih ve saat seçin.</p>
+        {sessionUser ? <p className="mt-2 text-xs text-slate-500">Giriş yapan kullanıcı: {sessionUser.email}</p> : null}
 
-        {isLoading ? <p className="mt-6 text-sm text-slate-600">Form yukleniyor...</p> : null}
+        {isLoading ? <p className="mt-6 text-sm text-slate-600">Form yükleniyor...</p> : null}
         {error ? <p className="mt-6 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
 
         {vet ? (
@@ -124,7 +124,7 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
         {!isLoading && vet ? (
           <form onSubmit={handleSubmit} className="mt-6 space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div>
-              <p className="mb-2 text-sm font-semibold text-slate-700">Musait Saatler</p>
+              <p className="mb-2 text-sm font-semibold text-slate-700">Müsait Saatler</p>
               <SlotPicker slots={timeSlots} selectedSlotId={selectedSlotId} onSelectSlot={setSelectedSlotId} />
             </div>
 
@@ -182,7 +182,7 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
               </div>
               <div>
                 <label htmlFor="petName" className="mb-1 block text-sm font-semibold text-slate-700">
-                  Hayvan Adi
+                  Hayvan Adı
                 </label>
                 <input
                   id="petName"
@@ -194,7 +194,7 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
               </div>
               <div>
                 <label htmlFor="petSpecies" className="mb-1 block text-sm font-semibold text-slate-700">
-                  Tur
+                  Tür
                 </label>
                 <input
                   id="petSpecies"
@@ -212,7 +212,7 @@ export default function BookPage({ params }: { params: Promise<{ vetId: string }
               disabled={!selectedSlotId || isSubmitting}
               className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
-              {isSubmitting ? "Olusturuluyor..." : "Randevu Talebi Olustur"}
+              {isSubmitting ? "Oluşturuluyor..." : "Randevu Talebi Oluştur"}
             </button>
           </form>
         ) : null}

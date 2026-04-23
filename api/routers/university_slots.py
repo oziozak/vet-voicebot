@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import fastapi_users
-from database import Clinic, User, Vet, VetAvailabilitySlot, get_async_session
+from database import Appointment, Clinic, User, Vet, VetAvailabilitySlot, get_async_session
 from schemas import SlotBulkCreateRequest, SlotCreateRequest, SlotDeleteResponse, SlotListResponse, SlotResponse
 
 router = APIRouter(prefix="/api/v1/{clinic_slug}/university/vets/me/slots", tags=["University Slots"])
@@ -227,6 +227,23 @@ async def delete_university_my_slot(
             detail="Booked or blocked slots cannot be deleted",
         )
 
-    await db.delete(slot)
-    await db.commit()
+    linked_appointment_result = await db.execute(
+        select(Appointment.id).where(Appointment.slot_id == slot.id).limit(1)
+    )
+    linked_appointment_id = linked_appointment_result.scalar_one_or_none()
+    if linked_appointment_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Slots linked to appointment history cannot be deleted",
+        )
+
+    try:
+        await db.delete(slot)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Slots linked to appointment history cannot be deleted",
+        ) from None
     return SlotDeleteResponse(deleted=True, slot_id=slot_id)

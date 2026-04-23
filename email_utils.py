@@ -91,8 +91,8 @@ async def send_password_reset_email(
         logger.warning("SendGrid not configured - password reset email not sent")
         return False
 
-    # Construct reset URL
-    reset_url = f"{settings.PUBLIC_BASE_URL}/auth/reset-password?token={token}"
+    reset_base = (settings.UNIVERSITY_WEB_URL or settings.PUBLIC_BASE_URL).rstrip("/")
+    reset_url = f"{reset_base}/reset-password?token={token}"
 
     # Load template
     try:

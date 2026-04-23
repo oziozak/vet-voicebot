@@ -4,9 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const vetTabs = [
-  { href: "/vet-dashboard", label: "Genel Bakis" },
+  { href: "/vet-dashboard", label: "Genel Bakış" },
   { href: "/vet-dashboard/appointments", label: "Randevular" },
-  { href: "/vet-dashboard/slots", label: "Slot Yonetimi" },
+  { href: "/vet-dashboard/slots", label: "Slot Yönetimi" },
 ];
 
 export function VetDashboardTabs() {

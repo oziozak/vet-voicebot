@@ -22,7 +22,7 @@ export function VetsPageClient() {
       })
       .catch(() => {
         if (active) {
-          setError("Veteriner listesi su anda yuklenemiyor. Lutfen birazdan tekrar deneyin.");
+          setError("Veteriner listesi şu anda yüklenemiyor. Lütfen birazdan tekrar deneyin.");
         }
       })
       .finally(() => {
@@ -41,9 +41,9 @@ export function VetsPageClient() {
       <Navbar />
       <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:py-8 md:px-6">
         <h1 className="text-2xl font-bold text-slate-900 md:text-3xl">Veteriner Listesi</h1>
-        <p className="mt-2 text-sm text-slate-600">Universite klinigindeki aktif ve halka acik veterinerler.</p>
+        <p className="mt-2 text-sm text-slate-600">Üniversite kliniğindeki aktif ve halka açık veterinerler.</p>
 
-        {isLoading ? <p className="mt-6 text-sm text-slate-600">Veterinerler yukleniyor...</p> : null}
+        {isLoading ? <p className="mt-6 text-sm text-slate-600">Veterinerler yükleniyor...</p> : null}
         {error ? <p className="mt-6 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
 
         {!isLoading && !error ? (
@@ -51,7 +51,7 @@ export function VetsPageClient() {
             {vets.map((vet) => (
               <VetCard key={vet.id} vet={vet} />
             ))}
-            {vets.length === 0 ? <p className="text-sm text-slate-600">Gosterilecek veteriner bulunamadi.</p> : null}
+            {vets.length === 0 ? <p className="text-sm text-slate-600">Gösterilecek veteriner bulunamadı.</p> : null}
           </section>
         ) : null}
       </main>

@@ -31,6 +31,37 @@ export function isAuthenticated(): boolean {
   return Boolean(getToken());
 }
 
+async function parseAuthError(response: Response, fallbackMessage: string): Promise<never> {
+  const contentType = response.headers.get("content-type") ?? "";
+
+  if (contentType.includes("application/json")) {
+    const payload = (await response.json()) as {
+      detail?: string | { msg?: string }[];
+      message?: string;
+      errors?: { message?: string }[];
+    };
+    if (typeof payload.detail === "string") {
+      throw new Error(payload.detail);
+    }
+    if (Array.isArray(payload.detail) && payload.detail[0]?.msg) {
+      throw new Error(payload.detail[0].msg);
+    }
+    if (payload.message) {
+      throw new Error(payload.message);
+    }
+    if (payload.errors?.[0]?.message) {
+      throw new Error(payload.errors[0].message);
+    }
+  } else {
+    const text = await response.text();
+    if (text) {
+      throw new Error(text);
+    }
+  }
+
+  throw new Error(fallbackMessage);
+}
+
 export async function loginJwt(email: string, password: string): Promise<JwtLoginResponse> {
   const form = new URLSearchParams();
   form.set("username", email);
@@ -45,17 +76,7 @@ export async function loginJwt(email: string, password: string): Promise<JwtLogi
   });
 
   if (!response.ok) {
-    const contentType = response.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
-      const payload = (await response.json()) as { detail?: string | { msg?: string }[] };
-      if (typeof payload.detail === "string") {
-        throw new Error(payload.detail);
-      }
-      if (Array.isArray(payload.detail) && payload.detail[0]?.msg) {
-        throw new Error(payload.detail[0].msg);
-      }
-    }
-    throw new Error("Giris basarisiz. E-posta veya sifreyi kontrol edin.");
+    return parseAuthError(response, "Giriş başarısız. E-posta veya şifreyi kontrol edin.");
   }
 
   const payload = (await response.json()) as JwtLoginResponse;
@@ -73,11 +94,41 @@ export async function registerUser(input: RegisterUserCreate): Promise<UserRead>
   });
 
   if (!response.ok) {
-    const message = await response.text();
-    throw new Error(message || "Kayit islemi basarisiz.");
+    return parseAuthError(response, "Kayıt işlemi başarısız.");
   }
 
   return (await response.json()) as UserRead;
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ email }),
+  });
+
+  if (!response.ok) {
+    return parseAuthError(
+      response,
+      "Şifre sıfırlama isteği gönderilemedi. Lütfen daha sonra tekrar deneyin.",
+    );
+  }
+}
+
+export async function resetPassword(token: string, password: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/auth/reset-password`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ token, password }),
+  });
+
+  if (!response.ok) {
+    return parseAuthError(response, "Şifre sıfırlanamadı. Bağlantınızı veya şifrenizi kontrol edin.");
+  }
 }
 
 export async function getSessionUser(): Promise<UserRead | null> {

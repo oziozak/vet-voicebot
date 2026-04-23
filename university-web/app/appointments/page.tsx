@@ -39,7 +39,7 @@ export default function AppointmentsPage() {
     } catch (err) {
       setAppointments([]);
       setIsAuthed(false);
-      setError(err instanceof Error ? err.message : "Randevular yuklenemedi.");
+      setError(err instanceof Error ? err.message : "Randevular yüklenemedi.");
     } finally {
       setIsLoading(false);
     }
@@ -50,7 +50,7 @@ export default function AppointmentsPage() {
   }, []);
 
   async function handleCancel(appointmentId: number) {
-    if (!window.confirm("Bu randevuyu iptal etmek istediginize emin misiniz?")) return;
+    if (!window.confirm("Bu randevuyu iptal etmek istediğinize emin misiniz?")) return;
 
     try {
       await cancelAppointment(getClinicSlug(), appointmentId);
@@ -64,16 +64,16 @@ export default function AppointmentsPage() {
     <>
       <Navbar />
       <main className="mx-auto w-full max-w-5xl px-4 py-6 sm:py-8 md:px-6">
-        <h1 className="text-2xl font-bold text-slate-900">Randevularim</h1>
-        <p className="mt-2 text-sm text-slate-600">JWT ile giris yapan kullanicinin university randevu kayitlari.</p>
+        <h1 className="text-2xl font-bold text-slate-900">Randevularım</h1>
+        <p className="mt-2 text-sm text-slate-600">Giriş yapan kullanıcının üniversite randevu kayıtları.</p>
 
         {!isAuthed && !isLoading ? (
           <p className="mt-5 rounded-xl bg-amber-50 p-4 text-sm text-amber-800">
-            Bu sayfa icin once <Link href="/login" className="font-semibold underline">giris</Link> yapin.
+            Bu sayfa için önce <Link href="/login" className="font-semibold underline">giriş</Link> yapın.
           </p>
         ) : null}
 
-        {isLoading ? <p className="mt-5 text-sm text-slate-600">Randevular yukleniyor...</p> : null}
+        {isLoading ? <p className="mt-5 text-sm text-slate-600">Randevular yükleniyor...</p> : null}
         {error ? <p className="mt-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p> : null}
 
         {isAuthed ? (
@@ -95,13 +95,13 @@ export default function AppointmentsPage() {
                       onClick={() => void handleCancel(item.appointment_id)}
                       className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-rose-200 hover:text-rose-700"
                     >
-                      Iptal Et
+                      İptal Et
                     </button>
                   ) : null}
                 </div>
               </article>
             ))}
-            {!isLoading && appointments.length === 0 ? <p className="text-sm text-slate-600">Henuz randevu bulunmuyor.</p> : null}
+            {!isLoading && appointments.length === 0 ? <p className="text-sm text-slate-600">Henüz randevu bulunmuyor.</p> : null}
           </section>
         ) : null}
       </main>

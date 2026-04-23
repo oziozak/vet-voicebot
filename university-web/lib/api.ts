@@ -52,7 +52,13 @@ async function parseError(response: Response): Promise<never> {
             reason?: string;
             message?: string;
           };
-      message?: string;
+      message?:
+        | string
+        | {
+            code?: string;
+            reason?: string;
+            message?: string;
+          };
       error?: string;
     };
     if (typeof payload.detail === "string") {
@@ -66,7 +72,11 @@ async function parseError(response: Response): Promise<never> {
     ) {
       message = payload.detail.reason || payload.detail.message || message;
     } else if (payload.message) {
-      message = payload.message;
+      if (typeof payload.message === "string") {
+        message = payload.message;
+      } else {
+        message = payload.message.reason || payload.message.message || message;
+      }
     } else if (payload.error) {
       message = payload.error;
     }

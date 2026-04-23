@@ -44,7 +44,13 @@ async function parseAuthError(response: Response, fallbackMessage: string): Prom
             reason?: string;
             message?: string;
           };
-      message?: string;
+      message?:
+        | string
+        | {
+            code?: string;
+            reason?: string;
+            message?: string;
+          };
       errors?: { message?: string }[];
     };
     if (typeof payload.detail === "string") {
@@ -66,7 +72,15 @@ async function parseAuthError(response: Response, fallbackMessage: string): Prom
       }
     }
     if (payload.message) {
-      throw new Error(payload.message);
+      if (typeof payload.message === "string") {
+        throw new Error(payload.message);
+      }
+      if (payload.message.reason) {
+        throw new Error(payload.message.reason);
+      }
+      if (payload.message.message) {
+        throw new Error(payload.message.message);
+      }
     }
     if (payload.errors?.[0]?.message) {
       throw new Error(payload.errors[0].message);

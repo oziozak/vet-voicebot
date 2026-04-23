@@ -44,7 +44,14 @@ async function parseError(response: Response): Promise<never> {
 
   if (contentType.includes("application/json")) {
     const payload = (await response.json()) as {
-      detail?: string | { msg?: string }[];
+      detail?:
+        | string
+        | { msg?: string }[]
+        | {
+            code?: string;
+            reason?: string;
+            message?: string;
+          };
       message?: string;
       error?: string;
     };
@@ -52,6 +59,12 @@ async function parseError(response: Response): Promise<never> {
       message = payload.detail;
     } else if (Array.isArray(payload.detail) && payload.detail[0]?.msg) {
       message = payload.detail[0].msg;
+    } else if (
+      payload.detail &&
+      typeof payload.detail === "object" &&
+      !Array.isArray(payload.detail)
+    ) {
+      message = payload.detail.reason || payload.detail.message || message;
     } else if (payload.message) {
       message = payload.message;
     } else if (payload.error) {

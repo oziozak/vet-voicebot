@@ -36,7 +36,14 @@ async function parseAuthError(response: Response, fallbackMessage: string): Prom
 
   if (contentType.includes("application/json")) {
     const payload = (await response.json()) as {
-      detail?: string | { msg?: string }[];
+      detail?:
+        | string
+        | { msg?: string }[]
+        | {
+            code?: string;
+            reason?: string;
+            message?: string;
+          };
       message?: string;
       errors?: { message?: string }[];
     };
@@ -45,6 +52,18 @@ async function parseAuthError(response: Response, fallbackMessage: string): Prom
     }
     if (Array.isArray(payload.detail) && payload.detail[0]?.msg) {
       throw new Error(payload.detail[0].msg);
+    }
+    if (
+      payload.detail &&
+      typeof payload.detail === "object" &&
+      !Array.isArray(payload.detail)
+    ) {
+      if (payload.detail.reason) {
+        throw new Error(payload.detail.reason);
+      }
+      if (payload.detail.message) {
+        throw new Error(payload.detail.message);
+      }
     }
     if (payload.message) {
       throw new Error(payload.message);

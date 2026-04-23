@@ -138,7 +138,7 @@ async def _send_booking_side_effects(
             vet_name=vet_name,
         )
         appt_result = await task_db.execute(select(Appointment).where(Appointment.id == appointment_id))
-        appt = appt_result.scalar_one_or_none()
+        appt = appt_result.unique().scalar_one_or_none()
         if appt:
             appt.google_calendar_event_id = event.get("id")
             await task_db.commit()

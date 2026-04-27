@@ -62,6 +62,10 @@ def _safe_preview(text: str, max_len: int) -> str:
     return t
 
 
+def _elapsed_ms(start: float) -> float:
+    return (time.perf_counter() - start) * 1000
+
+
 def _coerce_message_content(content) -> str:
     if content is None:
         return ""
@@ -239,6 +243,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     
     Rate limited to prevent abuse (each call costs money via OpenAI/Twilio).
     """
+    request_t0 = time.perf_counter()
     try:
         payload = await request.json()
     except Exception as e:
@@ -264,56 +269,70 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     requested_model = requested_model if isinstance(requested_model, str) and requested_model else "gpt-4o"
     stream = bool(payload.get("stream")) if isinstance(payload, dict) else False
 
-    # DEBUG: Log the call object structure to diagnose phone number extraction
-    if call:
-        logger.info("🔍 DEBUG call object keys: %s", list(call.keys()))
-        if call.get("customer"):
-            logger.info("🔍 DEBUG customer: %s", call.get("customer"))
-        if call.get("phoneNumber"):
-            logger.info("🔍 DEBUG phoneNumber: %s", call.get("phoneNumber"))
-        if call.get("phone_number"):
-            logger.info("🔍 DEBUG phone_number: %s", call.get("phone_number"))
-        # Log monitor for controlUrl (needed for transfer)
-        if call.get("monitor"):
-            logger.info("🔍 DEBUG monitor: %s", call.get("monitor"))
-
-
     # Extract call metadata with fallbacks for Vapi Web Call testing
     # NOTE: Vapi uses camelCase (phoneNumber, not phone_number)
     customer = call.get("customer") if isinstance(call.get("customer"), dict) else {}
     phone_number_obj = call.get("phoneNumber") if isinstance(call.get("phoneNumber"), dict) else {}
+    phone_number_source = "phoneNumber" if phone_number_obj else "missing"
     # Fallback to snake_case for backwards compatibility
     if not phone_number_obj:
         phone_number_obj = call.get("phone_number") if isinstance(call.get("phone_number"), dict) else {}
+        phone_number_source = "phone_number" if phone_number_obj else "missing"
 
     caller_phone = customer.get("number")
+    caller_phone_source = "customer.number" if caller_phone else "missing"
     # Vapi phone calls put caller ID in 'name' field, not 'number'
     if not caller_phone:
         name_value = customer.get("name", "")
         # Check if name looks like a phone number (digits only, possibly with +)
         if name_value and name_value.replace("+", "").isdigit() and len(name_value) >= 10:
             caller_phone = "+" + name_value.lstrip("+")
-            logger.info(f"📞 Caller phone extracted from customer.name: {_safe_preview(caller_phone, 20)}")
+            caller_phone_source = "customer.name"
+            logger.info(
+                "📞 Caller phone extracted from customer.name call_id=%s caller_phone=%s",
+                call_id,
+                _safe_preview(caller_phone, 20),
+            )
     # Fallback for Web Call testing (browser-based, no phone number)
     if not caller_phone:
         if settings.STRICT_TENANT_RESOLUTION:
-            logger.warning("⚠️ STRICT MODE: caller_phone missing, setting to None (SMS will be skipped)")
+            logger.warning("⚠️ STRICT MODE: caller_phone missing, setting to None (SMS will be skipped) call_id=%s", call_id)
             caller_phone = None
+            caller_phone_source = "strict_missing"
         else:
-            logger.warning("⚠️ Web Call detected: missing caller_phone. Using default test number.")
+            logger.warning("⚠️ Web Call detected: missing caller_phone. Using default test number. call_id=%s", call_id)
             caller_phone = "+905555555555"
+            caller_phone_source = "test_fallback"
 
     clinic_phone = phone_number_obj.get("number")
+    clinic_phone_source = f"{phone_number_source}.number" if clinic_phone else "missing"
     # Fallback for Web Call testing
     if not clinic_phone:
         if settings.STRICT_TENANT_RESOLUTION:
-            logger.error("❌ STRICT MODE: clinic_phone missing, rejecting request")
+            logger.error(
+                "❌ STRICT MODE: clinic_phone missing, rejecting request call_id=%s duration_ms=%.1f",
+                call_id,
+                _elapsed_ms(request_t0),
+            )
             return _fallback_openai_json(
                 "Üzgünüm, salon bilgisi bulunamadı. Lütfen tekrar deneyin.",
                 model=requested_model,
             )
-        logger.warning("⚠️ Web Call detected: missing clinic_phone. Using default test number.")
+        logger.warning("⚠️ Web Call detected: missing clinic_phone. Using default test number. call_id=%s", call_id)
         clinic_phone = "+908502425452"
+        clinic_phone_source = "test_fallback"
+
+    logger.info(
+        "🔎 Vapi metadata call_id=%s model=%s stream=%s call_keys=%s customer_keys=%s clinic_phone_source=%s caller_phone_source=%s has_monitor=%s",
+        call_id,
+        requested_model,
+        stream,
+        sorted(call.keys()),
+        sorted(customer.keys()),
+        clinic_phone_source,
+        caller_phone_source,
+        bool(call.get("monitor")),
+    )
 
     # Extract latest user input from messages[-1]
     messages = payload.get("messages") if isinstance(payload, dict) else None
@@ -346,14 +365,14 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             logger.warning("⚠️ Failed to log Vapi transcript: %s", e, exc_info=True)
 
     if not call_id or not isinstance(call_id, str):
-        logger.error("❌ Missing/invalid call.id in Vapi payload")
+        logger.error("❌ Missing/invalid call.id in Vapi payload duration_ms=%.1f", _elapsed_ms(request_t0))
         return _fallback_openai_json(
             "Üzgünüm, arama bilgilerinizi alamadım. Lütfen tekrar deneyin.",
             model=requested_model,
         )
 
     if not clinic_phone:
-        logger.error("❌ Missing clinic phone number (call.phone_number.number) in Vapi payload")
+        logger.error("❌ Missing clinic phone number in Vapi payload call_id=%s duration_ms=%.1f", call_id, _elapsed_ms(request_t0))
         return _fallback_openai_json(
             "Üzgünüm, klinik bilgisi bulunamadı. Lütfen tekrar deneyin.",
             model=requested_model,
@@ -361,13 +380,27 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     
     # Resolve clinic (tenant) by phone number
     clinic_model = None
+    clinic_lookup_t0 = time.perf_counter()
     try:
         clinic_model = await find_clinic_by_phone_number(db, clinic_phone)
     except Exception as e:
-        logger.error(f"❌ Clinic lookup failed for clinic_phone={clinic_phone}: {e}", exc_info=True)
+        logger.error(
+            "❌ Clinic lookup failed call_id=%s clinic_phone=%s error=%s duration_ms=%.1f",
+            call_id,
+            _safe_preview(clinic_phone, 32),
+            e,
+            _elapsed_ms(clinic_lookup_t0),
+            exc_info=True,
+        )
 
     if not clinic_model:
-        logger.error("❌ No clinic found for clinic_phone=%s", clinic_phone)
+        logger.error(
+            "❌ No clinic found call_id=%s clinic_phone=%s lookup_duration_ms=%.1f total_duration_ms=%.1f",
+            call_id,
+            _safe_preview(clinic_phone, 32),
+            _elapsed_ms(clinic_lookup_t0),
+            _elapsed_ms(request_t0),
+        )
         return _fallback_openai_json(
             "Üzgünüm, şu an size yardımcı olamıyorum. Lütfen birazdan tekrar deneyin.",
             model=requested_model,
@@ -391,10 +424,23 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Resolve agent for this clinic's business type
     business_type = getattr(clinic_model, "business_type", "vet") or "vet"
+    logger.info(
+        "🏥 Voice clinic resolved call_id=%s clinic_id=%s slug=%s business_type=%s timezone=%s appointment_duration=%s lookup_duration_ms=%.1f",
+        call_id,
+        clinic.id,
+        clinic.slug,
+        business_type,
+        clinic.timezone,
+        clinic.appointment_duration_minutes,
+        _elapsed_ms(clinic_lookup_t0),
+    )
     if business_type == "university_vet" and not settings.UNIVERSITY_FLOW_ENABLED:
         logger.warning(
-            "🚫 University voice flow disabled by feature flag for clinic %s",
+            "🚫 University voice flow disabled by feature flag call_id=%s clinic_id=%s slug=%s total_duration_ms=%.1f",
+            call_id,
             clinic.id,
+            clinic.slug,
+            _elapsed_ms(request_t0),
         )
         return _fallback_openai_json(
             "Üniversite randevu hattı şu anda aktif değil. Lütfen daha sonra tekrar deneyin.",
@@ -403,7 +449,13 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     call_agent = _get_agent(business_type)
     if call_agent is None:
-        logger.error("❌ LangChainAgent (%s) not available for clinic %s", business_type, clinic.id)
+        logger.error(
+            "❌ LangChainAgent not available call_id=%s business_type=%s clinic_id=%s total_duration_ms=%.1f",
+            call_id,
+            business_type,
+            clinic.id,
+            _elapsed_ms(request_t0),
+        )
         return _fallback_openai_json(
             "Üzgünüm, şu anda teknik bir sorun yaşıyorum. Lütfen birazdan tekrar deneyin.",
             model=requested_model,
@@ -411,10 +463,26 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Identify user (if possible)
     user = None
+    user_lookup_t0 = time.perf_counter()
     try:
         user = await find_user_by_phone(db, caller_phone, clinic_id=int(clinic.id)) if caller_phone else None
     except Exception as e:
-        logger.warning(f"⚠️ find_user_by_phone failed caller_phone={caller_phone} clinic_id={clinic.id}: {e}")
+        logger.warning(
+            "⚠️ find_user_by_phone failed call_id=%s caller_phone=%s clinic_id=%s error=%s duration_ms=%.1f",
+            call_id,
+            _safe_preview(caller_phone or "", 32),
+            clinic.id,
+            e,
+            _elapsed_ms(user_lookup_t0),
+        )
+    logger.info(
+        "👤 Voice user lookup call_id=%s clinic_id=%s has_caller_phone=%s known_customer=%s duration_ms=%.1f",
+        call_id,
+        clinic.id,
+        bool(caller_phone),
+        bool(user is not None),
+        _elapsed_ms(user_lookup_t0),
+    )
 
     # Short-term memory:
     # Vapi usually sends full conversation history in `messages`.
@@ -433,6 +501,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Long-term memory: last 3 ConversationLog summaries
     long_term_memory = ""
+    memory_summary_count = 0
     if user is not None:
         try:
             stmt = (
@@ -447,9 +516,20 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             res = await db.execute(stmt)
             logs = res.unique().scalars().all()
             if logs:
-                long_term_memory = "\n".join([f"- {l.summary}" for l in logs if getattr(l, "summary", None)])
+                summaries = [f"- {l.summary}" for l in logs if getattr(l, "summary", None)]
+                memory_summary_count = len(summaries)
+                long_term_memory = "\n".join(summaries)
         except Exception as e:
             logger.warning(f"⚠️ ConversationLog query failed: {e}", exc_info=True)
+
+    logger.info(
+        "💬 Voice context call_id=%s messages_count=%s chat_history_messages=%s memory_summaries=%s user_input_chars=%s",
+        call_id,
+        len(messages),
+        len(chat_history),
+        memory_summary_count,
+        len(user_input or ""),
+    )
 
     # Acquire per-call-id lock to prevent concurrent processing of duplicate requests
     call_lock = await _get_call_lock(call_id) if call_id else None
@@ -473,7 +553,15 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
                 },
                 "is_known_customer": bool(user is not None),
             }
-            logger.info("🤖 Agent running (Vapi)...")
+            agent_t0 = time.perf_counter()
+            logger.info(
+                "🤖 Agent running (Vapi) call_id=%s business_type=%s clinic_id=%s known_customer=%s chat_history_messages=%s",
+                call_id,
+                business_type,
+                clinic.id,
+                bool(user is not None),
+                len(chat_history),
+            )
             result = await call_agent.run(
                 user_input=user_input,
                 clinic=clinic,
@@ -483,8 +571,23 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             )
             agent_reply = (result or {}).get("output") or ""
             status = (result or {}).get("status") or "continue"
+            logger.info(
+                "🤖 Agent completed (Vapi) call_id=%s status=%s reply_chars=%s duration_ms=%.1f",
+                call_id,
+                status,
+                len(agent_reply),
+                _elapsed_ms(agent_t0),
+            )
         except Exception as e:
-            logger.error(f"❌ Agent execution failed: {e}", exc_info=True)
+            logger.error(
+                "❌ Agent execution failed call_id=%s business_type=%s clinic_id=%s error=%s total_duration_ms=%.1f",
+                call_id,
+                business_type,
+                clinic.id,
+                e,
+                _elapsed_ms(request_t0),
+                exc_info=True,
+            )
             agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
             status = "error"
         finally:
@@ -499,7 +602,7 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Safety net: beauty salons should never trigger emergency transfers
     if status == "emergency" and business_type == "beauty":
-        logger.info("🛡️ Emergency status suppressed for beauty clinic %s — no transfer", clinic.id)
+        logger.info("🛡️ Emergency status suppressed for beauty call_id=%s clinic_id=%s", call_id, clinic.id)
         status = "continue"
 
     # Emergency: Handle call transfer to veterinarian (OpenAI-compatible tool_calls for Vapi)
@@ -507,9 +610,10 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         emergency_message = agent_reply or "Sizi hemen veteriner hekime bağlıyorum. Lütfen hatta kalın."
 
         logger.warning(
-            "🚨 Emergency detected - clinic=%s, emergency_phone=%s",
+            "🚨 Emergency detected call_id=%s clinic=%s emergency_phone=%s",
+            call_id,
             clinic.id,
-            emergency_phone or "from_vapi_config",
+            _safe_preview(emergency_phone, 32) if emergency_phone else "from_vapi_config",
         )
 
         transfer_args: dict = {}
@@ -535,10 +639,15 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             model=requested_model,
             content=emergency_message,
         )
-        logger.info(
-            "📤 Vapi transferCall response: %s",
-            json.dumps(function_call_payload, ensure_ascii=False),
-        )
+        if LOG_VAPI_PAYLOAD:
+            logger.info("📤 Vapi transferCall response: %s", json.dumps(function_call_payload, ensure_ascii=False))
+        else:
+            logger.info(
+                "📤 Vapi transferCall response ready call_id=%s has_destination=%s total_duration_ms=%.1f",
+                call_id,
+                bool(transfer_args.get("destination")),
+                _elapsed_ms(request_t0),
+            )
 
         if stream:
             async def event_gen():
@@ -628,7 +737,14 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             )
             yield "data: [DONE]\n\n"
 
-        logger.info("📤 Vapi outgoing response: streaming SSE (id=%s, chars=%s)", stream_id, len(agent_reply or ""))
+        logger.info(
+            "📤 Vapi outgoing response: streaming SSE call_id=%s id=%s status=%s chars=%s total_duration_ms=%.1f",
+            call_id,
+            stream_id,
+            status,
+            len(agent_reply or ""),
+            _elapsed_ms(request_t0),
+        )
         return StreamingResponse(
             event_gen(),
             media_type="text/event-stream",
@@ -643,8 +759,17 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
 
     # Detailed logging: outgoing payload
     try:
-        logger.info("📤 Vapi outgoing response: %s", json.dumps(response_payload, ensure_ascii=False))
+        if LOG_VAPI_PAYLOAD:
+            logger.info("📤 Vapi outgoing response: %s", json.dumps(response_payload, ensure_ascii=False))
+        else:
+            logger.info(
+                "📤 Vapi outgoing response ready call_id=%s status=%s finish_reason=stop chars=%s total_duration_ms=%.1f",
+                call_id,
+                status,
+                len(agent_reply or ""),
+                _elapsed_ms(request_t0),
+            )
     except Exception:
-        logger.info("📤 Vapi outgoing response ready (failed to json.dumps)")
+        logger.info("📤 Vapi outgoing response ready call_id=%s (failed to json.dumps)", call_id)
 
     return JSONResponse(content=response_payload)

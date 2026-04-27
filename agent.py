@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import logging
 import logger_config
+from time import perf_counter
 
 from langchain_openai import ChatOpenAI
 from langchain.agents import AgentExecutor, create_openai_tools_agent
@@ -104,13 +105,13 @@ class LangChainAgent:
                               )
 
         # Ajan'ı ve Yürütücüyü oluştur
-        # verbose=True, Ajan'ın "düşünce zincirini" terminalde görmemizi sağlar. Çok faydalıdır.
+        # Keep LangChain's verbose traces off outside DEBUG; we log a compact tool sequence below.
         self.agent = create_openai_tools_agent(self.llm, self.tools, self.prompt)
         self.agent_executor = AgentExecutor(
             agent=self.agent,
             tools=self.tools,
             return_intermediate_steps=True,
-            verbose=True,
+            verbose=settings.DEBUG,
             max_iterations=7  # Bir kullanıcı mesajını işlerken maksimum 7 tool çağrısı yapabilir
         )
 
@@ -139,6 +140,17 @@ class LangChainAgent:
             import pytz
             tz = pytz.timezone(clinic.timezone)
         today_str = datetime.datetime.now(tz=tz).date().isoformat()
+        t0 = perf_counter()
+
+        logger.info(
+            "Agent start business_type=%s clinic_id=%s history_messages=%s memory_present=%s user_context_present=%s today=%s",
+            self.business_type,
+            clinic.id,
+            len(history),
+            bool(long_term_memory),
+            bool(user_context),
+            today_str,
+        )
 
         try:
             response = await self.agent_executor.ainvoke({
@@ -156,21 +168,39 @@ class LangChainAgent:
         # Eğer Ajan 'exit_conversation' aracını kullandıysa, özel bir durum döndür
         intermediate_steps = response.get('intermediate_steps', []) #tuple (action, observation)
         exit_tool_called = False
+        emergency_tool_called = False
+        tool_names: list[str] = []
 
         if intermediate_steps:
             for action, observation in intermediate_steps:
-                if hasattr(action, 'tool') and action.tool == 'exit_conversation':
+                tool_name = getattr(action, "tool", None)
+                if tool_name:
+                    tool_names.append(tool_name)
+                if tool_name == 'exit_conversation':
                     exit_tool_called = True
-                    break
-                if hasattr(action, 'tool') and action.tool == 'trigger_emergency_transfer':
+                if tool_name == 'trigger_emergency_transfer':
+                    emergency_tool_called = True
                     logger.warning(f"🚨 ACİL DURUM TESPİT EDİLDİ! Transfer başlatılıyor. Klinik: {clinic.id}")
-                    # Use the LLM's actual response instead of hardcoded message
-                    return {"output": response.get("output"), "status": "emergency"}
 
-        if exit_tool_called:
-            return {"output": response.get("output"), "status": "exit"}
+        if emergency_tool_called:
+            status = "emergency"
+        elif exit_tool_called:
+            status = "exit"
         else:
-            return {"output": response.get("output"), "status": "continue"}
+            status = "continue"
+
+        output = response.get("output")
+        logger.info(
+            "Agent finish business_type=%s clinic_id=%s status=%s tools=%s steps=%s duration_ms=%.1f output_chars=%s",
+            self.business_type,
+            clinic.id,
+            status,
+            tool_names,
+            len(intermediate_steps),
+            (perf_counter() - t0) * 1000,
+            len(output or ""),
+        )
+        return {"output": output, "status": status}
 
 # --- ADIM 4: TEST ETME ---
 async def main():

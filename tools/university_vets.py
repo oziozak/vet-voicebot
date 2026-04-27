@@ -1,6 +1,7 @@
 import datetime
 import difflib
-import uuid
+import logging
+from time import perf_counter
 
 from langchain.tools import tool
 from sqlalchemy import select
@@ -8,6 +9,8 @@ from sqlalchemy import select
 import database
 from context import clinic_context
 from database import Vet, VetAvailabilitySlot
+
+logger = logging.getLogger(__name__)
 
 
 def _ensure_clinic():
@@ -21,6 +24,12 @@ def _ensure_clinic():
 async def list_vets(specialty: str | None = None) -> list[dict]:
     """List active public vets. Optionally filter by specialty."""
     clinic = _ensure_clinic()
+    t0 = perf_counter()
+    logger.info(
+        "University voice tool list_vets start clinic_id=%s specialty_present=%s",
+        clinic.id,
+        bool(specialty),
+    )
     async with database.SessionLocal() as db:
         query = select(Vet).where(
             Vet.clinic_id == int(clinic.id),
@@ -32,16 +41,30 @@ async def list_vets(specialty: str | None = None) -> list[dict]:
         query = query.order_by(Vet.full_name.asc())
         result = await db.execute(query)
         vets = result.scalars().all()
-    return [
+    response = [
         {"name": vet.full_name, "title": vet.title, "specialty": vet.specialty}
         for vet in vets
     ]
+    logger.info(
+        "University voice tool list_vets finish clinic_id=%s count=%s duration_ms=%.1f",
+        clinic.id,
+        len(response),
+        (perf_counter() - t0) * 1000,
+    )
+    return response
 
 
 @tool
 async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
     """Find a vet by fuzzy name and list their available slots."""
     clinic = _ensure_clinic()
+    t0 = perf_counter()
+    logger.info(
+        "University voice tool list_vet_slots start clinic_id=%s vet_name=%s date=%s",
+        clinic.id,
+        vet_name,
+        date,
+    )
     async with database.SessionLocal() as db:
         vet_result = await db.execute(
             select(Vet).where(
@@ -52,6 +75,11 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
         )
         vets = vet_result.scalars().all()
         if not vets:
+            logger.warning(
+                "University voice tool list_vet_slots no_vets clinic_id=%s duration_ms=%.1f",
+                clinic.id,
+                (perf_counter() - t0) * 1000,
+            )
             return [{"message": "Veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin."}]
 
         names = [vet.full_name for vet in vets]
@@ -61,6 +89,13 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
             lowered = vet_name.lower().strip()
             candidates = [vet for vet in vets if lowered in vet.full_name.lower()]
             if not candidates:
+                logger.info(
+                    "University voice tool list_vet_slots no_match clinic_id=%s vet_name=%s vet_count=%s duration_ms=%.1f",
+                    clinic.id,
+                    vet_name,
+                    len(vets),
+                    (perf_counter() - t0) * 1000,
+                )
                 return [{"message": "Eslesen veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin."}]
             selected = candidates[0]
         else:
@@ -95,4 +130,12 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
                 "time_range": f"{start_at.strftime('%H:%M')}-{end_at.strftime('%H:%M')}",
             }
         )
+    logger.info(
+        "University voice tool list_vet_slots finish clinic_id=%s vet_id=%s slot_count=%s date=%s duration_ms=%.1f",
+        clinic.id,
+        selected.id,
+        len(formatted),
+        date,
+        (perf_counter() - t0) * 1000,
+    )
     return formatted

@@ -37,6 +37,8 @@ LOG_VAPI_PAYLOAD = os.getenv("LOG_VAPI_PAYLOAD", "0") == "1"          # full pay
 LOG_VAPI_MESSAGES = os.getenv("LOG_VAPI_MESSAGES", "0") == "1"        # messages transcript (recommended)
 LOG_REDACT_PII = os.getenv("LOG_REDACT_PII", "1") != "0"              # redact emails/phones in logs
 LOG_USER_INPUT_MAX = int(os.getenv("LOG_USER_INPUT_MAX", "200"))      # truncate user_input in summary logs
+LOG_VAPI_RESPONSE_TEXT = os.getenv("LOG_VAPI_RESPONSE_TEXT", "1") == "1"
+LOG_VAPI_RESPONSE_MAX = int(os.getenv("LOG_VAPI_RESPONSE_MAX", "700"))
 
 
 
@@ -796,6 +798,14 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             asyncio.create_task(_cleanup_call_lock(call_id))
 
     # NOTE: Redis history persistence was removed. Rely on Vapi-provided `messages` for continuity.
+
+    if LOG_VAPI_RESPONSE_TEXT:
+        logger.info(
+            "🗣️ Agent reply preview call_id=%s status=%s response=%s",
+            call_id,
+            status,
+            _safe_preview(agent_reply or "", LOG_VAPI_RESPONSE_MAX),
+        )
 
     # Safety net: beauty salons should never trigger emergency transfers
     if status == "emergency" and business_type == "beauty":

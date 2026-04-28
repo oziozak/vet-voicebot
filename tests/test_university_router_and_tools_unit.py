@@ -534,6 +534,39 @@ async def test_university_list_vet_slots_suggests_retry_when_no_match(db_session
 
 
 @pytest.mark.asyncio
+async def test_university_list_vet_slots_returns_resolved_vet_name_for_noisy_match(db_session, monkeypatch):
+    clinic, vet, slot = await _seed_public_university_vet(db_session)
+    vet.full_name = "Dr. Fatma Şahin"
+    vet.title = "Dr."
+    vet.specialty = "Dahiliye"
+    await db_session.commit()
+
+    clinic_ctx = ClinicCtx(
+        id=str(clinic.id),
+        name=clinic.name,
+        slug=clinic.slug,
+        calendar_id=clinic.google_calendar_id,
+        timezone=clinic.timezone,
+        working_hours_start=9,
+        working_hours_end=18,
+        appointment_duration_minutes=30,
+        business_type="university_vet",
+    )
+    monkeypatch.setattr(university_vet_tools.database, "SessionLocal", lambda: _SessionCtx(db_session))
+    token = clinic_context.set(clinic_ctx)
+    try:
+        result = await university_vet_tools.list_vet_slots.ainvoke({"vet_name": "Fatma Hoca"})
+    finally:
+        clinic_context.reset(token)
+
+    assert result
+    assert result[0]["vet_name"] == "Dr. Fatma Şahin"
+    assert result[0]["vet_title"] == "Dr."
+    assert result[0]["vet_specialty"] == "Dahiliye"
+    assert result[0]["slot_id"] == str(slot.id)
+
+
+@pytest.mark.asyncio
 async def test_university_create_appointment_suggests_retry_when_no_match(db_session, monkeypatch):
     clinic = ClinicCtx(
         id="1",

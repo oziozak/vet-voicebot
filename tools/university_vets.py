@@ -1,6 +1,8 @@
 import datetime
 import difflib
 import logging
+import re
+import unicodedata
 from time import perf_counter
 
 from langchain.tools import tool
@@ -12,12 +14,66 @@ from database import Vet, VetAvailabilitySlot
 
 logger = logging.getLogger(__name__)
 
+_VET_NAME_STOPWORDS = {
+    "dr",
+    "doktor",
+    "hoca",
+    "hocam",
+    "prof",
+    "profesor",
+    "profesör",
+    "doc",
+    "docent",
+    "doç",
+    "doçent",
+    "veteriner",
+    "vet",
+    "hekim",
+}
+_MAX_VOICE_SLOT_RESULTS = 8
+
 
 def _ensure_clinic():
     clinic = clinic_context.get()
     if clinic is None:
         raise ValueError("Clinic context is missing")
     return clinic
+
+
+def _normalize_name_for_match(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value or "")
+    normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    normalized = normalized.casefold().replace("ı", "i")
+    tokens = re.findall(r"[a-z0-9]+", normalized)
+    return " ".join(token for token in tokens if token not in _VET_NAME_STOPWORDS)
+
+
+def _select_vet_by_name(vets: list[Vet], requested_name: str) -> Vet | None:
+    normalized_requested = _normalize_name_for_match(requested_name)
+    if not normalized_requested:
+        return None
+
+    normalized_by_name = {
+        vet.full_name: _normalize_name_for_match(vet.full_name)
+        for vet in vets
+    }
+    for vet in vets:
+        normalized = normalized_by_name[vet.full_name]
+        if normalized_requested == normalized:
+            return vet
+        if normalized_requested in normalized or normalized in normalized_requested:
+            return vet
+
+    close = difflib.get_close_matches(
+        normalized_requested,
+        list(normalized_by_name.values()),
+        n=1,
+        cutoff=0.5,
+    )
+    if not close:
+        return None
+    matched_normalized = close[0]
+    return next(vet for vet in vets if normalized_by_name[vet.full_name] == matched_normalized)
 
 
 @tool
@@ -82,25 +138,16 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
             )
             return [{"message": "Veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin."}]
 
-        names = [vet.full_name for vet in vets]
-        close = difflib.get_close_matches(vet_name, names, n=1, cutoff=0.5)
-        if not close:
-            # Fallback to contains match
-            lowered = vet_name.lower().strip()
-            candidates = [vet for vet in vets if lowered in vet.full_name.lower()]
-            if not candidates:
-                logger.info(
-                    "University voice tool list_vet_slots no_match clinic_id=%s vet_name=%s vet_count=%s duration_ms=%.1f",
-                    clinic.id,
-                    vet_name,
-                    len(vets),
-                    (perf_counter() - t0) * 1000,
-                )
-                return [{"message": "Eslesen veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin."}]
-            selected = candidates[0]
-        else:
-            selected_name = close[0]
-            selected = next(v for v in vets if v.full_name == selected_name)
+        selected = _select_vet_by_name(vets, vet_name)
+        if selected is None:
+            logger.info(
+                "University voice tool list_vet_slots no_match clinic_id=%s vet_name=%s vet_count=%s duration_ms=%.1f",
+                clinic.id,
+                vet_name,
+                len(vets),
+                (perf_counter() - t0) * 1000,
+            )
+            return [{"message": "Eslesen veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin."}]
 
         query = select(VetAvailabilitySlot).where(
             VetAvailabilitySlot.clinic_id == int(clinic.id),
@@ -120,20 +167,25 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
         slots = slot_result.scalars().all()
 
     formatted = []
-    for slot in slots:
+    for slot in slots[:_MAX_VOICE_SLOT_RESULTS]:
         start_at = slot.start_at
         end_at = slot.end_at
         formatted.append(
             {
+                "vet_name": selected.full_name,
+                "vet_title": selected.title,
+                "vet_specialty": selected.specialty,
                 "slot_id": str(slot.id),
                 "date": start_at.date().isoformat(),
                 "time_range": f"{start_at.strftime('%H:%M')}-{end_at.strftime('%H:%M')}",
             }
         )
     logger.info(
-        "University voice tool list_vet_slots finish clinic_id=%s vet_id=%s slot_count=%s date=%s duration_ms=%.1f",
+        "University voice tool list_vet_slots finish clinic_id=%s vet_id=%s matched_vet_name=%s slot_count=%s returned_slot_count=%s date=%s duration_ms=%.1f",
         clinic.id,
         selected.id,
+        selected.full_name,
+        len(slots),
         len(formatted),
         date,
         (perf_counter() - t0) * 1000,

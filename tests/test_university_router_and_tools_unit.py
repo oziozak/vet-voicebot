@@ -567,6 +567,43 @@ async def test_university_list_vet_slots_returns_resolved_vet_name_for_noisy_mat
 
 
 @pytest.mark.asyncio
+async def test_university_list_vet_slots_filters_past_available_slots(db_session, monkeypatch):
+    clinic, vet, future_slot = await _seed_public_university_vet(db_session)
+    past_start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)
+    past_slot = VetAvailabilitySlot(
+        clinic_id=clinic.id,
+        vet_id=vet.id,
+        start_at=past_start,
+        end_at=past_start + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add(past_slot)
+    await db_session.commit()
+
+    clinic_ctx = ClinicCtx(
+        id=str(clinic.id),
+        name=clinic.name,
+        slug=clinic.slug,
+        calendar_id=clinic.google_calendar_id,
+        timezone=clinic.timezone,
+        working_hours_start=9,
+        working_hours_end=18,
+        appointment_duration_minutes=30,
+        business_type="university_vet",
+    )
+    monkeypatch.setattr(university_vet_tools.database, "SessionLocal", lambda: _SessionCtx(db_session))
+    token = clinic_context.set(clinic_ctx)
+    try:
+        result = await university_vet_tools.list_vet_slots.ainvoke({"vet_name": "Unit Test"})
+    finally:
+        clinic_context.reset(token)
+
+    slot_ids = {item["slot_id"] for item in result}
+    assert str(future_slot.id) in slot_ids
+    assert str(past_slot.id) not in slot_ids
+
+
+@pytest.mark.asyncio
 async def test_university_create_appointment_suggests_retry_when_no_match(db_session, monkeypatch):
     clinic = ClinicCtx(
         id="1",

@@ -4,6 +4,7 @@ import logging
 import re
 import unicodedata
 from time import perf_counter
+from zoneinfo import ZoneInfo
 
 from langchain.tools import tool
 from sqlalchemy import select
@@ -46,6 +47,22 @@ def _normalize_name_for_match(value: str) -> str:
     normalized = normalized.casefold().replace("ı", "i")
     tokens = re.findall(r"[a-z0-9]+", normalized)
     return " ".join(token for token in tokens if token not in _VET_NAME_STOPWORDS)
+
+
+def _as_utc(dt_value: datetime.datetime) -> datetime.datetime:
+    if dt_value.tzinfo is None:
+        return dt_value.replace(tzinfo=datetime.timezone.utc)
+    return dt_value.astimezone(datetime.timezone.utc)
+
+
+def _clinic_day_bounds_utc(day: datetime.date, timezone_name: str) -> tuple[datetime.datetime, datetime.datetime]:
+    clinic_tz = ZoneInfo(timezone_name)
+    start_local = datetime.datetime.combine(day, datetime.time.min, tzinfo=clinic_tz)
+    end_local = start_local + datetime.timedelta(days=1)
+    return (
+        start_local.astimezone(datetime.timezone.utc),
+        end_local.astimezone(datetime.timezone.utc),
+    )
 
 
 def _select_vet_by_name(vets: list[Vet], requested_name: str) -> Vet | None:
@@ -153,11 +170,11 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
             VetAvailabilitySlot.clinic_id == int(clinic.id),
             VetAvailabilitySlot.vet_id == selected.id,
             VetAvailabilitySlot.status == "available",
+            VetAvailabilitySlot.start_at >= datetime.datetime.now(datetime.timezone.utc),
         )
         if date:
             day = datetime.date.fromisoformat(date)
-            start = datetime.datetime.combine(day, datetime.time.min, tzinfo=datetime.timezone.utc)
-            end = start + datetime.timedelta(days=1)
+            start, end = _clinic_day_bounds_utc(day, clinic.timezone)
             query = query.where(
                 VetAvailabilitySlot.start_at >= start,
                 VetAvailabilitySlot.start_at < end,
@@ -168,8 +185,9 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
 
     formatted = []
     for slot in slots[:_MAX_VOICE_SLOT_RESULTS]:
-        start_at = slot.start_at
-        end_at = slot.end_at
+        clinic_tz = ZoneInfo(clinic.timezone)
+        start_at = _as_utc(slot.start_at).astimezone(clinic_tz)
+        end_at = _as_utc(slot.end_at).astimezone(clinic_tz)
         formatted.append(
             {
                 "vet_name": selected.full_name,

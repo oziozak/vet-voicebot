@@ -46,6 +46,12 @@ def to_clinic_timezone(dt_value: datetime.datetime, clinic_tz: str) -> datetime.
     return dt_value.astimezone(ZoneInfo(clinic_tz))
 
 
+def as_utc(dt_value: datetime.datetime) -> datetime.datetime:
+    if dt_value.tzinfo is None:
+        return dt_value.replace(tzinfo=datetime.timezone.utc)
+    return dt_value.astimezone(datetime.timezone.utc)
+
+
 async def _book_appointment_in_transaction(
     *,
     db: AsyncSession,
@@ -70,6 +76,8 @@ async def _book_appointment_in_transaction(
         raise SlotUnavailableError(slot_id)
     if slot.vet_id != vet_id or slot.clinic_id != clinic_id:
         raise SlotMismatchError("Slot does not match clinic/vet")
+    if as_utc(slot.start_at) <= datetime.datetime.now(datetime.timezone.utc):
+        raise SlotUnavailableError(slot_id)
 
     appointment = Appointment(
         # Calendar event is created asynchronously after DB booking succeeds.

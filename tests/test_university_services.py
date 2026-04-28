@@ -131,6 +131,36 @@ async def test_book_appointment_sets_slot_booked_and_creates_appointment(db_sess
 
 
 @pytest.mark.asyncio
+async def test_book_appointment_rejects_past_available_slot(db_session):
+    clinic_id, patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)
+    slot_result = await db_session.execute(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot_id)
+    )
+    slot = slot_result.scalar_one()
+    past_start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
+    slot.start_at = past_start
+    slot.end_at = past_start + datetime.timedelta(minutes=30)
+    slot.status = "available"
+    await db_session.commit()
+
+    with pytest.raises(SlotUnavailableError):
+        await book_appointment(
+            db=db_session,
+            clinic_id=clinic_id,
+            vet_id=vet_id,
+            slot_id=slot_id,
+            user_id=patient_user_id,
+            pet_id=None,
+            service_name="Muayene",
+        )
+
+    refreshed_slot = await db_session.scalar(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot_id)
+    )
+    assert refreshed_slot.status == "available"
+
+
+@pytest.mark.asyncio
 async def test_concurrent_booking_same_slot_only_one_succeeds(db_session):
     _requires_postgres(db_session)
     clinic_id, patient_user_id, _vet_user_id, vet_id, slot_id = await _seed_university_entities(db_session)

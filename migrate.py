@@ -51,23 +51,31 @@ async def run_migration():
             # - For brand-new DBs, we still need a non-null calendar id for inserts, so we fall back to defaults.
             istanbul_calendar_id_env = os.getenv("ISTANBUL_GOOGLE_CALENDAR_ID")
             ankara_calendar_id_env = os.getenv("ANKARA_GOOGLE_CALENDAR_ID")
+            istanbul_phone_env = os.getenv("ISTANBUL_CLINIC_PHONE_NUMBER")
+            ankara_phone_env = os.getenv("ANKARA_CLINIC_PHONE_NUMBER")
             istanbul_calendar_id_for_insert = istanbul_calendar_id_env or "primary"
             ankara_calendar_id_for_insert = ankara_calendar_id_env or "ankara-primary"
+            istanbul_phone_for_insert = istanbul_phone_env or "+908502425452"
+            ankara_phone_for_insert = ankara_phone_env or "+905559876543"
 
             desired_clinics = [
                 {
                     "slug": "istanbul-vet",
                     "name": "İstanbul Veteriner Kliniği",
                     "google_calendar_id": istanbul_calendar_id_for_insert,
-                    "phone_number": "+908502425452",
+                    "phone_number": istanbul_phone_for_insert,
                     "timezone": "Europe/Istanbul",
+                    "phone_env_set": bool(istanbul_phone_env),
+                    "calendar_env_set": bool(istanbul_calendar_id_env),
                 },
                 {
                     "slug": "ankara-petclinic",
                     "name": "Ankara Pet Clinic",
                     "google_calendar_id": ankara_calendar_id_for_insert,
-                    "phone_number": "+905559876543",
+                    "phone_number": ankara_phone_for_insert,
                     "timezone": "Europe/Istanbul",
+                    "phone_env_set": bool(ankara_phone_env),
+                    "calendar_env_set": bool(ankara_calendar_id_env),
                 },
             ]
 
@@ -75,23 +83,49 @@ async def run_migration():
                 res = await db.execute(select(Clinic).where(Clinic.slug == c["slug"]))
                 existing = res.scalar_one_or_none()
                 if existing:
-                    # Keep phone numbers in sync (critical for tenant resolution)
+                    # Preserve production routing values by default. Only sync phone/calendar
+                    # when a dedicated env var is explicitly provided.
                     changed = False
-                    keys_to_sync = ["name", "phone_number", "timezone"]
-                    if existing.slug == "istanbul-vet" and istanbul_calendar_id_env:
-                        keys_to_sync.append("google_calendar_id")
-                    if existing.slug == "ankara-petclinic" and ankara_calendar_id_env:
+                    keys_to_sync = ["name", "timezone"]
+                    if c["phone_env_set"]:
+                        keys_to_sync.append("phone_number")
+                    if c["calendar_env_set"]:
                         keys_to_sync.append("google_calendar_id")
 
                     for k in keys_to_sync:
                         v = c.get(k)
-                        if v is not None and getattr(existing, k) != v:
+                        if v is None or getattr(existing, k) == v:
+                            continue
+
+                        if k in {"phone_number", "google_calendar_id"}:
+                            conflict = await db.execute(
+                                select(Clinic).where(
+                                    getattr(Clinic, k) == v,
+                                    Clinic.id != existing.id,
+                                )
+                            )
+                            conflict_clinic = conflict.scalar_one_or_none()
+                            if conflict_clinic:
+                                logger.warning(
+                                    "⚠️ %s=%s değeri %s kliniğinde zaten var; %s için güncelleme atlandı.",
+                                    k,
+                                    v,
+                                    conflict_clinic.slug,
+                                    existing.slug,
+                                )
+                                continue
+
                             setattr(existing, k, v)
                             changed = True
                     if changed:
                         logger.info(f"✅ Klinik güncellendi: {existing.slug}")
                 else:
-                    db.add(Clinic(**c))
+                    insert_payload = {
+                        key: value
+                        for key, value in c.items()
+                        if key not in {"phone_env_set", "calendar_env_set"}
+                    }
+                    db.add(Clinic(**insert_payload))
                     logger.info(f"✅ Klinik eklendi: {c['slug']}")
             await db.commit()
 
@@ -204,6 +238,7 @@ async def run_migration():
         except Exception as e:
             print(f"❌ Veriler aktarılırken hata oluştu: {e}")
             await db.rollback()
+            raise
 
     # --- ADMİN KULLANICISINI AYARLAMA ---
     async with SessionLocal() as db:

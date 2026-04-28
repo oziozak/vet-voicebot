@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -26,6 +27,8 @@ router = APIRouter(tags=["Vapi Custom LLM"])
 # ---- Per-call-id lock to prevent concurrent processing of same call ----------
 _call_locks: Dict[str, asyncio.Lock] = {}
 _call_lock_access = asyncio.Lock()  # Protects access to _call_locks dict
+_call_response_cache: Dict[str, tuple[float, str, str]] = {}
+_CALL_RESPONSE_CACHE_TTL_SECONDS = 30
 
 # ---- Logging controls (safe defaults for production) -------------------------
 # NOTE: Vapi payload can contain highly sensitive info (SIP raw headers, emails, phones).
@@ -64,6 +67,184 @@ def _safe_preview(text: str, max_len: int) -> str:
 
 def _elapsed_ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000
+
+
+def _parse_vapi_phone_number_id_map() -> dict[str, str]:
+    """
+    Map Vapi phoneNumberId values to clinic phone numbers.
+
+    Supported env formats:
+    - VAPI_PHONE_NUMBER_ID_MAP='{"pn_123":"+902121234567"}'
+    - VAPI_PHONE_NUMBER_ID_MAP='pn_123=+902121234567,pn_456=+908502425452'
+    """
+    raw = (
+        os.getenv("VAPI_PHONE_NUMBER_ID_MAP", "")
+        or os.getenv("VAPI_PHONE_NUMBER_MAP", "")
+        or ""
+    ).strip()
+    if not raw:
+        return {}
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        parsed = None
+
+    if isinstance(parsed, dict):
+        return {
+            str(k).strip(): str(v).strip()
+            for k, v in parsed.items()
+            if str(k).strip() and str(v).strip()
+        }
+
+    mapping: dict[str, str] = {}
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        separator = "=" if "=" in item else ":"
+        if separator not in item:
+            continue
+        key, value = item.split(separator, 1)
+        key = key.strip()
+        value = value.strip()
+        if key and value:
+            mapping[key] = value
+    return mapping
+
+
+def _normalize_phone_candidate(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (dict, list, tuple, set)):
+        return None
+    candidate = str(value).strip()
+    if not candidate:
+        return None
+    if _E164_RE.fullmatch(candidate):
+        return candidate
+    digits = re.sub(r"\D", "", candidate)
+    if len(digits) >= 10:
+        return f"+{digits}"
+    return None
+
+
+def _get_nested_dict(obj: dict, *path: str) -> dict:
+    current = obj
+    for key in path:
+        current = current.get(key) if isinstance(current, dict) else None
+        if not isinstance(current, dict):
+            return {}
+    return current
+
+
+def _extract_clinic_phone_from_provider_details(call: dict) -> tuple[str | None, str | None]:
+    details = call.get("phoneCallProviderDetails")
+    if not isinstance(details, dict):
+        return None, None
+
+    candidate_paths = [
+        ("to",),
+        ("toNumber",),
+        ("calledNumber",),
+        ("destinationNumber",),
+        ("destination",),
+        ("callee",),
+        ("to", "number"),
+        ("to", "phoneNumber"),
+        ("destination", "number"),
+        ("destination", "phoneNumber"),
+        ("callee", "number"),
+        ("callee", "phoneNumber"),
+    ]
+    for path in candidate_paths:
+        current = details
+        for key in path:
+            current = current.get(key) if isinstance(current, dict) else None
+            if current is None:
+                break
+        phone = _normalize_phone_candidate(current)
+        if phone:
+            return phone, "phoneCallProviderDetails." + ".".join(path)
+    return None, None
+
+
+def _extract_clinic_phone_from_assistant_overrides(call: dict) -> tuple[str | None, str | None]:
+    variable_values = _get_nested_dict(call, "assistantOverrides", "variableValues")
+    for key in ("clinic_phone", "clinicPhone", "clinic_number", "clinicNumber", "called_number", "calledNumber"):
+        phone = _normalize_phone_candidate(variable_values.get(key))
+        if phone:
+            return phone, f"assistantOverrides.variableValues.{key}"
+    return None, None
+
+
+def _resolve_clinic_phone_from_vapi_call(call: dict) -> tuple[str | None, str]:
+    phone_number_obj = call.get("phoneNumber") if isinstance(call.get("phoneNumber"), dict) else {}
+    if phone_number_obj:
+        phone = _normalize_phone_candidate(phone_number_obj.get("number"))
+        if phone:
+            return phone, "phoneNumber.number"
+
+    phone_number_obj = call.get("phone_number") if isinstance(call.get("phone_number"), dict) else {}
+    if phone_number_obj:
+        phone = _normalize_phone_candidate(phone_number_obj.get("number"))
+        if phone:
+            return phone, "phone_number.number"
+
+    phone_number_id = call.get("phoneNumberId")
+    if isinstance(phone_number_id, str) and phone_number_id:
+        mapped_phone = _parse_vapi_phone_number_id_map().get(phone_number_id)
+        mapped_phone = _normalize_phone_candidate(mapped_phone)
+        if mapped_phone:
+            return mapped_phone, "phoneNumberId_map"
+
+    phone, source = _extract_clinic_phone_from_assistant_overrides(call)
+    if phone:
+        return phone, source or "assistantOverrides"
+
+    phone, source = _extract_clinic_phone_from_provider_details(call)
+    if phone:
+        return phone, source or "phoneCallProviderDetails"
+
+    return None, "missing"
+
+
+def _request_cache_key(call_id: str, messages: list[dict]) -> str:
+    compact = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        compact.append(
+            {
+                "role": (msg.get("role") or "").lower(),
+                "content": _coerce_message_content(msg.get("content")),
+            }
+        )
+    digest = hashlib.sha256(json.dumps(compact, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    return f"{call_id}:{digest}"
+
+
+def _get_cached_agent_result(cache_key: str) -> tuple[str, str] | None:
+    item = _call_response_cache.get(cache_key)
+    if not item:
+        return None
+    created_at, agent_reply, status = item
+    if time.monotonic() - created_at > _CALL_RESPONSE_CACHE_TTL_SECONDS:
+        _call_response_cache.pop(cache_key, None)
+        return None
+    return agent_reply, status
+
+
+def _set_cached_agent_result(cache_key: str, agent_reply: str, status: str) -> None:
+    now = time.monotonic()
+    stale_keys = [
+        key
+        for key, (created_at, _, _) in _call_response_cache.items()
+        if now - created_at > _CALL_RESPONSE_CACHE_TTL_SECONDS
+    ]
+    for key in stale_keys:
+        _call_response_cache.pop(key, None)
+    _call_response_cache[cache_key] = (now, agent_reply, status)
 
 
 def _coerce_message_content(content) -> str:
@@ -269,15 +450,10 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     requested_model = requested_model if isinstance(requested_model, str) and requested_model else "gpt-4o"
     stream = bool(payload.get("stream")) if isinstance(payload, dict) else False
 
-    # Extract call metadata with fallbacks for Vapi Web Call testing
-    # NOTE: Vapi uses camelCase (phoneNumber, not phone_number)
+    # Extract call metadata with fallbacks for Vapi Web Call testing.
+    # Real Vapi phone calls may send phoneNumberId without embedding phoneNumber.number.
     customer = call.get("customer") if isinstance(call.get("customer"), dict) else {}
-    phone_number_obj = call.get("phoneNumber") if isinstance(call.get("phoneNumber"), dict) else {}
-    phone_number_source = "phoneNumber" if phone_number_obj else "missing"
-    # Fallback to snake_case for backwards compatibility
-    if not phone_number_obj:
-        phone_number_obj = call.get("phone_number") if isinstance(call.get("phone_number"), dict) else {}
-        phone_number_source = "phone_number" if phone_number_obj else "missing"
+    phone_number_id = call.get("phoneNumberId") if isinstance(call.get("phoneNumberId"), str) else None
 
     caller_phone = customer.get("number")
     caller_phone_source = "customer.number" if caller_phone else "missing"
@@ -304,29 +480,37 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             caller_phone = "+905555555555"
             caller_phone_source = "test_fallback"
 
-    clinic_phone = phone_number_obj.get("number")
-    clinic_phone_source = f"{phone_number_source}.number" if clinic_phone else "missing"
+    clinic_phone, clinic_phone_source = _resolve_clinic_phone_from_vapi_call(call)
     # Fallback for Web Call testing
     if not clinic_phone:
         if settings.STRICT_TENANT_RESOLUTION:
             logger.error(
-                "❌ STRICT MODE: clinic_phone missing, rejecting request call_id=%s duration_ms=%.1f",
+                "❌ STRICT MODE: clinic_phone missing, rejecting request call_id=%s phone_number_id=%s duration_ms=%.1f",
                 call_id,
+                phone_number_id or "missing",
                 _elapsed_ms(request_t0),
             )
             return _fallback_openai_json(
                 "Üzgünüm, salon bilgisi bulunamadı. Lütfen tekrar deneyin.",
                 model=requested_model,
             )
-        logger.warning("⚠️ Web Call detected: missing clinic_phone. Using default test number. call_id=%s", call_id)
+        if phone_number_id:
+            logger.warning(
+                "⚠️ Vapi phoneNumberId has no clinic mapping. Using default test number. call_id=%s phone_number_id=%s",
+                call_id,
+                phone_number_id,
+            )
+        else:
+            logger.warning("⚠️ Web Call detected: missing clinic_phone. Using default test number. call_id=%s", call_id)
         clinic_phone = "+908502425452"
         clinic_phone_source = "test_fallback"
 
     logger.info(
-        "🔎 Vapi metadata call_id=%s model=%s stream=%s call_keys=%s customer_keys=%s clinic_phone_source=%s caller_phone_source=%s has_monitor=%s",
+        "🔎 Vapi metadata call_id=%s model=%s stream=%s phone_number_id=%s call_keys=%s customer_keys=%s clinic_phone_source=%s caller_phone_source=%s has_monitor=%s",
         call_id,
         requested_model,
         stream,
+        phone_number_id or "missing",
         sorted(call.keys()),
         sorted(customer.keys()),
         clinic_phone_source,
@@ -531,7 +715,9 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         len(user_input or ""),
     )
 
-    # Acquire per-call-id lock to prevent concurrent processing of duplicate requests
+    # Acquire per-call-id lock to prevent concurrent processing of duplicate requests.
+    # Cache is keyed by call_id + exact Vapi message transcript so later turns still run normally.
+    request_cache_key = _request_cache_key(call_id, messages)
     call_lock = await _get_call_lock(call_id) if call_id else None
 
     if call_lock:
@@ -540,58 +726,69 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         await call_lock.acquire()
 
     try:
-        # ContextVar for tools
-        ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
-        try:
-            # Provide structured user context to the agent (critical for owner_phone rule in prompt).
-            # This prevents the agent from inventing phone numbers and reduces need for email capture.
-            user_context_payload = {
-                "owner": {
-                    "phone": caller_phone,
-                    "full_name": getattr(user, "full_name", None) if user is not None else None,
-                    "email": getattr(user, "email", None) if user is not None else None,
-                },
-                "is_known_customer": bool(user is not None),
-            }
-            agent_t0 = time.perf_counter()
+        cached_result = _get_cached_agent_result(request_cache_key)
+        if cached_result:
+            agent_reply, status = cached_result
             logger.info(
-                "🤖 Agent running (Vapi) call_id=%s business_type=%s clinic_id=%s known_customer=%s chat_history_messages=%s",
-                call_id,
-                business_type,
-                clinic.id,
-                bool(user is not None),
-                len(chat_history),
-            )
-            result = await call_agent.run(
-                user_input=user_input,
-                clinic=clinic,
-                chat_history=chat_history,
-                long_term_memory=long_term_memory,
-                user_context=json.dumps(user_context_payload, ensure_ascii=False),
-            )
-            agent_reply = (result or {}).get("output") or ""
-            status = (result or {}).get("status") or "continue"
-            logger.info(
-                "🤖 Agent completed (Vapi) call_id=%s status=%s reply_chars=%s duration_ms=%.1f",
+                "♻️ Reusing cached Vapi agent result call_id=%s status=%s reply_chars=%s",
                 call_id,
                 status,
-                len(agent_reply),
-                _elapsed_ms(agent_t0),
+                len(agent_reply or ""),
             )
-        except Exception as e:
-            logger.error(
-                "❌ Agent execution failed call_id=%s business_type=%s clinic_id=%s error=%s total_duration_ms=%.1f",
-                call_id,
-                business_type,
-                clinic.id,
-                e,
-                _elapsed_ms(request_t0),
-                exc_info=True,
-            )
-            agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
-            status = "error"
-        finally:
-            user_call_context.reset(ctx_token)
+        else:
+            # ContextVar for tools
+            ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
+            try:
+                # Provide structured user context to the agent (critical for owner_phone rule in prompt).
+                # This prevents the agent from inventing phone numbers and reduces need for email capture.
+                user_context_payload = {
+                    "owner": {
+                        "phone": caller_phone,
+                        "full_name": getattr(user, "full_name", None) if user is not None else None,
+                        "email": getattr(user, "email", None) if user is not None else None,
+                    },
+                    "is_known_customer": bool(user is not None),
+                }
+                agent_t0 = time.perf_counter()
+                logger.info(
+                    "🤖 Agent running (Vapi) call_id=%s business_type=%s clinic_id=%s known_customer=%s chat_history_messages=%s",
+                    call_id,
+                    business_type,
+                    clinic.id,
+                    bool(user is not None),
+                    len(chat_history),
+                )
+                result = await call_agent.run(
+                    user_input=user_input,
+                    clinic=clinic,
+                    chat_history=chat_history,
+                    long_term_memory=long_term_memory,
+                    user_context=json.dumps(user_context_payload, ensure_ascii=False),
+                )
+                agent_reply = (result or {}).get("output") or ""
+                status = (result or {}).get("status") or "continue"
+                _set_cached_agent_result(request_cache_key, agent_reply, status)
+                logger.info(
+                    "🤖 Agent completed (Vapi) call_id=%s status=%s reply_chars=%s duration_ms=%.1f",
+                    call_id,
+                    status,
+                    len(agent_reply),
+                    _elapsed_ms(agent_t0),
+                )
+            except Exception as e:
+                logger.error(
+                    "❌ Agent execution failed call_id=%s business_type=%s clinic_id=%s error=%s total_duration_ms=%.1f",
+                    call_id,
+                    business_type,
+                    clinic.id,
+                    e,
+                    _elapsed_ms(request_t0),
+                    exc_info=True,
+                )
+                agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
+                status = "error"
+            finally:
+                user_call_context.reset(ctx_token)
     finally:
         if call_lock:
             call_lock.release()

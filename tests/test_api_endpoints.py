@@ -30,12 +30,17 @@ class FakeAgent:
         return {"output": self.output, "status": self.status}
 
 
-def build_clinic_model(*, business_type: str = "vet", emergency_phone: str | None = "+905551234567"):
+def build_clinic_model(
+    *,
+    business_type: str = "vet",
+    emergency_phone: str | None = "+905551234567",
+    phone_number: str = "+908502425452",
+):
     return SimpleNamespace(
         id=1,
         slug="demo-clinic",
         name="Demo Clinic",
-        phone_number="+908502425452",
+        phone_number=phone_number,
         working_hours_start=dt.time(9, 0),
         working_hours_end=dt.time(18, 0),
         appointment_duration_minutes=30,
@@ -176,3 +181,50 @@ def test_vapi_chat_completions_flattens_structured_message_content(mocker):
     assert len(agent.calls[0]["chat_history"]) == 2
     assert agent.calls[0]["chat_history"][0].content == "Merhaba"
     assert agent.calls[0]["chat_history"][1].content == "Size nasıl yardımcı olabilirim?"
+
+
+def test_vapi_chat_completions_resolves_clinic_from_phone_number_id_map(mocker, monkeypatch):
+    from api.routers import voice as voice_router
+
+    monkeypatch.setattr(voice_router.settings, "UNIVERSITY_FLOW_ENABLED", True)
+    monkeypatch.setenv("VAPI_PHONE_NUMBER_ID_MAP", "pn_university=+902121234567")
+    agent = FakeAgent(status="continue", output="Üniversite hattına hoş geldiniz.")
+    lookup = mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(
+            business_type="university_vet",
+            phone_number="+902121234567",
+        ),
+    )
+    mocker.patch("api.routers.voice._get_agent", return_value=agent)
+
+    payload = build_payload(call_id="call-phone-number-id")
+    payload["call"].pop("phoneNumber")
+    payload["call"]["phoneNumberId"] = "pn_university"
+
+    response = client.post("/api/vapi/chat/completions", json=payload)
+
+    assert response.status_code == 200
+    assert lookup.await_args.args[1] == "+902121234567"
+    data = response.json()
+    assert data["choices"][0]["message"]["content"] == "Üniversite hattına hoş geldiniz."
+
+
+def test_vapi_chat_completions_reuses_cached_result_for_exact_duplicate(mocker):
+    agent = FakeAgent(status="continue", output="Tek cevap.")
+    mocker.patch(
+        "api.routers.voice.find_clinic_by_phone_number",
+        new_callable=AsyncMock,
+        return_value=build_clinic_model(business_type="vet"),
+    )
+    mocker.patch("api.routers.voice._get_agent", return_value=agent)
+    payload = build_payload(call_id="call-duplicate")
+
+    first = client.post("/api/vapi/chat/completions", json=payload)
+    second = client.post("/api/vapi/chat/completions", json=payload)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert len(agent.calls) == 1
+    assert second.json()["choices"][0]["message"]["content"] == "Tek cevap."

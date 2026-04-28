@@ -2,13 +2,14 @@ import datetime
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from api.routers import university_appointments, university_slots
-from context import clinic_context
+from context import clinic_context, user_call_context
 from database import Appointment, Clinic, User, Vet, VetAvailabilitySlot
 from schemas import ClinicCtx, UniversityBookingRequest, VetCancelRequest
 from services.university_rate_limit import (
@@ -637,6 +638,56 @@ async def test_university_create_appointment_suggests_retry_when_no_match(db_ses
 
     assert result["status"] == "error"
     assert "farkli bir isim veya uzmanlik" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_university_create_appointment_resolves_slot_from_date_time_and_call_phone(db_session, monkeypatch):
+    clinic, vet, slot = await _seed_public_university_vet(db_session)
+    clinic_ctx = ClinicCtx(
+        id=str(clinic.id),
+        name=clinic.name,
+        slug=clinic.slug,
+        calendar_id=clinic.google_calendar_id,
+        timezone=clinic.timezone,
+        working_hours_start=9,
+        working_hours_end=18,
+        appointment_duration_minutes=30,
+        business_type="university_vet",
+    )
+    slot_start = slot.start_at
+    if slot_start.tzinfo is None:
+        slot_start = slot_start.replace(tzinfo=datetime.timezone.utc)
+    local_start = slot_start.astimezone(ZoneInfo(clinic.timezone))
+
+    monkeypatch.setattr(
+        university_appointment_tools.database,
+        "SessionLocal",
+        lambda: _SessionCtx(db_session),
+    )
+    clinic_token = clinic_context.set(clinic_ctx)
+    call_token = user_call_context.set({"caller_phone": "+905551112233", "call_sid": "call-test"})
+    try:
+        result = await university_appointment_tools.create_university_appointment.ainvoke(
+            {
+                "vet_name": "Unit Test",
+                "owner_name": "Ozan Test",
+                "appointment_date": local_start.date().isoformat(),
+                "appointment_time": local_start.strftime("%H:%M"),
+                "service_name": "Muayene",
+            }
+        )
+    finally:
+        user_call_context.reset(call_token)
+        clinic_context.reset(clinic_token)
+
+    assert result["status"] == "success"
+    assert result["vet_name"] == vet.full_name
+    assert result["slot_id"] == str(slot.id)
+
+    refreshed_slot = await db_session.scalar(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot.id)
+    )
+    assert refreshed_slot.status == "booked"
 
 
 def test_university_sms_templates_use_turkish_diacritics():

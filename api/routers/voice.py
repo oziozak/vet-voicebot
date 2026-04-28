@@ -532,6 +532,11 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
         _safe_preview(clinic_phone or "", 64),
         _safe_preview(user_input, LOG_USER_INPUT_MAX),
     )
+    logger.info(
+        "🧑 Caller utterance preview call_id=%s text=%s",
+        call_id,
+        _safe_preview(user_input, LOG_USER_INPUT_MAX),
+    )
     logger.info("🧾 Vapi messages_count=%s (stream=%s)", len(messages), stream)
 
     # Optional: transcript-style logs (PII-redacted by default)
@@ -739,7 +744,14 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
             )
         else:
             # ContextVar for tools
-            ctx_token = user_call_context.set({"caller_phone": caller_phone, "call_sid": call_id})
+            ctx_token = user_call_context.set(
+                {
+                    "caller_phone": caller_phone,
+                    "call_sid": call_id,
+                    "owner_name": getattr(user, "full_name", None) if user is not None else None,
+                    "owner_email": getattr(user, "email", None) if user is not None else None,
+                }
+            )
             try:
                 # Provide structured user context to the agent (critical for owner_phone rule in prompt).
                 # This prevents the agent from inventing phone numbers and reduces need for email capture.

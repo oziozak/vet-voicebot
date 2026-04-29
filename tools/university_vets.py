@@ -49,6 +49,10 @@ def _normalize_name_for_match(value: str) -> str:
     return " ".join(token for token in tokens if token not in _VET_NAME_STOPWORDS)
 
 
+def _name_tokens(value: str) -> list[str]:
+    return [token for token in _normalize_name_for_match(value).split() if token]
+
+
 def _as_utc(dt_value: datetime.datetime) -> datetime.datetime:
     if dt_value.tzinfo is None:
         return dt_value.replace(tzinfo=datetime.timezone.utc)
@@ -69,24 +73,39 @@ def _select_vet_by_name(vets: list[Vet], requested_name: str) -> Vet | None:
     normalized_requested = _normalize_name_for_match(requested_name)
     if not normalized_requested:
         return None
+    requested_tokens = normalized_requested.split()
 
     normalized_by_name = {
         vet.full_name: _normalize_name_for_match(vet.full_name)
         for vet in vets
     }
+    tokens_by_name = {
+        vet.full_name: _name_tokens(vet.full_name)
+        for vet in vets
+    }
     for vet in vets:
         normalized = normalized_by_name[vet.full_name]
+        vet_tokens = tokens_by_name[vet.full_name]
         if normalized_requested == normalized:
             return vet
-        if normalized_requested in normalized or normalized in normalized_requested:
+        if len(requested_tokens) == 1 and requested_tokens[0] in vet_tokens:
+            return vet
+        if len(requested_tokens) >= 2 and all(token in vet_tokens for token in requested_tokens):
             return vet
 
-    close = difflib.get_close_matches(
-        normalized_requested,
-        list(normalized_by_name.values()),
-        n=1,
-        cutoff=0.5,
-    )
+    # For full-name requests, do not let a surname-only overlap pick a different
+    # doctor. Require at least the first requested name token to align.
+    candidate_names = []
+    for vet in vets:
+        vet_tokens = tokens_by_name[vet.full_name]
+        if not vet_tokens:
+            continue
+        if len(requested_tokens) == 1:
+            candidate_names.append(normalized_by_name[vet.full_name])
+        elif requested_tokens[0] == vet_tokens[0]:
+            candidate_names.append(normalized_by_name[vet.full_name])
+
+    close = difflib.get_close_matches(normalized_requested, candidate_names, n=1, cutoff=0.72)
     if not close:
         return None
     matched_normalized = close[0]

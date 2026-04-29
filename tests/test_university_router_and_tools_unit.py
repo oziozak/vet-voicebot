@@ -47,6 +47,17 @@ def test_main_includes_university_slots_before_university_vets_router():
     assert main_source.index(slots_include) < main_source.index(vets_include)
 
 
+def test_university_vet_name_match_rejects_different_first_name_same_surname():
+    vets = [
+        SimpleNamespace(full_name="Doç. Dr. Mehmet Yılmaz"),
+        SimpleNamespace(full_name="Dr. Fatma Şahin"),
+    ]
+
+    assert university_vet_tools._select_vet_by_name(vets, "Ayşe Yılmaz") is None
+    assert university_vet_tools._select_vet_by_name(vets, "Fatma Hoca").full_name == "Dr. Fatma Şahin"
+    assert university_vet_tools._select_vet_by_name(vets, "Mehmet Yılmz").full_name == "Doç. Dr. Mehmet Yılmaz"
+
+
 async def _seed_public_university_vet(db_session):
     clinic = Clinic(
         slug=f"univ-{uuid.uuid4().hex[:8]}",

@@ -664,6 +664,11 @@ async def test_university_create_appointment_resolves_slot_from_date_time_and_ca
         "SessionLocal",
         lambda: _SessionCtx(db_session),
     )
+
+    def _discard_task(coro, task_name: str) -> None:
+        coro.close()
+
+    monkeypatch.setattr(university_appointment_tools, "_safe_task", _discard_task)
     clinic_token = clinic_context.set(clinic_ctx)
     call_token = user_call_context.set({"caller_phone": "+905551112233", "call_sid": "call-test"})
     try:
@@ -673,7 +678,6 @@ async def test_university_create_appointment_resolves_slot_from_date_time_and_ca
                 "owner_name": "Ozan Test",
                 "appointment_date": local_start.date().isoformat(),
                 "appointment_time": local_start.strftime("%H:%M"),
-                "service_name": "Muayene",
             }
         )
     finally:
@@ -688,6 +692,11 @@ async def test_university_create_appointment_resolves_slot_from_date_time_and_ca
         select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot.id)
     )
     assert refreshed_slot.status == "booked"
+
+    appointment = await db_session.scalar(
+        select(Appointment).where(Appointment.slot_id == slot.id)
+    )
+    assert appointment.service_name == "Muayene"
 
 
 def test_university_sms_templates_use_turkish_diacritics():

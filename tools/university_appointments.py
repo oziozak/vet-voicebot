@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import logging
 import re
@@ -10,11 +11,17 @@ from sqlalchemy import select
 
 import database
 from context import clinic_context, user_call_context
-from database import Vet, VetAvailabilitySlot, find_or_create_guest_user_by_phone
+from database import Appointment, Clinic, Vet, VetAvailabilitySlot, find_or_create_guest_user_by_phone
+from notifications import send_sms
+from schemas import ClinicCtx
+from services import google_calendar_client
 from services.university_booking_service import SlotUnavailableError, book_appointment
+from services.university_sms_templates import booking_confirmation_sms
 from tools.university_vets import _as_utc, _clinic_day_bounds_utc, _select_vet_by_name
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_UNIVERSITY_VOICE_SERVICE_NAME = "Muayene"
 
 _TURKISH_MONTHS = {
     "ocak": 1,
@@ -89,6 +96,133 @@ def _ensure_clinic():
     if clinic is None:
         raise ValueError("Clinic context is missing")
     return clinic
+
+
+def _clinic_to_ctx(clinic: Clinic) -> ClinicCtx:
+    return ClinicCtx(
+        id=str(clinic.id),
+        name=clinic.name,
+        slug=clinic.slug,
+        calendar_id=clinic.google_calendar_id,
+        timezone=clinic.timezone,
+        working_hours_start=clinic.working_hours_start.hour,
+        working_hours_end=clinic.working_hours_end.hour,
+        appointment_duration_minutes=clinic.appointment_duration_minutes,
+        slot_minutes=clinic.appointment_duration_minutes,
+        phone_number=clinic.phone_number,
+        email=clinic.email,
+        business_type=clinic.business_type,
+    )
+
+
+def _safe_task(coro, task_name: str) -> None:
+    async def _runner():
+        try:
+            await coro
+        except Exception:
+            logger.exception("University voice background task failed: %s", task_name)
+
+    asyncio.create_task(_runner())
+
+
+async def _send_voice_booking_side_effects(
+    *,
+    clinic_id: int,
+    appointment_id: int,
+    slot_id: uuid.UUID,
+    owner_name: str,
+    owner_phone: str,
+    vet_name: str,
+) -> None:
+    logger.info(
+        "University voice booking side_effects start clinic_id=%s appointment_id=%s slot_id=%s",
+        clinic_id,
+        appointment_id,
+        slot_id,
+    )
+
+    async with database.SessionLocal() as task_db:
+        clinic_result = await task_db.execute(select(Clinic).where(Clinic.id == clinic_id))
+        clinic = clinic_result.scalar_one_or_none()
+        slot_result = await task_db.execute(
+            select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == slot_id)
+        )
+        slot = slot_result.scalar_one_or_none()
+        if not clinic or not slot:
+            logger.warning(
+                "University voice booking side_effects missing_record clinic_id=%s appointment_id=%s slot_id=%s clinic_found=%s slot_found=%s",
+                clinic_id,
+                appointment_id,
+                slot_id,
+                bool(clinic),
+                bool(slot),
+            )
+            return
+
+        try:
+            event = await google_calendar_client.create_calendar_event(
+                clinic=_clinic_to_ctx(clinic),
+                summary="Randevu",
+                description=f"Sahip: {owner_name} - Tel: {owner_phone}",
+                start_date=slot.start_at,
+                end_date=slot.end_at,
+                patient_name=owner_name,
+                vet_name=vet_name,
+            )
+            event_id = event.get("id")
+            appt_result = await task_db.execute(
+                select(Appointment).where(Appointment.id == appointment_id)
+            )
+            appointment = appt_result.unique().scalar_one_or_none()
+            if appointment and event_id:
+                appointment.google_calendar_event_id = event_id
+                await task_db.commit()
+                logger.info(
+                    "University voice booking calendar_event_created clinic_id=%s appointment_id=%s event_id=%s",
+                    clinic_id,
+                    appointment_id,
+                    event_id,
+                )
+            elif not event_id:
+                logger.warning(
+                    "University voice booking calendar_event_missing_id clinic_id=%s appointment_id=%s",
+                    clinic_id,
+                    appointment_id,
+                )
+            else:
+                logger.warning(
+                    "University voice booking appointment_missing_after_calendar clinic_id=%s appointment_id=%s event_id=%s",
+                    clinic_id,
+                    appointment_id,
+                    event_id,
+                )
+        except Exception:
+            logger.exception(
+                "University voice booking calendar_sync_failed clinic_id=%s appointment_id=%s slot_id=%s",
+                clinic_id,
+                appointment_id,
+                slot_id,
+            )
+
+    try:
+        sms_text = booking_confirmation_sms(vet_name=vet_name)
+        await send_sms(
+            owner_phone,
+            sms_text,
+            fire_and_forget=False,
+            event_type="university_voice_booking_confirmation",
+        )
+        logger.info(
+            "University voice booking sms_sent clinic_id=%s appointment_id=%s",
+            clinic_id,
+            appointment_id,
+        )
+    except Exception:
+        logger.exception(
+            "University voice booking sms_failed clinic_id=%s appointment_id=%s",
+            clinic_id,
+            appointment_id,
+        )
 
 
 def _parse_appointment_date(value: str | None, timezone_name: str) -> datetime.date | None:
@@ -202,9 +336,12 @@ async def create_university_appointment(
     call_context = user_call_context.get() or {}
     owner_phone = owner_phone or call_context.get("caller_phone")
     owner_name = owner_name or call_context.get("owner_name")
+    requested_service_name = service_name
+    service_name = service_name.strip() if isinstance(service_name, str) else service_name
+    service_name = service_name or DEFAULT_UNIVERSITY_VOICE_SERVICE_NAME
     t0 = perf_counter()
     logger.info(
-        "University voice tool create_university_appointment start clinic_id=%s vet_name=%s slot_id=%s appointment_date=%s appointment_time=%s has_owner_name=%s has_owner_phone=%s service_present=%s",
+        "University voice tool create_university_appointment start clinic_id=%s vet_name=%s slot_id=%s appointment_date=%s appointment_time=%s has_owner_name=%s has_owner_phone=%s service_present=%s effective_service_name=%s",
         clinic.id,
         vet_name,
         slot_id or "missing",
@@ -212,7 +349,8 @@ async def create_university_appointment(
         appointment_time,
         bool(owner_name),
         bool(owner_phone),
-        bool(service_name),
+        bool(requested_service_name),
+        service_name,
     )
     if not owner_phone:
         logger.warning(
@@ -344,12 +482,30 @@ async def create_university_appointment(
             return {"status": "error", "message": "Slot dolu"}
 
         logger.info(
-            "University voice tool create_university_appointment success clinic_id=%s vet_id=%s slot_id=%s appointment_id=%s duration_ms=%.1f",
+            "University voice tool create_university_appointment success clinic_id=%s vet_id=%s slot_id=%s appointment_id=%s service_name=%s duration_ms=%.1f",
             clinic.id,
             selected.id,
             slot_uuid,
             appointment.id,
+            service_name,
             (perf_counter() - t0) * 1000,
+        )
+        _safe_task(
+            _send_voice_booking_side_effects(
+                clinic_id=int(clinic.id),
+                appointment_id=appointment.id,
+                slot_id=slot_uuid,
+                owner_name=owner_name,
+                owner_phone=owner_phone,
+                vet_name=selected.full_name,
+            ),
+            task_name=f"voice_booking_side_effects:{appointment.id}",
+        )
+        logger.info(
+            "University voice booking side_effects scheduled clinic_id=%s appointment_id=%s slot_id=%s",
+            clinic.id,
+            appointment.id,
+            slot_uuid,
         )
         return {
             "status": "success",

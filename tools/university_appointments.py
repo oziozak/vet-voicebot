@@ -7,16 +7,27 @@ from time import perf_counter
 from zoneinfo import ZoneInfo
 
 from langchain.tools import tool
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 import database
 from context import clinic_context, user_call_context
-from database import Appointment, Clinic, Vet, VetAvailabilitySlot, find_or_create_guest_user_by_phone
+from database import (
+    Appointment,
+    Clinic,
+    Vet,
+    VetAvailabilitySlot,
+    find_or_create_guest_user_by_phone,
+    find_user_by_phone,
+)
 from notifications import send_sms
 from schemas import ClinicCtx
 from services import google_calendar_client
-from services.university_booking_service import SlotUnavailableError, book_appointment
-from services.university_sms_templates import booking_confirmation_sms
+from services.university_booking_service import (
+    SlotUnavailableError,
+    _book_appointment_in_transaction,
+    book_appointment,
+)
+from services.university_sms_templates import booking_confirmation_sms, rebooking_confirmation_sms
 from tools.university_vets import _as_utc, _clinic_day_bounds_utc, _select_vet_by_name
 
 logger = logging.getLogger(__name__)
@@ -238,6 +249,123 @@ async def _send_voice_booking_side_effects(
         )
 
 
+async def _send_voice_change_side_effects(
+    *,
+    clinic_id: int,
+    old_appointment_id: int,
+    old_calendar_event_id: str | None,
+    new_appointment_id: int,
+    new_slot_id: uuid.UUID,
+    owner_name: str,
+    owner_phone: str,
+    vet_name: str,
+) -> None:
+    logger.info(
+        "University voice change side_effects start clinic_id=%s old_appointment_id=%s new_appointment_id=%s new_slot_id=%s has_old_calendar_event=%s",
+        clinic_id,
+        old_appointment_id,
+        new_appointment_id,
+        new_slot_id,
+        bool(old_calendar_event_id),
+    )
+
+    async with database.SessionLocal() as task_db:
+        clinic_result = await task_db.execute(select(Clinic).where(Clinic.id == clinic_id))
+        clinic = clinic_result.scalar_one_or_none()
+        slot_result = await task_db.execute(
+            select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == new_slot_id)
+        )
+        new_slot = slot_result.scalar_one_or_none()
+        if not clinic or not new_slot:
+            logger.warning(
+                "University voice change side_effects missing_record clinic_id=%s old_appointment_id=%s new_appointment_id=%s clinic_found=%s slot_found=%s",
+                clinic_id,
+                old_appointment_id,
+                new_appointment_id,
+                bool(clinic),
+                bool(new_slot),
+            )
+            return
+
+        try:
+            if old_calendar_event_id:
+                deleted = await google_calendar_client.cancel_calendar_event_only(
+                    _clinic_to_ctx(clinic),
+                    old_calendar_event_id,
+                )
+                logger.info(
+                    "University voice change old_calendar_event_cancelled clinic_id=%s old_appointment_id=%s event_id=%s deleted=%s",
+                    clinic_id,
+                    old_appointment_id,
+                    old_calendar_event_id,
+                    deleted,
+                )
+
+            event = await google_calendar_client.create_calendar_event(
+                clinic=_clinic_to_ctx(clinic),
+                summary="Randevu",
+                description=f"Randevu değişikliği - Sahip: {owner_name} - Tel: {owner_phone}",
+                start_date=new_slot.start_at,
+                end_date=new_slot.end_at,
+                patient_name=owner_name,
+                vet_name=vet_name,
+            )
+            event_id = event.get("id")
+            appt_result = await task_db.execute(
+                select(Appointment).where(Appointment.id == new_appointment_id)
+            )
+            new_appointment = appt_result.unique().scalar_one_or_none()
+            if new_appointment and event_id:
+                new_appointment.google_calendar_event_id = event_id
+                await task_db.commit()
+                logger.info(
+                    "University voice change calendar_event_created clinic_id=%s old_appointment_id=%s new_appointment_id=%s event_id=%s",
+                    clinic_id,
+                    old_appointment_id,
+                    new_appointment_id,
+                    event_id,
+                )
+        except Exception:
+            logger.exception(
+                "University voice change calendar_sync_failed clinic_id=%s old_appointment_id=%s new_appointment_id=%s",
+                clinic_id,
+                old_appointment_id,
+                new_appointment_id,
+            )
+
+    try:
+        sms_result = await send_sms(
+            owner_phone,
+            rebooking_confirmation_sms(),
+            fire_and_forget=False,
+            event_type="university_voice_rebooking_confirmation",
+        )
+        sms_ok = sms_result is True or (
+            isinstance(sms_result, dict) and bool(sms_result.get("success"))
+        )
+        if sms_ok:
+            logger.info(
+                "University voice change sms_sent clinic_id=%s new_appointment_id=%s",
+                clinic_id,
+                new_appointment_id,
+            )
+        else:
+            logger.warning(
+                "University voice change sms_not_sent clinic_id=%s new_appointment_id=%s queued_for_retry=%s http_status=%s error=%s",
+                clinic_id,
+                new_appointment_id,
+                sms_result.get("queued_for_retry") if isinstance(sms_result, dict) else None,
+                sms_result.get("http_status") if isinstance(sms_result, dict) else None,
+                sms_result.get("error_message") if isinstance(sms_result, dict) else sms_result,
+            )
+    except Exception:
+        logger.exception(
+            "University voice change sms_failed clinic_id=%s new_appointment_id=%s",
+            clinic_id,
+            new_appointment_id,
+        )
+
+
 def _parse_appointment_date(value: str | None, timezone_name: str) -> datetime.date | None:
     if not value:
         return None
@@ -318,7 +446,7 @@ async def _resolve_slot_by_date_time(
         local_start = _as_utc(slot.start_at).astimezone(clinic_tz)
         if local_start.hour == parsed_time.hour and local_start.minute == parsed_time.minute:
             logger.info(
-                "University voice tool create_university_appointment resolved_slot_by_datetime clinic_id=%s vet_id=%s slot_id=%s appointment_date=%s appointment_time=%s",
+                "University voice tool resolved_slot_by_datetime clinic_id=%s vet_id=%s slot_id=%s appointment_date=%s appointment_time=%s",
                 clinic.id,
                 selected.id,
                 slot.id,
@@ -327,6 +455,244 @@ async def _resolve_slot_by_date_time(
             )
             return slot
     return None
+
+
+def _appointment_local_start(appointment: Appointment, timezone_name: str) -> datetime.datetime:
+    return _as_utc(appointment.start_time).astimezone(ZoneInfo(timezone_name))
+
+
+def _filter_original_appointments(
+    appointments: list[Appointment],
+    *,
+    original_appointment_date: str | None,
+    original_appointment_time: str | None,
+    timezone_name: str,
+) -> list[Appointment]:
+    parsed_date = _parse_appointment_date(original_appointment_date, timezone_name)
+    parsed_time = _parse_appointment_time(original_appointment_time)
+    if not parsed_date and not parsed_time:
+        return appointments
+
+    matches: list[Appointment] = []
+    for appointment in appointments:
+        local_start = _appointment_local_start(appointment, timezone_name)
+        if parsed_date and local_start.date() != parsed_date:
+            continue
+        if parsed_time and (
+            local_start.hour != parsed_time.hour or local_start.minute != parsed_time.minute
+        ):
+            continue
+        matches.append(appointment)
+    return matches
+
+
+@tool
+async def change_university_appointment(
+    vet_name: str,
+    appointment_date: str,
+    appointment_time: str,
+    original_appointment_date: str | None = None,
+    original_appointment_time: str | None = None,
+    owner_phone: str | None = None,
+) -> dict:
+    """
+    Change an existing university appointment for the caller.
+
+    Use this only when the caller asks to move/change/reschedule an already
+    booked appointment. It cancels the old appointment and books the new slot.
+    """
+    clinic = _ensure_clinic()
+    call_context = user_call_context.get() or {}
+    owner_phone = owner_phone or call_context.get("caller_phone")
+    t0 = perf_counter()
+    logger.info(
+        "University voice tool change_university_appointment start clinic_id=%s vet_name=%s appointment_date=%s appointment_time=%s original_appointment_date=%s original_appointment_time=%s has_owner_phone=%s",
+        clinic.id,
+        vet_name,
+        appointment_date,
+        appointment_time,
+        original_appointment_date,
+        original_appointment_time,
+        bool(owner_phone),
+    )
+    if not owner_phone:
+        logger.warning(
+            "University voice tool change_university_appointment missing_owner_phone clinic_id=%s duration_ms=%.1f",
+            clinic.id,
+            (perf_counter() - t0) * 1000,
+        )
+        return {
+            "status": "error",
+            "message": "Telefon numarasi arama bilgisinden alinamadi. Lutfen tekrar deneyin.",
+        }
+
+    async with database.SessionLocal() as db:
+        user = await find_user_by_phone(db, owner_phone, int(clinic.id))
+        if not user:
+            logger.info(
+                "University voice tool change_university_appointment user_not_found clinic_id=%s duration_ms=%.1f",
+                clinic.id,
+                (perf_counter() - t0) * 1000,
+            )
+            return {
+                "status": "error",
+                "message": "Bu telefon numarasina ait aktif randevu bulunamadi.",
+            }
+
+        vet_result = await db.execute(
+            select(Vet).where(Vet.clinic_id == int(clinic.id), Vet.is_active == True)
+        )
+        vets = vet_result.scalars().all()
+        selected = _select_vet_by_name(vets, vet_name)
+        if selected is None:
+            logger.info(
+                "University voice tool change_university_appointment no_vet_match clinic_id=%s vet_name=%s vet_count=%s duration_ms=%.1f",
+                clinic.id,
+                vet_name,
+                len(vets),
+                (perf_counter() - t0) * 1000,
+            )
+            return {
+                "status": "error",
+                "message": "Eslesen veteriner bulunamadi. Lutfen farkli bir isim veya uzmanlik deneyin.",
+            }
+
+        new_slot = await _resolve_slot_by_date_time(
+            db=db,
+            clinic=clinic,
+            selected=selected,
+            appointment_date=appointment_date,
+            appointment_time=appointment_time,
+        )
+        if not new_slot:
+            logger.info(
+                "University voice tool change_university_appointment new_slot_not_found clinic_id=%s vet_id=%s appointment_date=%s appointment_time=%s duration_ms=%.1f",
+                clinic.id,
+                selected.id,
+                appointment_date,
+                appointment_time,
+                (perf_counter() - t0) * 1000,
+            )
+            return {
+                "status": "error",
+                "message": "Secilen yeni tarih ve saatte uygun slot bulunamadi. Lutfen listelenen saatlerden birini tekrar secin.",
+            }
+
+        if db.in_transaction():
+            await db.commit()
+
+        now_utc_naive = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        try:
+            async with db.begin():
+                appt_result = await db.execute(
+                    select(Appointment)
+                    .where(
+                        Appointment.clinic_id == int(clinic.id),
+                        Appointment.user_id == user.id,
+                        Appointment.start_time >= now_utc_naive,
+                        or_(Appointment.status == "scheduled", Appointment.status.is_(None)),
+                    )
+                    .order_by(Appointment.start_time.asc())
+                    .with_for_update()
+                )
+                candidates = appt_result.unique().scalars().all()
+                candidates = _filter_original_appointments(
+                    candidates,
+                    original_appointment_date=original_appointment_date,
+                    original_appointment_time=original_appointment_time,
+                    timezone_name=clinic.timezone,
+                )
+                if not candidates:
+                    return {
+                        "status": "error",
+                        "message": "Degistirilecek aktif randevu bulunamadi.",
+                    }
+                if len(candidates) > 1:
+                    logger.info(
+                        "University voice tool change_university_appointment ambiguous_original clinic_id=%s user_id=%s new_vet_id=%s candidate_count=%s duration_ms=%.1f",
+                        clinic.id,
+                        user.id,
+                        selected.id,
+                        len(candidates),
+                        (perf_counter() - t0) * 1000,
+                    )
+                    return {
+                        "status": "error",
+                        "message": "Birden fazla aktif randevu bulundu. Lutfen degistirmek istediginiz mevcut randevunun tarih ve saatini soyleyin.",
+                    }
+
+                original = candidates[0]
+                if original.slot_id == new_slot.id:
+                    return {
+                        "status": "error",
+                        "message": "Randevunuz zaten bu tarih ve saatte gorunuyor.",
+                    }
+
+                old_slot_result = await db.execute(
+                    select(VetAvailabilitySlot)
+                    .where(VetAvailabilitySlot.id == original.slot_id)
+                    .with_for_update()
+                )
+                old_slot = old_slot_result.scalar_one_or_none()
+
+                new_appointment = await _book_appointment_in_transaction(
+                    db=db,
+                    clinic_id=int(clinic.id),
+                    vet_id=selected.id,
+                    slot_id=new_slot.id,
+                    user_id=user.id,
+                    pet_id=original.pet_id,
+                    service_name=original.service_name or DEFAULT_UNIVERSITY_VOICE_SERVICE_NAME,
+                )
+
+                original.status = "cancelled_by_patient"
+                original.cancelled_at = datetime.datetime.now(datetime.timezone.utc)
+                original.cancelled_by = user.id
+                original.cancellation_reason = "voice appointment change"
+                if old_slot:
+                    old_slot.status = "available"
+
+                await db.flush()
+        except SlotUnavailableError:
+            logger.info(
+                "University voice tool change_university_appointment new_slot_unavailable clinic_id=%s vet_id=%s slot_id=%s duration_ms=%.1f",
+                clinic.id,
+                selected.id,
+                new_slot.id,
+                (perf_counter() - t0) * 1000,
+            )
+            return {"status": "error", "message": "Secilen yeni saat dolu"}
+
+        logger.info(
+            "University voice tool change_university_appointment success clinic_id=%s vet_id=%s old_appointment_id=%s old_slot_id=%s new_appointment_id=%s new_slot_id=%s duration_ms=%.1f",
+            clinic.id,
+            selected.id,
+            original.id,
+            original.slot_id,
+            new_appointment.id,
+            new_slot.id,
+            (perf_counter() - t0) * 1000,
+        )
+        _safe_task(
+            _send_voice_change_side_effects(
+                clinic_id=int(clinic.id),
+                old_appointment_id=original.id,
+                old_calendar_event_id=original.google_calendar_event_id,
+                new_appointment_id=new_appointment.id,
+                new_slot_id=new_slot.id,
+                owner_name=user.full_name or "Hasta",
+                owner_phone=owner_phone,
+                vet_name=selected.full_name,
+            ),
+            task_name=f"voice_change_side_effects:{original.id}:{new_appointment.id}",
+        )
+        return {
+            "status": "success",
+            "old_appointment_id": original.id,
+            "new_appointment_id": new_appointment.id,
+            "vet_name": selected.full_name,
+            "slot_id": str(new_slot.id),
+        }
 
 
 @tool

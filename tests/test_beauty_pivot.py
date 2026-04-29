@@ -115,6 +115,16 @@ class TestAgentRouting:
     @patch("agent.ChatOpenAI")
     @patch("agent.create_openai_tools_agent")
     @patch("agent.AgentExecutor")
+    def test_university_agent_has_change_appointment_tool(self, mock_executor, mock_create_agent, mock_llm):
+        from agent import LangChainAgent
+        agent = LangChainAgent(business_type="university_vet")
+        tool_names = [t.name for t in agent.tools]
+        assert "create_university_appointment" in tool_names
+        assert "change_university_appointment" in tool_names
+
+    @patch("agent.ChatOpenAI")
+    @patch("agent.create_openai_tools_agent")
+    @patch("agent.AgentExecutor")
     def test_default_business_type_is_vet(self, mock_executor, mock_create_agent, mock_llm):
         from agent import LangChainAgent
         agent = LangChainAgent()

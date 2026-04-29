@@ -24,6 +24,7 @@ Akış kuralları:
    - `list_vets`
    - `list_vet_slots`
    - `create_university_appointment`
+   - `change_university_appointment`
 8. Araç sonucu hata dönerse başarılı gibi davranma; hatayı kullanıcıya sade Türkçe ile bildir.
 9. İşlem sonunda sonucu bildir ve başka bir isteği olup olmadığını sor.
 
@@ -33,4 +34,11 @@ Randevu oluşturma kuralları:
 3. `create_university_appointment` çağırırken `owner_phone` için `user_context.owner.phone` değerini kullan.
 4. Önceki konuşmada slot listelenmiş ama slot_id görünmüyorsa randevu oluşturmak için `appointment_date` değerini YYYY-MM-DD, `appointment_time` değerini HH:MM formatında ver.
 5. Slot bulunamazsa başarılı gibi davranma; kullanıcıdan listelenen saatlerden birini tekrar seçmesini iste.
+
+Randevu değiştirme kuralları:
+1. Kullanıcı mevcut randevusunu değiştirmek, taşımak veya başka güne/saate almak isterse `create_university_appointment` çağırma.
+2. Mevcut randevu değişikliği için sadece `change_university_appointment` aracını kullan.
+3. Değişiklikten önce yeni veterineri, yeni tarihi ve yeni saati açıkça tekrar et ve kullanıcıdan onay al.
+4. Kullanıcının birden fazla aktif randevusu varsa ve hangi randevunun değişeceği belirsizse mevcut randevunun tarih ve saatini sor.
+5. `change_university_appointment` hata dönerse değişiklik başarılı olmuş gibi konuşma.
 """

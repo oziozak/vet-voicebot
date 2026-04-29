@@ -28,7 +28,10 @@ router = APIRouter(tags=["Vapi Custom LLM"])
 _call_locks: Dict[str, asyncio.Lock] = {}
 _call_lock_access = asyncio.Lock()  # Protects access to _call_locks dict
 _call_response_cache: Dict[str, tuple[float, str, str]] = {}
+_call_last_response_cache: Dict[str, tuple[float, str, str]] = {}
 _CALL_RESPONSE_CACHE_TTL_SECONDS = 30
+_CALL_LAST_RESPONSE_CACHE_TTL_SECONDS = 20
+_CALL_LOCK_WAIT_TIMEOUT_SECONDS = float(os.getenv("VAPI_CALL_LOCK_WAIT_TIMEOUT_SECONDS", "6"))
 
 # ---- Logging controls (safe defaults for production) -------------------------
 # NOTE: Vapi payload can contain highly sensitive info (SIP raw headers, emails, phones).
@@ -45,6 +48,17 @@ LOG_VAPI_RESPONSE_MAX = int(os.getenv("LOG_VAPI_RESPONSE_MAX", "700"))
 _EMAIL_RE = re.compile(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b")
 _E164_RE = re.compile(r"\+\d{10,15}")
 _LONG_DIGITS_RE = re.compile(r"\b\d{10,16}\b")  # catch local-like numbers
+_CONFIRMATION_ONLY_WORDS = {
+    "evet",
+    "tamam",
+    "dogru",
+    "doğru",
+    "onay",
+    "onayliyorum",
+    "onaylıyorum",
+    "olur",
+    "ok",
+}
 
 
 def _redact_pii(text: str) -> str:
@@ -69,6 +83,18 @@ def _safe_preview(text: str, max_len: int) -> str:
 
 def _elapsed_ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000
+
+
+def _is_confirmation_only_input(user_input: str | None) -> bool:
+    if not user_input:
+        return False
+    normalized = user_input.casefold().replace("ı", "i")
+    tokens = re.findall(r"[a-zçğıöşü0-9]+", normalized)
+    if not tokens:
+        return False
+    if len(tokens) > 5:
+        return False
+    return all(token in _CONFIRMATION_ONLY_WORDS for token in tokens)
 
 
 def _parse_vapi_phone_number_id_map() -> dict[str, str]:
@@ -237,6 +263,17 @@ def _get_cached_agent_result(cache_key: str) -> tuple[str, str] | None:
     return agent_reply, status
 
 
+def _get_last_call_agent_result(call_id: str) -> tuple[str, str] | None:
+    item = _call_last_response_cache.get(call_id)
+    if not item:
+        return None
+    created_at, agent_reply, status = item
+    if time.monotonic() - created_at > _CALL_LAST_RESPONSE_CACHE_TTL_SECONDS:
+        _call_last_response_cache.pop(call_id, None)
+        return None
+    return agent_reply, status
+
+
 def _set_cached_agent_result(cache_key: str, agent_reply: str, status: str) -> None:
     now = time.monotonic()
     stale_keys = [
@@ -247,6 +284,18 @@ def _set_cached_agent_result(cache_key: str, agent_reply: str, status: str) -> N
     for key in stale_keys:
         _call_response_cache.pop(key, None)
     _call_response_cache[cache_key] = (now, agent_reply, status)
+
+
+def _set_last_call_agent_result(call_id: str, agent_reply: str, status: str) -> None:
+    now = time.monotonic()
+    stale_call_ids = [
+        key
+        for key, (created_at, _, _) in _call_last_response_cache.items()
+        if now - created_at > _CALL_LAST_RESPONSE_CACHE_TTL_SECONDS
+    ]
+    for key in stale_call_ids:
+        _call_last_response_cache.pop(key, None)
+    _call_last_response_cache[call_id] = (now, agent_reply, status)
 
 
 def _coerce_message_content(content) -> str:
@@ -726,88 +775,151 @@ async def vapi_chat_completions(request: Request, db: AsyncSession = Depends(get
     # Cache is keyed by call_id + exact Vapi message transcript so later turns still run normally.
     request_cache_key = _request_cache_key(call_id, messages)
     call_lock = await _get_call_lock(call_id) if call_id else None
+    lock_acquired = False
+    waited_for_lock = False
 
-    if call_lock:
+    if not call_lock:
+        lock_acquired = True
+    else:
         if call_lock.locked():
+            waited_for_lock = True
             logger.info("⏳ Call %s already processing, waiting for lock...", call_id)
-        await call_lock.acquire()
+            try:
+                await asyncio.wait_for(call_lock.acquire(), timeout=_CALL_LOCK_WAIT_TIMEOUT_SECONDS)
+                lock_acquired = True
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "⏱️ Call lock wait timed out call_id=%s timeout_seconds=%.1f messages_count=%s user_input=%s",
+                    call_id,
+                    _CALL_LOCK_WAIT_TIMEOUT_SECONDS,
+                    len(messages),
+                    _safe_preview(user_input, LOG_USER_INPUT_MAX),
+                )
+                agent_reply = "İşleminizi kontrol ediyorum, lütfen bir saniye bekleyin."
+                status = "continue"
+        else:
+            await call_lock.acquire()
+            lock_acquired = True
 
-    try:
+    if lock_acquired:
+        try:
+            cached_result = _get_cached_agent_result(request_cache_key)
+            handled_by_cache = False
+            if cached_result:
+                agent_reply, status = cached_result
+                handled_by_cache = True
+                logger.info(
+                    "♻️ Reusing cached Vapi agent result call_id=%s status=%s reply_chars=%s",
+                    call_id,
+                    status,
+                    len(agent_reply or ""),
+                )
+            elif waited_for_lock and _is_confirmation_only_input(user_input):
+                last_result = _get_last_call_agent_result(call_id)
+                if last_result:
+                    agent_reply, status = last_result
+                    _set_cached_agent_result(request_cache_key, agent_reply, status)
+                    handled_by_cache = True
+                    logger.info(
+                        "♻️ Reusing fresh prior Vapi result for overlapping confirmation call_id=%s status=%s reply_chars=%s user_input=%s",
+                        call_id,
+                        status,
+                        len(agent_reply or ""),
+                        _safe_preview(user_input, LOG_USER_INPUT_MAX),
+                    )
+                else:
+                    cached_result = None
+            if not handled_by_cache:
+                # ContextVar for tools
+                ctx_token = user_call_context.set(
+                    {
+                        "caller_phone": caller_phone,
+                        "call_sid": call_id,
+                        "owner_name": getattr(user, "full_name", None) if user is not None else None,
+                        "owner_email": getattr(user, "email", None) if user is not None else None,
+                    }
+                )
+                try:
+                    # Provide structured user context to the agent (critical for owner_phone rule in prompt).
+                    # This prevents the agent from inventing phone numbers and reduces need for email capture.
+                    user_context_payload = {
+                        "owner": {
+                            "phone": caller_phone,
+                            "full_name": getattr(user, "full_name", None) if user is not None else None,
+                            "email": getattr(user, "email", None) if user is not None else None,
+                        },
+                        "is_known_customer": bool(user is not None),
+                    }
+                    agent_t0 = time.perf_counter()
+                    logger.info(
+                        "🤖 Agent running (Vapi) call_id=%s business_type=%s clinic_id=%s known_customer=%s chat_history_messages=%s",
+                        call_id,
+                        business_type,
+                        clinic.id,
+                        bool(user is not None),
+                        len(chat_history),
+                    )
+                    result = await call_agent.run(
+                        user_input=user_input,
+                        clinic=clinic,
+                        chat_history=chat_history,
+                        long_term_memory=long_term_memory,
+                        user_context=json.dumps(user_context_payload, ensure_ascii=False),
+                    )
+                    agent_reply = (result or {}).get("output") or ""
+                    status = (result or {}).get("status") or "continue"
+                    _set_cached_agent_result(request_cache_key, agent_reply, status)
+                    if call_id:
+                        _set_last_call_agent_result(call_id, agent_reply, status)
+                    logger.info(
+                        "🤖 Agent completed (Vapi) call_id=%s status=%s reply_chars=%s duration_ms=%.1f",
+                        call_id,
+                        status,
+                        len(agent_reply),
+                        _elapsed_ms(agent_t0),
+                    )
+                except Exception as e:
+                    logger.error(
+                        "❌ Agent execution failed call_id=%s business_type=%s clinic_id=%s error=%s total_duration_ms=%.1f",
+                        call_id,
+                        business_type,
+                        clinic.id,
+                        e,
+                        _elapsed_ms(request_t0),
+                        exc_info=True,
+                    )
+                    agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
+                    status = "error"
+                finally:
+                    user_call_context.reset(ctx_token)
+            elif call_id:
+                _set_last_call_agent_result(call_id, agent_reply, status)
+        finally:
+            if call_lock:
+                call_lock.release()
+                # Schedule cleanup asynchronously to avoid blocking the response
+                asyncio.create_task(_cleanup_call_lock(call_id))
+    else:
         cached_result = _get_cached_agent_result(request_cache_key)
         if cached_result:
             agent_reply, status = cached_result
             logger.info(
-                "♻️ Reusing cached Vapi agent result call_id=%s status=%s reply_chars=%s",
+                "♻️ Reusing cached Vapi agent result without lock call_id=%s status=%s reply_chars=%s",
                 call_id,
                 status,
                 len(agent_reply or ""),
             )
-        else:
-            # ContextVar for tools
-            ctx_token = user_call_context.set(
-                {
-                    "caller_phone": caller_phone,
-                    "call_sid": call_id,
-                    "owner_name": getattr(user, "full_name", None) if user is not None else None,
-                    "owner_email": getattr(user, "email", None) if user is not None else None,
-                }
-            )
-            try:
-                # Provide structured user context to the agent (critical for owner_phone rule in prompt).
-                # This prevents the agent from inventing phone numbers and reduces need for email capture.
-                user_context_payload = {
-                    "owner": {
-                        "phone": caller_phone,
-                        "full_name": getattr(user, "full_name", None) if user is not None else None,
-                        "email": getattr(user, "email", None) if user is not None else None,
-                    },
-                    "is_known_customer": bool(user is not None),
-                }
-                agent_t0 = time.perf_counter()
-                logger.info(
-                    "🤖 Agent running (Vapi) call_id=%s business_type=%s clinic_id=%s known_customer=%s chat_history_messages=%s",
-                    call_id,
-                    business_type,
-                    clinic.id,
-                    bool(user is not None),
-                    len(chat_history),
-                )
-                result = await call_agent.run(
-                    user_input=user_input,
-                    clinic=clinic,
-                    chat_history=chat_history,
-                    long_term_memory=long_term_memory,
-                    user_context=json.dumps(user_context_payload, ensure_ascii=False),
-                )
-                agent_reply = (result or {}).get("output") or ""
-                status = (result or {}).get("status") or "continue"
+        elif call_id and _is_confirmation_only_input(user_input):
+            last_result = _get_last_call_agent_result(call_id)
+            if last_result:
+                agent_reply, status = last_result
                 _set_cached_agent_result(request_cache_key, agent_reply, status)
                 logger.info(
-                    "🤖 Agent completed (Vapi) call_id=%s status=%s reply_chars=%s duration_ms=%.1f",
+                    "♻️ Reusing fresh prior Vapi result after lock timeout call_id=%s status=%s reply_chars=%s",
                     call_id,
                     status,
-                    len(agent_reply),
-                    _elapsed_ms(agent_t0),
+                    len(agent_reply or ""),
                 )
-            except Exception as e:
-                logger.error(
-                    "❌ Agent execution failed call_id=%s business_type=%s clinic_id=%s error=%s total_duration_ms=%.1f",
-                    call_id,
-                    business_type,
-                    clinic.id,
-                    e,
-                    _elapsed_ms(request_t0),
-                    exc_info=True,
-                )
-                agent_reply = "Üzgünüm, şu anda yanıt veremiyorum. Lütfen birazdan tekrar deneyin."
-                status = "error"
-            finally:
-                user_call_context.reset(ctx_token)
-    finally:
-        if call_lock:
-            call_lock.release()
-            # Schedule cleanup asynchronously to avoid blocking the response
-            asyncio.create_task(_cleanup_call_lock(call_id))
 
     # NOTE: Redis history persistence was removed. Rely on Vapi-provided `messages` for continuity.
 

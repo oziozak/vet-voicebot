@@ -206,17 +206,30 @@ async def _send_voice_booking_side_effects(
 
     try:
         sms_text = booking_confirmation_sms(vet_name=vet_name)
-        await send_sms(
+        sms_result = await send_sms(
             owner_phone,
             sms_text,
             fire_and_forget=False,
             event_type="university_voice_booking_confirmation",
         )
-        logger.info(
-            "University voice booking sms_sent clinic_id=%s appointment_id=%s",
-            clinic_id,
-            appointment_id,
+        sms_ok = sms_result is True or (
+            isinstance(sms_result, dict) and bool(sms_result.get("success"))
         )
+        if sms_ok:
+            logger.info(
+                "University voice booking sms_sent clinic_id=%s appointment_id=%s",
+                clinic_id,
+                appointment_id,
+            )
+        else:
+            logger.warning(
+                "University voice booking sms_not_sent clinic_id=%s appointment_id=%s queued_for_retry=%s http_status=%s error=%s",
+                clinic_id,
+                appointment_id,
+                sms_result.get("queued_for_retry") if isinstance(sms_result, dict) else None,
+                sms_result.get("http_status") if isinstance(sms_result, dict) else None,
+                sms_result.get("error_message") if isinstance(sms_result, dict) else sms_result,
+            )
     except Exception:
         logger.exception(
             "University voice booking sms_failed clinic_id=%s appointment_id=%s",

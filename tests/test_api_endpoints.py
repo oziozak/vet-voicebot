@@ -64,6 +64,15 @@ def build_payload(*, call_id: str, user_text: str = "Merhaba"):
     }
 
 
+def test_vapi_confirmation_only_detection_for_overlapping_requests():
+    from api.routers import voice as voice_router
+
+    assert voice_router._is_confirmation_only_input("Evet, doğru. Onaylıyorum.")
+    assert voice_router._is_confirmation_only_input("Tamam.")
+    assert not voice_router._is_confirmation_only_input("Hayır, 17:00 olsun.")
+    assert not voice_router._is_confirmation_only_input("Fatma Şahin için onaylıyorum.")
+
+
 @pytest.fixture(autouse=True)
 def override_dependencies(mocker):
     """Mock external side-effects for API endpoint tests."""

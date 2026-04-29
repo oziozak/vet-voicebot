@@ -32,6 +32,30 @@ _VET_NAME_STOPWORDS = {
     "hekim",
 }
 _MAX_VOICE_SLOT_RESULTS = 8
+_TR_WEEKDAYS = [
+    "Pazartesi",
+    "Salı",
+    "Çarşamba",
+    "Perşembe",
+    "Cuma",
+    "Cumartesi",
+    "Pazar",
+]
+_TR_MONTHS = [
+    "",
+    "Ocak",
+    "Şubat",
+    "Mart",
+    "Nisan",
+    "Mayıs",
+    "Haziran",
+    "Temmuz",
+    "Ağustos",
+    "Eylül",
+    "Ekim",
+    "Kasım",
+    "Aralık",
+]
 
 
 def _ensure_clinic():
@@ -67,6 +91,18 @@ def _clinic_day_bounds_utc(day: datetime.date, timezone_name: str) -> tuple[date
         start_local.astimezone(datetime.timezone.utc),
         end_local.astimezone(datetime.timezone.utc),
     )
+
+
+def _format_voice_date(dt_value: datetime.datetime) -> str:
+    return f"{dt_value.day} {_TR_MONTHS[dt_value.month]} {_TR_WEEKDAYS[dt_value.weekday()]}"
+
+
+def _format_voice_time(dt_value: datetime.datetime) -> str:
+    return dt_value.strftime("%H:%M")
+
+
+def _format_voice_time_range(start_at: datetime.datetime, end_at: datetime.datetime) -> str:
+    return f"{_format_voice_time(start_at)} ile {_format_voice_time(end_at)} arası"
 
 
 def _select_vet_by_name(vets: list[Vet], requested_name: str) -> Vet | None:
@@ -214,7 +250,13 @@ async def list_vet_slots(vet_name: str, date: str | None = None) -> list[dict]:
                 "vet_specialty": selected.specialty,
                 "slot_id": str(slot.id),
                 "date": start_at.date().isoformat(),
-                "time_range": f"{start_at.strftime('%H:%M')}-{end_at.strftime('%H:%M')}",
+                "time_range": _format_voice_time_range(start_at, end_at),
+                "spoken_date": _format_voice_date(start_at),
+                "spoken_time_range": _format_voice_time_range(start_at, end_at),
+                "spoken_summary": (
+                    f"{selected.full_name}, {_format_voice_date(start_at)}, "
+                    f"{_format_voice_time_range(start_at, end_at)}"
+                ),
             }
         )
     logger.info(

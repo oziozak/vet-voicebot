@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from langchain.tools import tool
 from sqlalchemy import or_, select
+from sqlalchemy.orm import lazyload
 
 import database
 from context import clinic_context, user_call_context
@@ -28,7 +29,13 @@ from services.university_booking_service import (
     book_appointment,
 )
 from services.university_sms_templates import booking_confirmation_sms, rebooking_confirmation_sms
-from tools.university_vets import _as_utc, _clinic_day_bounds_utc, _select_vet_by_name
+from tools.university_vets import (
+    _as_utc,
+    _clinic_day_bounds_utc,
+    _format_voice_date,
+    _format_voice_time_range,
+    _select_vet_by_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -563,9 +570,16 @@ async def list_university_appointments(owner_phone: str | None = None) -> dict:
                 "vet_id": str(appointment.vet_id) if appointment.vet_id else None,
                 "vet_name": vet_name_map.get(appointment.vet_id),
                 "date": local_start.date().isoformat(),
-                "time_range": f"{local_start.strftime('%H:%M')}-{local_end.strftime('%H:%M')}",
+                "time_range": _format_voice_time_range(local_start, local_end),
                 "start_time": local_start.strftime("%H:%M"),
                 "end_time": local_end.strftime("%H:%M"),
+                "spoken_date": _format_voice_date(local_start),
+                "spoken_time_range": _format_voice_time_range(local_start, local_end),
+                "spoken_summary": (
+                    f"{vet_name_map.get(appointment.vet_id) or 'Veteriner'}, "
+                    f"{_format_voice_date(local_start)}, "
+                    f"{_format_voice_time_range(local_start, local_end)}"
+                ),
                 "status": appointment.status or "scheduled",
                 "service_name": appointment.service_name,
             }
@@ -683,6 +697,7 @@ async def change_university_appointment(
             async with db.begin():
                 appt_result = await db.execute(
                     select(Appointment)
+                    .options(lazyload("*"))
                     .where(
                         Appointment.clinic_id == int(clinic.id),
                         Appointment.user_id == user.id,

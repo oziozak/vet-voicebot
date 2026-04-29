@@ -576,6 +576,9 @@ async def test_university_list_vet_slots_returns_resolved_vet_name_for_noisy_mat
     assert result[0]["vet_title"] == "Dr."
     assert result[0]["vet_specialty"] == "Dahiliye"
     assert result[0]["slot_id"] == str(slot.id)
+    assert " ile " in result[0]["time_range"]
+    assert "spoken_summary" in result[0]
+    assert "-" not in result[0]["spoken_time_range"]
 
 
 @pytest.mark.asyncio
@@ -806,7 +809,9 @@ async def test_university_voice_list_appointments_returns_callers_active_future_
     assert result["status"] == "success"
     assert [item["appointment_id"] for item in result["appointments"]] == [active_appointment.id]
     assert result["appointments"][0]["vet_name"] == vet.full_name
-    assert result["appointments"][0]["time_range"] == "14:00-14:30"
+    assert result["appointments"][0]["time_range"] == "14:00 ile 14:30 arası"
+    assert result["appointments"][0]["spoken_time_range"] == "14:00 ile 14:30 arası"
+    assert "spoken_summary" in result["appointments"][0]
 
 
 @pytest.mark.asyncio

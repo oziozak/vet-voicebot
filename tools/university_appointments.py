@@ -461,6 +461,10 @@ def _appointment_local_start(appointment: Appointment, timezone_name: str) -> da
     return _as_utc(appointment.start_time).astimezone(ZoneInfo(timezone_name))
 
 
+def _appointment_local_end(appointment: Appointment, timezone_name: str) -> datetime.datetime:
+    return _as_utc(appointment.end_time).astimezone(ZoneInfo(timezone_name))
+
+
 def _filter_original_appointments(
     appointments: list[Appointment],
     *,
@@ -487,10 +491,102 @@ def _filter_original_appointments(
 
 
 @tool
+async def list_university_appointments(owner_phone: str | None = None) -> dict:
+    """
+    List the caller's active future university appointments.
+
+    Use this when the caller asks about existing appointments or when a change
+    request is ambiguous because the caller may have multiple appointments.
+    """
+    clinic = _ensure_clinic()
+    call_context = user_call_context.get() or {}
+    owner_phone = owner_phone or call_context.get("caller_phone")
+    t0 = perf_counter()
+    logger.info(
+        "University voice tool list_university_appointments start clinic_id=%s has_owner_phone=%s",
+        clinic.id,
+        bool(owner_phone),
+    )
+    if not owner_phone:
+        logger.warning(
+            "University voice tool list_university_appointments missing_owner_phone clinic_id=%s duration_ms=%.1f",
+            clinic.id,
+            (perf_counter() - t0) * 1000,
+        )
+        return {
+            "status": "error",
+            "message": "Telefon numarasi arama bilgisinden alinamadi. Lutfen tekrar deneyin.",
+            "appointments": [],
+        }
+
+    async with database.SessionLocal() as db:
+        user = await find_user_by_phone(db, owner_phone, int(clinic.id))
+        if not user:
+            logger.info(
+                "University voice tool list_university_appointments user_not_found clinic_id=%s duration_ms=%.1f",
+                clinic.id,
+                (perf_counter() - t0) * 1000,
+            )
+            return {
+                "status": "success",
+                "message": "Bu telefon numarasina ait aktif randevu bulunamadi.",
+                "appointments": [],
+            }
+
+        now_utc_naive = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        appt_result = await db.execute(
+            select(Appointment)
+            .where(
+                Appointment.clinic_id == int(clinic.id),
+                Appointment.user_id == user.id,
+                Appointment.start_time >= now_utc_naive,
+                or_(Appointment.status == "scheduled", Appointment.status.is_(None)),
+            )
+            .order_by(Appointment.start_time.asc())
+        )
+        appointments = appt_result.unique().scalars().all()
+
+        vet_ids = {appointment.vet_id for appointment in appointments if appointment.vet_id}
+        vet_name_map = {}
+        if vet_ids:
+            vet_result = await db.execute(select(Vet).where(Vet.id.in_(vet_ids)))
+            vets = vet_result.scalars().all()
+            vet_name_map = {vet.id: vet.full_name for vet in vets}
+
+    formatted = []
+    for appointment in appointments:
+        local_start = _appointment_local_start(appointment, clinic.timezone)
+        local_end = _appointment_local_end(appointment, clinic.timezone)
+        formatted.append(
+            {
+                "appointment_id": appointment.id,
+                "vet_id": str(appointment.vet_id) if appointment.vet_id else None,
+                "vet_name": vet_name_map.get(appointment.vet_id),
+                "date": local_start.date().isoformat(),
+                "time_range": f"{local_start.strftime('%H:%M')}-{local_end.strftime('%H:%M')}",
+                "start_time": local_start.strftime("%H:%M"),
+                "end_time": local_end.strftime("%H:%M"),
+                "status": appointment.status or "scheduled",
+                "service_name": appointment.service_name,
+            }
+        )
+
+    logger.info(
+        "University voice tool list_university_appointments finish clinic_id=%s user_id=%s count=%s duration_ms=%.1f",
+        clinic.id,
+        user.id,
+        len(formatted),
+        (perf_counter() - t0) * 1000,
+    )
+    return {"status": "success", "appointments": formatted}
+
+
+@tool
 async def change_university_appointment(
     vet_name: str,
     appointment_date: str,
     appointment_time: str,
+    original_appointment_id: int | None = None,
     original_appointment_date: str | None = None,
     original_appointment_time: str | None = None,
     owner_phone: str | None = None,
@@ -506,11 +602,12 @@ async def change_university_appointment(
     owner_phone = owner_phone or call_context.get("caller_phone")
     t0 = perf_counter()
     logger.info(
-        "University voice tool change_university_appointment start clinic_id=%s vet_name=%s appointment_date=%s appointment_time=%s original_appointment_date=%s original_appointment_time=%s has_owner_phone=%s",
+        "University voice tool change_university_appointment start clinic_id=%s vet_name=%s appointment_date=%s appointment_time=%s original_appointment_id=%s original_appointment_date=%s original_appointment_time=%s has_owner_phone=%s",
         clinic.id,
         vet_name,
         appointment_date,
         appointment_time,
+        original_appointment_id,
         original_appointment_date,
         original_appointment_time,
         bool(owner_phone),
@@ -596,6 +693,12 @@ async def change_university_appointment(
                     .with_for_update()
                 )
                 candidates = appt_result.unique().scalars().all()
+                if original_appointment_id is not None:
+                    candidates = [
+                        appointment
+                        for appointment in candidates
+                        if appointment.id == original_appointment_id
+                    ]
                 candidates = _filter_original_appointments(
                     candidates,
                     original_appointment_date=original_appointment_date,

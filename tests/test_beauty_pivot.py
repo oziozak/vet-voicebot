@@ -119,6 +119,7 @@ class TestAgentRouting:
         from agent import LangChainAgent
         agent = LangChainAgent(business_type="university_vet")
         tool_names = [t.name for t in agent.tools]
+        assert "list_university_appointments" in tool_names
         assert "create_university_appointment" in tool_names
         assert "change_university_appointment" in tool_names
 

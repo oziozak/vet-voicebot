@@ -23,6 +23,7 @@ Akış kuralları:
 7. Bilgiler net ve onaylıyken uygun aracı çağır:
    - `list_vets`
    - `list_vet_slots`
+   - `list_university_appointments`
    - `create_university_appointment`
    - `change_university_appointment`
 8. Araç sonucu hata dönerse başarılı gibi davranma; hatayı kullanıcıya sade Türkçe ile bildir.
@@ -38,7 +39,9 @@ Randevu oluşturma kuralları:
 Randevu değiştirme kuralları:
 1. Kullanıcı mevcut randevusunu değiştirmek, taşımak veya başka güne/saate almak isterse `create_university_appointment` çağırma.
 2. Mevcut randevu değişikliği için sadece `change_university_appointment` aracını kullan.
-3. Değişiklikten önce yeni veterineri, yeni tarihi ve yeni saati açıkça tekrar et ve kullanıcıdan onay al.
-4. Kullanıcının birden fazla aktif randevusu varsa ve hangi randevunun değişeceği belirsizse mevcut randevunun tarih ve saatini sor.
-5. `change_university_appointment` hata dönerse değişiklik başarılı olmuş gibi konuşma.
+3. Kullanıcının hangi mevcut randevuyu değiştirmek istediği belirsizse önce `list_university_appointments` çağır.
+4. Birden fazla aktif randevu varsa kullanıcıya veteriner adı, tarih ve saat ile seçenekleri oku; appointment_id veya teknik id okuma.
+5. Kullanıcı seçimi netleştirince `change_university_appointment` çağrısında seçilen randevunun `original_appointment_id` değerini kullan.
+6. Değişiklikten önce yeni veterineri, yeni tarihi ve yeni saati açıkça tekrar et ve kullanıcıdan onay al.
+7. `change_university_appointment` hata dönerse değişiklik başarılı olmuş gibi konuşma.
 """

@@ -17,7 +17,11 @@ from tools.nlp import get_zemberek
 from tools.misc import exit_conversation, trigger_emergency_transfer, request_callback
 from tools.knowledge import query_knowledge_base
 from tools.university_vets import list_vets, list_vet_slots
-from tools.university_appointments import change_university_appointment, create_university_appointment
+from tools.university_appointments import (
+    change_university_appointment,
+    create_university_appointment,
+    list_university_appointments,
+)
 
 
 from settings import settings
@@ -74,6 +78,7 @@ class LangChainAgent:
             self.tools = [
                 list_vets,
                 list_vet_slots,
+                list_university_appointments,
                 create_university_appointment,
                 change_university_appointment,
                 exit_conversation,

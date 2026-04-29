@@ -711,6 +711,105 @@ async def test_university_create_appointment_resolves_slot_from_date_time_and_ca
 
 
 @pytest.mark.asyncio
+async def test_university_voice_list_appointments_returns_callers_active_future_bookings(db_session, monkeypatch):
+    clinic, vet, _slot = await _seed_public_university_vet(db_session)
+    patient_user = User(
+        email=f"patient-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        role="customer",
+        clinic_id=clinic.id,
+        is_verified=True,
+        full_name="Ozan Özak",
+        phone_number="+905551112233",
+    )
+    db_session.add(patient_user)
+    await db_session.flush()
+
+    clinic_tz = ZoneInfo(clinic.timezone)
+    active_local = datetime.datetime.combine(
+        datetime.datetime.now(clinic_tz).date() + datetime.timedelta(days=2),
+        datetime.time(14, 0),
+        tzinfo=clinic_tz,
+    )
+    cancelled_local = active_local + datetime.timedelta(hours=1)
+    active_start = active_local.astimezone(datetime.timezone.utc)
+    cancelled_start = cancelled_local.astimezone(datetime.timezone.utc)
+
+    active_slot = VetAvailabilitySlot(
+        clinic_id=clinic.id,
+        vet_id=vet.id,
+        start_at=active_start,
+        end_at=active_start + datetime.timedelta(minutes=30),
+        status="booked",
+    )
+    cancelled_slot = VetAvailabilitySlot(
+        clinic_id=clinic.id,
+        vet_id=vet.id,
+        start_at=cancelled_start,
+        end_at=cancelled_start + datetime.timedelta(minutes=30),
+        status="available",
+    )
+    db_session.add_all([active_slot, cancelled_slot])
+    await db_session.flush()
+
+    active_appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=patient_user.id,
+        pet_id=None,
+        service_name="Muayene",
+        start_time=active_start.replace(tzinfo=None),
+        end_time=(active_start + datetime.timedelta(minutes=30)).replace(tzinfo=None),
+        created_by_user_id=patient_user.id,
+        vet_id=vet.id,
+        slot_id=active_slot.id,
+        status="scheduled",
+    )
+    cancelled_appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=patient_user.id,
+        pet_id=None,
+        service_name="Kontrol",
+        start_time=cancelled_start.replace(tzinfo=None),
+        end_time=(cancelled_start + datetime.timedelta(minutes=30)).replace(tzinfo=None),
+        created_by_user_id=patient_user.id,
+        vet_id=vet.id,
+        slot_id=cancelled_slot.id,
+        status="cancelled_by_patient",
+    )
+    db_session.add_all([active_appointment, cancelled_appointment])
+    await db_session.commit()
+
+    clinic_ctx = ClinicCtx(
+        id=str(clinic.id),
+        name=clinic.name,
+        slug=clinic.slug,
+        calendar_id=clinic.google_calendar_id,
+        timezone=clinic.timezone,
+        working_hours_start=9,
+        working_hours_end=18,
+        appointment_duration_minutes=30,
+        business_type="university_vet",
+    )
+    monkeypatch.setattr(
+        university_appointment_tools.database,
+        "SessionLocal",
+        lambda: _SessionCtx(db_session),
+    )
+    clinic_token = clinic_context.set(clinic_ctx)
+    call_token = user_call_context.set({"caller_phone": "+905551112233", "call_sid": "call-test"})
+    try:
+        result = await university_appointment_tools.list_university_appointments.ainvoke({})
+    finally:
+        user_call_context.reset(call_token)
+        clinic_context.reset(clinic_token)
+
+    assert result["status"] == "success"
+    assert [item["appointment_id"] for item in result["appointments"]] == [active_appointment.id]
+    assert result["appointments"][0]["vet_name"] == vet.full_name
+    assert result["appointments"][0]["time_range"] == "14:00-14:30"
+
+
+@pytest.mark.asyncio
 async def test_university_change_appointment_moves_existing_booking_without_duplicate_active(db_session, monkeypatch):
     clinic, vet, _slot = await _seed_public_university_vet(db_session)
     target_vet_user = User(
@@ -747,11 +846,20 @@ async def test_university_change_appointment_moves_existing_booking_without_dupl
 
     clinic_tz = ZoneInfo(clinic.timezone)
     local_day = datetime.datetime.now(clinic_tz).date() + datetime.timedelta(days=2)
+    other_local = datetime.datetime.combine(local_day, datetime.time(12, 0), tzinfo=clinic_tz)
     old_local = datetime.datetime.combine(local_day, datetime.time(14, 0), tzinfo=clinic_tz)
     new_local = datetime.datetime.combine(local_day, datetime.time(17, 0), tzinfo=clinic_tz)
+    other_start = other_local.astimezone(datetime.timezone.utc)
     old_start = old_local.astimezone(datetime.timezone.utc)
     new_start = new_local.astimezone(datetime.timezone.utc)
 
+    other_slot = VetAvailabilitySlot(
+        clinic_id=clinic.id,
+        vet_id=vet.id,
+        start_at=other_start,
+        end_at=other_start + datetime.timedelta(minutes=30),
+        status="booked",
+    )
     old_slot = VetAvailabilitySlot(
         clinic_id=clinic.id,
         vet_id=vet.id,
@@ -766,9 +874,21 @@ async def test_university_change_appointment_moves_existing_booking_without_dupl
         end_at=new_start + datetime.timedelta(minutes=30),
         status="available",
     )
-    db_session.add_all([old_slot, new_slot])
+    db_session.add_all([other_slot, old_slot, new_slot])
     await db_session.flush()
 
+    other_appointment = Appointment(
+        clinic_id=clinic.id,
+        user_id=patient_user.id,
+        pet_id=None,
+        service_name="Muayene",
+        start_time=other_start.replace(tzinfo=None),
+        end_time=(other_start + datetime.timedelta(minutes=30)).replace(tzinfo=None),
+        created_by_user_id=patient_user.id,
+        vet_id=vet.id,
+        slot_id=other_slot.id,
+        status="scheduled",
+    )
     original = Appointment(
         clinic_id=clinic.id,
         user_id=patient_user.id,
@@ -782,7 +902,7 @@ async def test_university_change_appointment_moves_existing_booking_without_dupl
         status="scheduled",
         google_calendar_event_id="old-event-id",
     )
-    db_session.add(original)
+    db_session.add_all([other_appointment, original])
     await db_session.commit()
 
     clinic_ctx = ClinicCtx(
@@ -814,6 +934,7 @@ async def test_university_change_appointment_moves_existing_booking_without_dupl
                 "vet_name": "Target Vet",
                 "appointment_date": new_local.date().isoformat(),
                 "appointment_time": new_local.strftime("%H:%M"),
+                "original_appointment_id": original.id,
                 "original_appointment_date": old_local.date().isoformat(),
                 "original_appointment_time": old_local.strftime("%H:%M"),
             }
@@ -827,8 +948,14 @@ async def test_university_change_appointment_moves_existing_booking_without_dupl
     assert result["new_appointment_id"] != original.id
 
     old_appt = await db_session.scalar(select(Appointment).where(Appointment.id == original.id))
+    other_appt = await db_session.scalar(
+        select(Appointment).where(Appointment.id == other_appointment.id)
+    )
     new_appt = await db_session.scalar(
         select(Appointment).where(Appointment.id == result["new_appointment_id"])
+    )
+    refreshed_other_slot = await db_session.scalar(
+        select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == other_slot.id)
     )
     refreshed_old_slot = await db_session.scalar(
         select(VetAvailabilitySlot).where(VetAvailabilitySlot.id == old_slot.id)
@@ -839,6 +966,8 @@ async def test_university_change_appointment_moves_existing_booking_without_dupl
 
     assert old_appt.status == "cancelled_by_patient"
     assert old_appt.cancelled_by == patient_user.id
+    assert other_appt.status == "scheduled"
+    assert refreshed_other_slot.status == "booked"
     assert refreshed_old_slot.status == "available"
     assert refreshed_new_slot.status == "booked"
     assert new_appt.status == "scheduled"

@@ -18,6 +18,7 @@ from tools.misc import exit_conversation, trigger_emergency_transfer, request_ca
 from tools.knowledge import query_knowledge_base
 from tools.university_vets import list_vets, list_vet_slots
 from tools.university_appointments import (
+    cancel_university_appointment,
     change_university_appointment,
     create_university_appointment,
     list_university_appointments,
@@ -81,6 +82,7 @@ class LangChainAgent:
                 list_university_appointments,
                 create_university_appointment,
                 change_university_appointment,
+                cancel_university_appointment,
                 exit_conversation,
             ]
         else:

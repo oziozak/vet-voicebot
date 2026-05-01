@@ -15,6 +15,7 @@ from context import clinic_context, user_call_context
 from database import (
     Appointment,
     Clinic,
+    User,
     Vet,
     VetAvailabilitySlot,
     find_or_create_guest_user_by_phone,
@@ -28,7 +29,11 @@ from services.university_booking_service import (
     _book_appointment_in_transaction,
     book_appointment,
 )
-from services.university_sms_templates import booking_confirmation_sms, rebooking_confirmation_sms
+from services.university_sms_templates import (
+    booking_confirmation_sms,
+    patient_cancellation_to_vet_sms,
+    rebooking_confirmation_sms,
+)
 from tools.university_vets import (
     _as_utc,
     _clinic_day_bounds_utc,
@@ -373,6 +378,87 @@ async def _send_voice_change_side_effects(
         )
 
 
+async def _send_voice_cancellation_side_effects(
+    *,
+    clinic_id: int,
+    appointment_id: int,
+    old_calendar_event_id: str | None,
+    vet_phone: str | None,
+) -> None:
+    logger.info(
+        "University voice cancellation side_effects start clinic_id=%s appointment_id=%s has_calendar_event=%s has_vet_phone=%s",
+        clinic_id,
+        appointment_id,
+        bool(old_calendar_event_id),
+        bool(vet_phone),
+    )
+
+    if old_calendar_event_id:
+        async with database.SessionLocal() as task_db:
+            clinic_result = await task_db.execute(select(Clinic).where(Clinic.id == clinic_id))
+            clinic = clinic_result.scalar_one_or_none()
+            if not clinic:
+                logger.warning(
+                    "University voice cancellation side_effects clinic_missing clinic_id=%s appointment_id=%s event_id=%s",
+                    clinic_id,
+                    appointment_id,
+                    old_calendar_event_id,
+                )
+            else:
+                try:
+                    deleted = await google_calendar_client.cancel_calendar_event_only(
+                        _clinic_to_ctx(clinic),
+                        old_calendar_event_id,
+                    )
+                    logger.info(
+                        "University voice cancellation calendar_event_cancelled clinic_id=%s appointment_id=%s event_id=%s deleted=%s",
+                        clinic_id,
+                        appointment_id,
+                        old_calendar_event_id,
+                        deleted,
+                    )
+                except Exception:
+                    logger.exception(
+                        "University voice cancellation calendar_sync_failed clinic_id=%s appointment_id=%s event_id=%s",
+                        clinic_id,
+                        appointment_id,
+                        old_calendar_event_id,
+                    )
+
+    if vet_phone:
+        try:
+            sms_result = await send_sms(
+                vet_phone,
+                patient_cancellation_to_vet_sms(),
+                fire_and_forget=False,
+                event_type="university_voice_patient_cancellation_to_vet",
+            )
+            sms_ok = sms_result is True or (
+                isinstance(sms_result, dict) and bool(sms_result.get("success"))
+            )
+            if sms_ok:
+                logger.info(
+                    "University voice cancellation vet_sms_sent clinic_id=%s appointment_id=%s",
+                    clinic_id,
+                    appointment_id,
+                )
+            else:
+                logger.warning(
+                    "University voice cancellation vet_sms_not_sent clinic_id=%s appointment_id=%s queued_for_retry=%s http_status=%s error=%s",
+                    clinic_id,
+                    appointment_id,
+                    sms_result.get("queued_for_retry") if isinstance(sms_result, dict) else None,
+                    sms_result.get("http_status") if isinstance(sms_result, dict) else None,
+                    sms_result.get("error_message") if isinstance(sms_result, dict) else sms_result,
+                )
+        except Exception:
+            logger.exception(
+                "University voice cancellation vet_sms_failed clinic_id=%s appointment_id=%s",
+                clinic_id,
+                appointment_id,
+            )
+
+
 def _parse_appointment_date(value: str | None, timezone_name: str) -> datetime.date | None:
     if not value:
         return None
@@ -593,6 +679,239 @@ async def list_university_appointments(owner_phone: str | None = None) -> dict:
         (perf_counter() - t0) * 1000,
     )
     return {"status": "success", "appointments": formatted}
+
+
+@tool
+async def cancel_university_appointment(
+    original_appointment_id: int | None = None,
+    original_appointment_date: str | None = None,
+    original_appointment_time: str | None = None,
+    vet_name: str | None = None,
+    owner_phone: str | None = None,
+) -> dict:
+    """
+    Cancel one active future university appointment for the caller.
+
+    If the caller has multiple active appointments, use list_university_appointments
+    first and pass original_appointment_id only from that tool result. If no id is
+    available, pass the original date/time stated by the caller.
+    """
+    clinic = _ensure_clinic()
+    call_context = user_call_context.get() or {}
+    owner_phone = owner_phone or call_context.get("caller_phone")
+    t0 = perf_counter()
+    logger.info(
+        "University voice tool cancel_university_appointment start clinic_id=%s original_appointment_id=%s original_appointment_date=%s original_appointment_time=%s vet_name=%s has_owner_phone=%s",
+        clinic.id,
+        original_appointment_id,
+        original_appointment_date,
+        original_appointment_time,
+        vet_name,
+        bool(owner_phone),
+    )
+    if not owner_phone:
+        logger.warning(
+            "University voice tool cancel_university_appointment missing_owner_phone clinic_id=%s duration_ms=%.1f",
+            clinic.id,
+            (perf_counter() - t0) * 1000,
+        )
+        return {
+            "status": "error",
+            "message": "Telefon numarasi arama bilgisinden alinamadi. Lutfen tekrar deneyin.",
+        }
+
+    async with database.SessionLocal() as db:
+        user = await find_user_by_phone(db, owner_phone, int(clinic.id))
+        if not user:
+            logger.info(
+                "University voice tool cancel_university_appointment user_not_found clinic_id=%s duration_ms=%.1f",
+                clinic.id,
+                (perf_counter() - t0) * 1000,
+            )
+            return {
+                "status": "error",
+                "message": "Bu telefon numarasina ait aktif randevu bulunamadi.",
+            }
+
+        selected_vet_id = None
+        selected_vet_name = None
+        if vet_name:
+            vet_result = await db.execute(
+                select(Vet).where(Vet.clinic_id == int(clinic.id), Vet.is_active == True)
+            )
+            vets = vet_result.scalars().all()
+            selected = _select_vet_by_name(vets, vet_name)
+            if selected is None:
+                logger.info(
+                    "University voice tool cancel_university_appointment no_vet_match clinic_id=%s vet_name=%s vet_count=%s duration_ms=%.1f",
+                    clinic.id,
+                    vet_name,
+                    len(vets),
+                    (perf_counter() - t0) * 1000,
+                )
+                return {
+                    "status": "error",
+                    "message": "Eslesen veteriner bulunamadi. Lutfen iptal etmek istediginiz randevunun tarih ve saatini soyleyin.",
+                }
+            selected_vet_id = selected.id
+            selected_vet_name = selected.full_name
+
+        if db.in_transaction():
+            await db.commit()
+
+        now_utc_naive = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        try:
+            async with db.begin():
+                appt_result = await db.execute(
+                    select(Appointment)
+                    .options(lazyload("*"))
+                    .where(
+                        Appointment.clinic_id == int(clinic.id),
+                        Appointment.user_id == user.id,
+                        Appointment.start_time >= now_utc_naive,
+                        or_(Appointment.status == "scheduled", Appointment.status.is_(None)),
+                    )
+                    .order_by(Appointment.start_time.asc())
+                    .with_for_update()
+                )
+                candidates = appt_result.unique().scalars().all()
+                if original_appointment_id is not None:
+                    candidates = [
+                        appointment
+                        for appointment in candidates
+                        if appointment.id == original_appointment_id
+                    ]
+                if selected_vet_id is not None:
+                    candidates = [
+                        appointment
+                        for appointment in candidates
+                        if appointment.vet_id == selected_vet_id
+                    ]
+                candidates = _filter_original_appointments(
+                    candidates,
+                    original_appointment_date=original_appointment_date,
+                    original_appointment_time=original_appointment_time,
+                    timezone_name=clinic.timezone,
+                )
+                if not candidates:
+                    logger.info(
+                        "University voice tool cancel_university_appointment not_found clinic_id=%s user_id=%s duration_ms=%.1f",
+                        clinic.id,
+                        user.id,
+                        (perf_counter() - t0) * 1000,
+                    )
+                    return {
+                        "status": "error",
+                        "message": "Iptal edilecek aktif randevu bulunamadi.",
+                    }
+                if len(candidates) > 1:
+                    vet_ids = {appointment.vet_id for appointment in candidates if appointment.vet_id}
+                    vet_name_map = {}
+                    if vet_ids:
+                        vet_result = await db.execute(select(Vet).where(Vet.id.in_(vet_ids)))
+                        vets = vet_result.scalars().all()
+                        vet_name_map = {vet.id: vet.full_name for vet in vets}
+                    formatted_candidates = []
+                    for appointment in candidates[:5]:
+                        local_start = _appointment_local_start(appointment, clinic.timezone)
+                        local_end = _appointment_local_end(appointment, clinic.timezone)
+                        appointment_vet_name = vet_name_map.get(appointment.vet_id) or "Veteriner"
+                        formatted_candidates.append(
+                            {
+                                "appointment_id": appointment.id,
+                                "vet_name": appointment_vet_name,
+                                "spoken_date": _format_voice_date(local_start),
+                                "spoken_time_range": _format_voice_time_range(local_start, local_end),
+                                "spoken_summary": (
+                                    f"{appointment_vet_name}, "
+                                    f"{_format_voice_date(local_start)}, "
+                                    f"{_format_voice_time_range(local_start, local_end)}"
+                                ),
+                            }
+                        )
+                    logger.info(
+                        "University voice tool cancel_university_appointment ambiguous clinic_id=%s user_id=%s candidate_count=%s duration_ms=%.1f",
+                        clinic.id,
+                        user.id,
+                        len(candidates),
+                        (perf_counter() - t0) * 1000,
+                    )
+                    return {
+                        "status": "error",
+                        "message": "Birden fazla aktif randevu bulundu. Lutfen iptal etmek istediginiz randevunun tarih ve saatini soyleyin.",
+                        "appointments": formatted_candidates,
+                    }
+
+                appointment = candidates[0]
+                old_calendar_event_id = appointment.google_calendar_event_id
+                old_slot_id = appointment.slot_id
+                local_start = _appointment_local_start(appointment, clinic.timezone)
+                local_end = _appointment_local_end(appointment, clinic.timezone)
+
+                vet_full_name = selected_vet_name
+                vet_phone = None
+                if appointment.vet_id:
+                    vet_result = await db.execute(select(Vet).where(Vet.id == appointment.vet_id))
+                    vet = vet_result.scalar_one_or_none()
+                    if vet:
+                        vet_full_name = vet.full_name
+                        vet_phone = vet.phone
+                        if not vet_phone and vet.user_id:
+                            vet_user_result = await db.execute(select(User).where(User.id == vet.user_id))
+                            vet_user = vet_user_result.unique().scalar_one_or_none()
+                            vet_phone = vet_user.phone_number if vet_user else None
+
+                if old_slot_id:
+                    old_slot_result = await db.execute(
+                        select(VetAvailabilitySlot)
+                        .where(VetAvailabilitySlot.id == old_slot_id)
+                        .with_for_update()
+                    )
+                    old_slot = old_slot_result.scalar_one_or_none()
+                    if old_slot:
+                        old_slot.status = "available"
+
+                appointment.status = "cancelled_by_patient"
+                appointment.cancelled_at = datetime.datetime.now(datetime.timezone.utc)
+                appointment.cancelled_by = user.id
+                appointment.cancellation_reason = "voice appointment cancellation"
+                await db.flush()
+        except Exception:
+            logger.exception(
+                "University voice tool cancel_university_appointment failed clinic_id=%s duration_ms=%.1f",
+                clinic.id,
+                (perf_counter() - t0) * 1000,
+            )
+            raise
+
+        logger.info(
+            "University voice tool cancel_university_appointment success clinic_id=%s appointment_id=%s slot_id=%s duration_ms=%.1f",
+            clinic.id,
+            appointment.id,
+            old_slot_id,
+            (perf_counter() - t0) * 1000,
+        )
+        _safe_task(
+            _send_voice_cancellation_side_effects(
+                clinic_id=int(clinic.id),
+                appointment_id=appointment.id,
+                old_calendar_event_id=old_calendar_event_id,
+                vet_phone=vet_phone,
+            ),
+            task_name=f"voice_cancellation_side_effects:{appointment.id}",
+        )
+        return {
+            "status": "success",
+            "appointment_id": appointment.id,
+            "vet_name": vet_full_name,
+            "spoken_date": _format_voice_date(local_start),
+            "spoken_time_range": _format_voice_time_range(local_start, local_end),
+            "spoken_summary": (
+                f"{vet_full_name or 'Veteriner'}, "
+                f"{_format_voice_date(local_start)}, "
+                f"{_format_voice_time_range(local_start, local_end)}"
+            ),
+        }
 
 
 @tool

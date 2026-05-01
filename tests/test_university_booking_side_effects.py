@@ -234,3 +234,59 @@ async def test_voice_booking_side_effects_updates_calendar_event_id_without_sms_
     )
     refreshed = appt_result.unique().scalar_one()
     assert refreshed.google_calendar_event_id == "voice-event-123"
+
+
+@pytest.mark.asyncio
+async def test_voice_cancellation_side_effects_deletes_calendar_event_and_notifies_vet(
+    db_session, monkeypatch
+):
+    clinic = Clinic(
+        slug=f"univ-{uuid.uuid4().hex[:8]}",
+        name=f"University Clinic {uuid.uuid4().hex[:6]}",
+        google_calendar_id=f"{uuid.uuid4().hex[:8]}@group.calendar.google.com",
+        phone_number=f"+90555{uuid.uuid4().int % 10_000_000:07d}",
+        timezone="Europe/Istanbul",
+        working_hours_start=datetime.time(9, 0),
+        working_hours_end=datetime.time(18, 0),
+        appointment_duration_minutes=30,
+        is_active=True,
+        business_type="university_vet",
+    )
+    db_session.add(clinic)
+    await db_session.commit()
+
+    monkeypatch.setattr(
+        university_appointment_tools.database,
+        "SessionLocal",
+        lambda: _SessionCtx(db_session),
+    )
+
+    deleted_events = []
+    sent_sms = []
+
+    async def _fake_cancel_calendar_event_only(clinic_ctx, event_id):
+        deleted_events.append((clinic_ctx.id, event_id))
+        return True
+
+    async def _fake_send_sms(to_number, body, **kwargs):
+        sent_sms.append({"to_number": to_number, "body": body, **kwargs})
+        return {"success": True}
+
+    monkeypatch.setattr(
+        university_appointment_tools.google_calendar_client,
+        "cancel_calendar_event_only",
+        _fake_cancel_calendar_event_only,
+    )
+    monkeypatch.setattr(university_appointment_tools, "send_sms", _fake_send_sms)
+
+    await university_appointment_tools._send_voice_cancellation_side_effects(
+        clinic_id=clinic.id,
+        appointment_id=123,
+        old_calendar_event_id="voice-cancel-event",
+        vet_phone="+905551110000",
+    )
+
+    assert deleted_events == [(str(clinic.id), "voice-cancel-event")]
+    assert sent_sms[0]["to_number"] == "+905551110000"
+    assert sent_sms[0]["event_type"] == "university_voice_patient_cancellation_to_vet"
+    assert "iptal etti" in sent_sms[0]["body"]

@@ -122,6 +122,7 @@ class TestAgentRouting:
         assert "list_university_appointments" in tool_names
         assert "create_university_appointment" in tool_names
         assert "change_university_appointment" in tool_names
+        assert "cancel_university_appointment" in tool_names
 
     @patch("agent.ChatOpenAI")
     @patch("agent.create_openai_tools_agent")
